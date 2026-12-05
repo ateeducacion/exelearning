@@ -1,5 +1,12 @@
 import { test, expect } from '../../fixtures/auth.fixture';
-import { reloadPage, gotoWorkarea, hasWebGL, waitForAppReady } from '../../helpers/workarea-helpers';
+import {
+    reloadPage,
+    gotoWorkarea,
+    editIdevice,
+    selectFirstPage,
+    hasWebGL,
+    waitForAppReady,
+} from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page } from '@playwright/test';
 
@@ -117,29 +124,17 @@ async function saveIdeviceInPage(page: Page): Promise<void> {
 
 /** After a reload: select the page node and reopen the iDevice for editing. */
 async function reopenForEdit(page: Page, readySelector = '#threeSixtyAlt'): Promise<void> {
-    const pageNode = page
-        .locator('.nav-element-text')
-        .filter({ hasText: /New page|Nueva página/i })
-        .first();
-    if ((await pageNode.count()) > 0) {
-        await pageNode.click({ force: true, timeout: 5000 });
-        await page.waitForTimeout(500);
-    }
-    await page
-        .waitForFunction(() => !!document.querySelector('#node-content .idevice_node.three-sixty-viewer'), undefined, {
-            timeout: 15000,
-        })
-        .catch(() => {});
-    const editBtn = page.locator('#node-content .idevice_node.three-sixty-viewer .btn-edit-idevice').first();
-    if (await editBtn.isVisible().catch(() => false)) {
-        await editBtn.click();
-    } else {
-        await page
-            .locator('#node-content .idevice_node.three-sixty-viewer .idevice_body')
-            .first()
-            .dblclick({ timeout: 5000 })
-            .catch(() => {});
-    }
+    await selectFirstPage(page);
+
+    // Firefox keeps the edit button disabled for a moment after reload.
+    // A click on that disabled button does nothing, and the form never
+    // appears. editIdevice waits until the button is enabled.
+    const node = page.locator('#node-content .idevice_node.three-sixty-viewer').first();
+    await node.waitFor({ state: 'visible', timeout: 15000 });
+    const ideviceId = await node.getAttribute('id');
+    expect(ideviceId).toBeTruthy();
+    await editIdevice(page, ideviceId as string);
+
     await page.locator(readySelector).waitFor({ state: 'visible', timeout: 10000 });
 }
 

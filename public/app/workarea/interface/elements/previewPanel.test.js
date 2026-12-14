@@ -1,4 +1,11 @@
 import PreviewPanelManager from './previewPanel.js';
+import { ElectronPreviewSnapshot } from './preview/ElectronPreviewSnapshot.js';
+import {
+  disableActivePreviewContent,
+  enableActivePreviewContent,
+  isActivePreviewContentEnabled,
+  resetPreviewContentAuthorizationForTests,
+} from '../../../utils/previewContentPolicy.js';
 
 /**
  * Create a mock MessageChannel that captures port1.onmessage
@@ -40,6 +47,48 @@ function mockMessageChannel(onPostMessage) {
   };
 }
 
+/**
+ * Give an iframe a stand-in contentWindow so a MessageEvent can name it as its source.
+ * happy-dom gives a detached iframe no window, and the panel only trusts messages whose
+ * source IS one of its two preview frames.
+ */
+function stubPreviewWindow(iframe) {
+  const win = {};
+  Object.defineProperty(iframe, 'contentWindow', { value: win, configurable: true });
+  return win;
+}
+
+/** What the editor serves as the external-media child bundle, in these tests. */
+const MEDIA_CHILD_SOURCE = '/* external media child */window.exeExternalMediaChild={};';
+const MEDIA_CHILD_PATH = 'libs/exe-external-media-child.min.js';
+
+/**
+ * Stand-ins for the two external-media bundles: the child's source as the editor serves it,
+ * and the host as its script publishes it. Each attachment is kept so a test can see which
+ * frame it answers and whether it was detached. The stand-in sets every frame's address
+ * aside; which frames the real bundle picks is its own test's business.
+ */
+const deferred = html => html.replaceAll(' src="https://www.youtube', ' data-exe-embed-src="https://www.youtube');
+
+function stubExternalMedia() {
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => ({ ok: true, text: async () => MEDIA_CHILD_SOURCE }));
+  const attachments = [];
+  const host = {
+    attach: vi.fn((iframe, options) => {
+      const attachment = { iframe, options, detach: vi.fn() };
+      attachments.push(attachment);
+      return attachment;
+    }),
+    deferProviderFrames: vi.fn(deferred),
+  };
+  window.exeExternalMediaHost = host;
+  return { fetchSpy, host, attachments };
+}
+
+const snapshotEntryText = entry => (typeof entry === 'string' ? entry : new TextDecoder().decode(entry));
+
 describe('PreviewPanelManager', () => {
   let manager;
   let mockElements;
@@ -58,6 +107,7 @@ describe('PreviewPanelManager', () => {
       'preview-pin-button': document.createElement('button'),
       'preview-refresh-button': document.createElement('button'),
       'preview-mobile-button': document.createElement('button'),
+      'preview-active-content-button': document.createElement('button'),
       'preview-iframe': document.createElement('iframe'),
       'preview-pinned-container': document.createElement('div'),
       'preview-pinned-iframe': document.createElement('iframe'),
@@ -65,6 +115,7 @@ describe('PreviewPanelManager', () => {
       'preview-unpin-button': document.createElement('button'),
       'preview-pinned-refresh-button': document.createElement('button'),
       'preview-pinned-mobile-button': document.createElement('button'),
+      'preview-pinned-active-content-button': document.createElement('button'),
       workarea: document.createElement('div'),
     };
 
@@ -89,6 +140,7 @@ describe('PreviewPanelManager', () => {
     };
     mockDocumentManager = {
       ydoc: mockYdoc,
+      projectId: 'project-a',
     };
     mockBridge = {
       documentManager: mockDocumentManager,
@@ -104,6 +156,9 @@ describe('PreviewPanelManager', () => {
     window.eXeLearning = {
       app: {
         project: mockProject,
+        modals: {
+          confirm: { show: vi.fn() },
+        },
         config: {
           basePath: '/test',
           version: 'v3',
@@ -130,6 +185,7 @@ describe('PreviewPanelManager', () => {
 
     // Mock i18n function
     globalThis._ = vi.fn((key) => key);
+    resetPreviewContentAuthorizationForTests();
 
     manager = new PreviewPanelManager();
   });
@@ -137,6 +193,7 @@ describe('PreviewPanelManager', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     document.body.innerHTML = '';
+    delete window.exeExternalMediaHost;
   });
 
   describe('constructor', () => {
@@ -738,9 +795,31 @@ describe('PreviewPanelManager', () => {
   });
 
   describe('refresh', () => {
-    it('should fall back to blob URL when Service Worker is not available', async () => {
+    it('embedded: filtered same-origin by default, opaque snapshot only once enabled', async () => {
+      window.eXeLearning.app.runtimeConfig = { isEmbedded: true };
+      const embeddedSpy = vi.spyOn(manager, 'refreshWithEmbeddedSnapshot').mockResolvedValue();
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+      const blobSpy = vi.spyOn(manager, 'refreshWithInlinedPreview').mockResolvedValue();
+
+      // Default (not enabled): a filtered same-origin transport (SW or its blob
+      // fallback), never the opaque snapshot — so whitelisted videos play inline.
+      await manager.refresh();
+      expect(swSpy.mock.calls.length + blobSpy.mock.calls.length).toBe(1);
+      expect(embeddedSpy).not.toHaveBeenCalled();
+
+      // Enabled: the host's opaque snapshot, never a same-origin transport.
+      swSpy.mockClear();
+      blobSpy.mockClear();
+      enableActivePreviewContent('project-a');
+      await manager.refresh();
+      expect(embeddedSpy).toHaveBeenCalledOnce();
+      expect(swSpy).not.toHaveBeenCalled();
+      expect(blobSpy).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the inlined preview when the Service Worker is not available', async () => {
       vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(false);
-      const blobSpy = vi.spyOn(manager, 'refreshWithBlobUrl').mockResolvedValue();
+      const blobSpy = vi.spyOn(manager, 'refreshWithInlinedPreview').mockResolvedValue();
 
       await manager.refresh();
 
@@ -850,109 +929,42 @@ describe('PreviewPanelManager', () => {
       expect(mockOpen).not.toHaveBeenCalled();
     });
 
-    it('should derive basePath from pathname for subdirectory deployments', async () => {
-      // Mock SW availability
+    it('should build the viewer URL from getBasePath (plugin/static base)', async () => {
       manager.isServiceWorkerPreviewAvailable = vi.fn().mockReturnValue(true);
       manager.refreshWithServiceWorker = vi.fn().mockResolvedValue();
 
       const mockOpen = vi.fn(() => ({ focus: vi.fn() }));
       global.open = mockOpen;
 
-      // Mock pathname for subdirectory deployment
-      const originalLocation = window.location;
-      delete window.location;
-      window.location = {
-        ...originalLocation,
-        origin: 'https://example.com',
-        pathname: '/pr-preview/pr-20/workarea',
-      };
+      window.eXeLearning.app.getBasePath = () =>
+        '/wp-content/plugins/exelearning/dist/static';
 
       await manager.extractToNewTab();
 
-      // Should derive base path from pathname and construct correct URL
+      // The new tab opens the SW-served viewer at the app's base path (the same
+      // URL loadPreviewFromServiceWorker uses), so it works under the plugin's
+      // static base as well as the standalone layout.
       expect(mockOpen).toHaveBeenCalledWith(
-        'https://example.com/pr-preview/pr-20/viewer/index.html?exe-teacher=1',
+        '/wp-content/plugins/exelearning/dist/static/viewer/index.html?exe-teacher=1',
         '_blank'
       );
-
-      // Restore location
-      window.location = originalLocation;
     });
 
-    it('should handle workarea.html pathname correctly', async () => {
+    it('should build a root viewer URL when getBasePath is empty', async () => {
       manager.isServiceWorkerPreviewAvailable = vi.fn().mockReturnValue(true);
       manager.refreshWithServiceWorker = vi.fn().mockResolvedValue();
 
       const mockOpen = vi.fn(() => ({ focus: vi.fn() }));
       global.open = mockOpen;
 
-      const originalLocation = window.location;
-      delete window.location;
-      window.location = {
-        ...originalLocation,
-        origin: 'https://example.com',
-        pathname: '/app/workarea.html',
-      };
+      window.eXeLearning.app.getBasePath = () => '';
 
       await manager.extractToNewTab();
 
       expect(mockOpen).toHaveBeenCalledWith(
-        'https://example.com/app/viewer/index.html?exe-teacher=1',
+        '/viewer/index.html?exe-teacher=1',
         '_blank'
       );
-
-      window.location = originalLocation;
-    });
-
-    it('should handle root workarea path correctly', async () => {
-      manager.isServiceWorkerPreviewAvailable = vi.fn().mockReturnValue(true);
-      manager.refreshWithServiceWorker = vi.fn().mockResolvedValue();
-
-      const mockOpen = vi.fn(() => ({ focus: vi.fn() }));
-      global.open = mockOpen;
-
-      const originalLocation = window.location;
-      delete window.location;
-      window.location = {
-        ...originalLocation,
-        origin: 'http://localhost:8080',
-        pathname: '/workarea',
-      };
-
-      await manager.extractToNewTab();
-
-      expect(mockOpen).toHaveBeenCalledWith(
-        'http://localhost:8080/viewer/index.html?exe-teacher=1',
-        '_blank'
-      );
-
-      window.location = originalLocation;
-    });
-
-    it('should handle pathname with trailing slash correctly', async () => {
-      manager.isServiceWorkerPreviewAvailable = vi.fn().mockReturnValue(true);
-      manager.refreshWithServiceWorker = vi.fn().mockResolvedValue();
-
-      const mockOpen = vi.fn(() => ({ focus: vi.fn() }));
-      global.open = mockOpen;
-
-      const originalLocation = window.location;
-      delete window.location;
-      window.location = {
-        ...originalLocation,
-        origin: 'https://example.com',
-        pathname: '/pr-preview/pr-20/workarea/',
-      };
-
-      await manager.extractToNewTab();
-
-      // Should NOT produce double slashes
-      expect(mockOpen).toHaveBeenCalledWith(
-        'https://example.com/pr-preview/pr-20/viewer/index.html?exe-teacher=1',
-        '_blank'
-      );
-
-      window.location = originalLocation;
     });
   });
 
@@ -1010,15 +1022,10 @@ describe('PreviewPanelManager', () => {
       const unsubscribeSpy = vi.fn();
       manager._unsubscribeStructure = unsubscribeSpy;
 
-      // Setup blobUrl to test revocation
-      mockElements['preview-iframe']._blobUrl = 'blob:test-1';
-      mockElements['preview-pinned-iframe']._blobUrl = 'blob:test-2';
-
       manager.destroy();
 
       expect(unsubscribeSpy).toHaveBeenCalled();
       expect(mockYdoc.off).toHaveBeenCalledWith('update', expect.any(Function));
-      expect(global.URL.revokeObjectURL).toHaveBeenCalledTimes(2);
     });
 
     it('should remove visibility change handler', () => {
@@ -1298,21 +1305,24 @@ describe('PreviewPanelManager', () => {
   });
 
   describe('loadPreviewFromServiceWorker', () => {
-    it('should revoke previous blob URL if exists', () => {
-      mockElements['preview-iframe']._blobUrl = 'blob:test-old-url';
+    it('drops an inlined srcdoc document before pointing at the viewer URL', () => {
+      // srcdoc takes precedence over src, so a leftover inlined document would otherwise
+      // keep showing instead of the Service Worker preview.
+      mockElements['preview-iframe'].setAttribute('srcdoc', '<p>stale</p>');
       manager.loadPreviewFromServiceWorker();
 
-      expect(global.URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-old-url');
-      expect(mockElements['preview-iframe']._blobUrl).toBeNull();
+      expect(mockElements['preview-iframe'].hasAttribute('srcdoc')).toBe(false);
+      expect(mockElements['preview-iframe'].src).toContain('/viewer/index.html');
     });
 
     it('should use pinned iframe when pinned', () => {
       manager.isPinned = true;
-      mockElements['preview-pinned-iframe']._blobUrl = 'blob:pinned-url';
+      mockElements['preview-pinned-iframe'].setAttribute('srcdoc', '<p>stale</p>');
 
       manager.loadPreviewFromServiceWorker();
 
-      expect(global.URL.revokeObjectURL).toHaveBeenCalledWith('blob:pinned-url');
+      expect(mockElements['preview-pinned-iframe'].hasAttribute('srcdoc')).toBe(false);
+      expect(mockElements['preview-pinned-iframe'].src).toContain('/viewer/index.html');
     });
 
     it('should set iframe src to viewer URL', () => {
@@ -1358,28 +1368,35 @@ describe('PreviewPanelManager', () => {
   });
 
   describe('injectHtmlToIframe', () => {
-    it('should revoke previous blob URL', () => {
-      mockElements['preview-iframe']._blobUrl = 'blob:previous-url';
+    it('loads the document through srcdoc and drops a stale src — no blob URL is minted', () => {
+      mockElements['preview-iframe'].src = 'http://localhost/viewer/index.html';
 
-      manager.injectHtmlToIframe('<html></html>');
-
-      expect(global.URL.revokeObjectURL).toHaveBeenCalledWith('blob:previous-url');
-    });
-
-    it('should create new blob URL and set iframe src', () => {
       manager.injectHtmlToIframe('<html><body>Test</body></html>');
 
-      expect(global.URL.createObjectURL).toHaveBeenCalled();
-      expect(mockElements['preview-iframe'].src).toBe('blob:test-url');
-      expect(mockElements['preview-iframe']._blobUrl).toBe('blob:test-url');
+      expect(mockElements['preview-iframe'].getAttribute('srcdoc')).toContain('Test');
+      expect(mockElements['preview-iframe'].hasAttribute('src')).toBe(false);
+      expect(global.URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it('leaves the origin decision to the sandbox attribute already on the frame', () => {
+      // Without a sandbox the srcdoc document shares the editor origin (error page, filtered
+      // fallback); with the opaque token set it gets an opaque origin. The loader itself
+      // never touches the attribute either way.
+      mockElements['preview-iframe'].setAttribute('sandbox', 'allow-scripts');
+      manager.injectHtmlToIframe('<html></html>');
+      expect(mockElements['preview-iframe'].getAttribute('sandbox')).toBe('allow-scripts');
+
+      mockElements['preview-iframe'].removeAttribute('sandbox');
+      manager.injectHtmlToIframe('<html></html>');
+      expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
     });
 
     it('should use pinned iframe when pinned', () => {
       manager.isPinned = true;
 
-      manager.injectHtmlToIframe('<html></html>');
+      manager.injectHtmlToIframe('<html><body>pinned</body></html>');
 
-      expect(mockElements['preview-pinned-iframe'].src).toBe('blob:test-url');
+      expect(mockElements['preview-pinned-iframe'].getAttribute('srcdoc')).toContain('pinned');
     });
 
     it('should not throw when no iframe available', () => {
@@ -1395,7 +1412,7 @@ describe('PreviewPanelManager', () => {
     });
   });
 
-  describe('refreshWithBlobUrl', () => {
+  describe('refreshWithInlinedPreview', () => {
     beforeEach(() => {
       window.eXeLearning.app.themes = { selected: { id: 'base' } };
       window.SharedExporters.generatePreviewForSW = vi.fn().mockResolvedValue({
@@ -1409,25 +1426,28 @@ describe('PreviewPanelManager', () => {
       mockBridge.assetManager = {};
     });
 
-    it('should generate preview and load via blob URL', async () => {
-      const blobLoadSpy = vi.spyOn(manager, '_loadBlobUrlInIframe').mockImplementation(() => {});
+    it('generates the preview and loads it as a same-origin inlined document', async () => {
+      const loadSpy = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {});
 
-      await manager.refreshWithBlobUrl();
+      await manager.refreshWithInlinedPreview();
 
       expect(window.SharedExporters.generatePreviewForSW).toHaveBeenCalled();
-      expect(blobLoadSpy).toHaveBeenCalledWith(expect.stringContaining('Preview'));
+      expect(loadSpy).toHaveBeenCalledWith(expect.stringContaining('Preview'));
+      // The filtered fallback shares the editor origin: no opaque sandbox is applied.
+      expect(manager._inlinedOpaque).toBe(false);
+      expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
     });
 
     it('should throw when Yjs document manager not available', async () => {
       window.eXeLearning.app.project._yjsBridge.documentManager = null;
 
-      await expect(manager.refreshWithBlobUrl()).rejects.toThrow('Yjs document manager not available');
+      await expect(manager.refreshWithInlinedPreview()).rejects.toThrow('Yjs document manager not available');
     });
 
     it('should throw when SharedExporters not available', async () => {
       window.SharedExporters.generatePreviewForSW = undefined;
 
-      await expect(manager.refreshWithBlobUrl()).rejects.toThrow('SharedExporters.generatePreviewForSW not available');
+      await expect(manager.refreshWithInlinedPreview()).rejects.toThrow('SharedExporters.generatePreviewForSW not available');
     });
 
     it('should throw when no index.html in generated files', async () => {
@@ -1436,7 +1456,7 @@ describe('PreviewPanelManager', () => {
         files: { 'other.html': new TextEncoder().encode('<html></html>') },
       });
 
-      await expect(manager.refreshWithBlobUrl()).rejects.toThrow('No index.html in generated files');
+      await expect(manager.refreshWithInlinedPreview()).rejects.toThrow('No index.html in generated files');
     });
 
     it('should throw when generation fails', async () => {
@@ -1445,7 +1465,7 @@ describe('PreviewPanelManager', () => {
         error: 'Generation failed',
       });
 
-      await expect(manager.refreshWithBlobUrl()).rejects.toThrow('Generation failed');
+      await expect(manager.refreshWithInlinedPreview()).rejects.toThrow('Generation failed');
     });
   });
 
@@ -1463,15 +1483,61 @@ describe('PreviewPanelManager', () => {
         null,
         null,
         null,
-        { theme: 'base' },
+        expect.objectContaining({
+          theme: 'base',
+          previewContentPolicy: expect.objectContaining({ prepare: expect.any(Function) }),
+        }),
       );
+    });
+
+    it('embedded default filters (sanitizes); the opaque snapshot keeps author bytes', async () => {
+      window.eXeLearning.app.runtimeConfig = { isEmbedded: true };
+      window.SharedExporters.generatePreviewForSW = vi.fn().mockResolvedValue({ success: true, files: {} });
+
+      // Default embedded preview: filtered policy — author active content is sanitized.
+      await manager._generatePreviewFiles();
+      const filtered = window.SharedExporters.generatePreviewForSW.mock.calls[0][4].previewContentPolicy;
+      expect(filtered).toBeDefined();
+      expect(filtered.prepare('<script>window.x=1</script>').html).not.toContain('window.x=1');
+
+      // Opaque snapshot (embedded, on enable): report-only policy — author bytes intact.
+      await manager._generatePreviewFiles({ forOpaqueSnapshot: true });
+      const reporting = window.SharedExporters.generatePreviewForSW.mock.calls[1][4].previewContentPolicy;
+      expect(reporting).toBeDefined();
+      expect(reporting.prepare('<script>window.x=1</script>').html).toContain('window.x=1');
     });
   });
 
-  describe('_injectBlobNavigationHandler', () => {
+  describe('refreshWithEmbeddedSnapshot', () => {
+    it('replaces the complete snapshot and applies an opaque sandbox to both preview frames', async () => {
+      enableActivePreviewContent('project-a');
+      stubExternalMedia();
+      const files = { 'index.html': '<html><head></head><body></body></html>', 'content/a.png': new Uint8Array([1, 2, 3]) };
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files });
+      const snapshot = {
+        replace: vi.fn().mockResolvedValue('https://localhost/preview/capability/index.html'),
+        applySandbox: vi.fn((iframe) => iframe.setAttribute('sandbox', 'allow-scripts')),
+      };
+      vi.spyOn(manager, '_getEmbeddedPreviewSnapshot').mockReturnValue(snapshot);
+
+      await manager.refreshWithEmbeddedSnapshot();
+
+      const uploaded = snapshot.replace.mock.calls[0][0];
+      expect(Object.keys(uploaded).sort()).toEqual(['content/a.png', 'index.html', MEDIA_CHILD_PATH]);
+      expect(uploaded['content/a.png']).toBe(files['content/a.png']);
+      expect(uploaded[MEDIA_CHILD_PATH]).toBe(MEDIA_CHILD_SOURCE);
+      expect(snapshotEntryText(uploaded['index.html'])).toContain(`<script src="${MEDIA_CHILD_PATH}"></script>`);
+      expect(snapshot.applySandbox).toHaveBeenCalledWith(mockElements['preview-iframe']);
+      expect(snapshot.applySandbox).toHaveBeenCalledWith(mockElements['preview-pinned-iframe']);
+      expect(mockElements['preview-iframe'].src).toBe('https://localhost/preview/capability/index.html');
+      expect(mockElements['preview-iframe'].getAttribute('sandbox')).not.toContain('allow-same-origin');
+    });
+  });
+
+  describe('_injectInlinedNavigationHandler', () => {
     it('should inject script before closing body tag', () => {
       const html = '<html><body><p>hello</p></body></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'index.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
       expect(result).toContain('exe-blob-navigate');
       expect(result.indexOf('exe-blob-navigate')).toBeLessThan(result.indexOf('</body>'));
@@ -1479,7 +1545,7 @@ describe('PreviewPanelManager', () => {
 
     it('should append script when body tag is missing', () => {
       const html = '<html><head></head></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'index.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
       expect(result).toContain('exe-blob-navigate');
       expect(result).toMatch(/<\/script>\s*$/);
@@ -1487,7 +1553,7 @@ describe('PreviewPanelManager', () => {
 
     it('should set external links to open directly in new tab', () => {
       const html = '<html><body></body></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'index.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
       expect(result).toContain('setAttribute');
       expect(result).toContain('noopener noreferrer external');
@@ -1496,7 +1562,7 @@ describe('PreviewPanelManager', () => {
 
     it('should detect non-HTML extensions for document/resource links', () => {
       const html = '<html><body></body></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'index.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
       // Uses extension matching instead of hardcoded regex
       expect(result).toContain('extMatch');
@@ -1506,7 +1572,7 @@ describe('PreviewPanelManager', () => {
 
     it('should include the current page in exe-blob-open-document messages', () => {
       const html = '<html><body></body></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'html/page2.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'html/page2.html');
 
       expect(result).toContain('"html/page2.html"');
     });
@@ -1532,12 +1598,20 @@ describe('PreviewPanelManager', () => {
   });
 
   describe('_isPreviewIframeSource', () => {
-    it('should allow missing source for synthetic events', () => {
-      expect(manager._isPreviewIframeSource(undefined)).toBe(true);
+    it('rejects a message without a source', () => {
+      expect(manager._isPreviewIframeSource(undefined)).toBe(false);
+      expect(manager._isPreviewIframeSource(null)).toBe(false);
     });
 
     it('should reject unrelated source objects', () => {
       expect(manager._isPreviewIframeSource({})).toBe(false);
+    });
+
+    it('accepts exactly the two preview frames', () => {
+      const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
+      const pinnedWindow = stubPreviewWindow(mockElements['preview-pinned-iframe']);
+      expect(manager._isPreviewIframeSource(previewWindow)).toBe(true);
+      expect(manager._isPreviewIframeSource(pinnedWindow)).toBe(true);
     });
   });
 
@@ -1782,10 +1856,10 @@ describe('PreviewPanelManager', () => {
     });
   });
 
-  describe('_injectBlobNavigationHandler PDF.js rendering', () => {
+  describe('_injectInlinedNavigationHandler PDF.js rendering', () => {
     it('should inject PDF.js embed rendering script', () => {
       const html = '<html><body></body></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'index.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
       expect(result).toContain('initPdfEmbeds');
       expect(result).toContain('data-exe-pdf-src');
@@ -1799,7 +1873,7 @@ describe('PreviewPanelManager', () => {
 
     it('should inject toolbar elements in embed rendering script', () => {
       const html = '<html><body></body></html>';
-      const result = manager._injectBlobNavigationHandler(html, 'index.html');
+      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
       expect(result).toContain('exe-pdf-tb');
       expect(result).toContain('class="ep"');
@@ -1810,43 +1884,6 @@ describe('PreviewPanelManager', () => {
       expect(result).toContain('class="edl"');
       expect(result).toContain('renderAll(sc');
       expect(result).toContain('pdf.getData()');
-    });
-  });
-
-  describe('_loadBlobUrlInIframe', () => {
-    it('should revoke previous blob URL', () => {
-      mockElements['preview-iframe']._blobUrl = 'blob:old-url';
-
-      manager._loadBlobUrlInIframe('<html></html>');
-
-      expect(global.URL.revokeObjectURL).toHaveBeenCalledWith('blob:old-url');
-    });
-
-    it('should create blob URL and set iframe src', () => {
-      manager._loadBlobUrlInIframe('<html><body>test</body></html>');
-
-      expect(global.URL.createObjectURL).toHaveBeenCalled();
-      expect(mockElements['preview-iframe'].src).toBe('blob:test-url');
-      expect(mockElements['preview-iframe']._blobUrl).toBe('blob:test-url');
-    });
-
-    it('should use pinned iframe when pinned', () => {
-      manager.isPinned = true;
-
-      manager._loadBlobUrlInIframe('<html></html>');
-
-      expect(mockElements['preview-pinned-iframe'].src).toBe('blob:test-url');
-    });
-
-    it('should not throw when no iframe available', () => {
-      vi.spyOn(document, 'getElementById').mockImplementation(id => {
-        if (id === 'preview-iframe' || id === 'preview-pinned-iframe') return null;
-        return mockElements[id] || null;
-      });
-
-      const newManager = new PreviewPanelManager();
-
-      expect(() => newManager._loadBlobUrlInIframe('<html></html>')).not.toThrow();
     });
   });
 
@@ -1917,10 +1954,10 @@ describe('PreviewPanelManager', () => {
       await expect(regenerateFiles()).rejects.toThrow('Regen failed');
     });
 
-    it('falls back to the blob URL preview when the SW is gone after a failed send', async () => {
+    it('falls back to the inlined preview when the SW is gone after a failed send', async () => {
       window.eXeLearning.app.sendContentToPreviewSW = vi.fn().mockRejectedValue(new Error('Timeout waiting for SW content ready'));
       vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(false);
-      const blobSpy = vi.spyOn(manager, 'refreshWithBlobUrl').mockResolvedValue();
+      const blobSpy = vi.spyOn(manager, 'refreshWithInlinedPreview').mockResolvedValue();
       const loadSpy = vi.spyOn(manager, 'loadPreviewFromServiceWorker').mockImplementation(() => {});
 
       await manager.refreshWithServiceWorker();
@@ -1932,7 +1969,7 @@ describe('PreviewPanelManager', () => {
     it('rethrows send errors while the SW is still available', async () => {
       window.eXeLearning.app.sendContentToPreviewSW = vi.fn().mockRejectedValue(new Error('Timeout waiting for SW content ready'));
       vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
-      const blobSpy = vi.spyOn(manager, 'refreshWithBlobUrl').mockResolvedValue();
+      const blobSpy = vi.spyOn(manager, 'refreshWithInlinedPreview').mockResolvedValue();
 
       await expect(manager.refreshWithServiceWorker()).rejects.toThrow('Timeout waiting for SW content ready');
       expect(blobSpy).not.toHaveBeenCalled();
@@ -1947,7 +1984,7 @@ describe('PreviewPanelManager', () => {
       // Verify the last argument contains the theme
       expect(window.SharedExporters.generatePreviewForSW).toHaveBeenCalled();
       const lastCall = window.SharedExporters.generatePreviewForSW.mock.calls[0];
-      expect(lastCall[4]).toEqual({ theme: 'custom-theme' });
+      expect(lastCall[4]).toEqual(expect.objectContaining({ theme: 'custom-theme' }));
     });
 
     it('should use theme name when id not available', async () => {
@@ -1958,24 +1995,24 @@ describe('PreviewPanelManager', () => {
 
       // Verify the last argument contains the theme
       const lastCall = window.SharedExporters.generatePreviewForSW.mock.calls[0];
-      expect(lastCall[4]).toEqual({ theme: 'theme-name' });
+      expect(lastCall[4]).toEqual(expect.objectContaining({ theme: 'theme-name' }));
     });
 
     it('should rethrow send errors while the Service Worker is still available', async () => {
       const error = new Error('Timeout waiting for SW content ready');
       window.eXeLearning.app.sendContentToPreviewSW = vi.fn().mockRejectedValue(error);
       vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
-      const blobSpy = vi.spyOn(manager, 'refreshWithBlobUrl').mockResolvedValue();
+      const blobSpy = vi.spyOn(manager, 'refreshWithInlinedPreview').mockResolvedValue();
 
       await expect(manager.refreshWithServiceWorker()).rejects.toBe(error);
       expect(blobSpy).not.toHaveBeenCalled();
     });
 
-    it('should fall back to blob URL when the app gave up on the Service Worker', async () => {
+    it('falls back to the inlined preview when the app gave up on the Service Worker', async () => {
       const error = new Error('Preview Service Worker not available');
       window.eXeLearning.app.sendContentToPreviewSW = vi.fn().mockRejectedValue(error);
       vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(false);
-      const blobSpy = vi.spyOn(manager, 'refreshWithBlobUrl').mockResolvedValue();
+      const blobSpy = vi.spyOn(manager, 'refreshWithInlinedPreview').mockResolvedValue();
       const loadSpy = vi.spyOn(manager, 'loadPreviewFromServiceWorker').mockImplementation(() => {});
 
       await manager.refreshWithServiceWorker();
@@ -2199,7 +2236,7 @@ describe('PreviewPanelManager', () => {
       manager.bindEvents();
       const mockExport = vi.fn().mockResolvedValue();
       window.eXeLearning.app.project.exportToElpxViaYjs = mockExport;
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
 
       const event = new MessageEvent('message', {
         data: { type: 'exe-download-elpx' },
@@ -2214,7 +2251,7 @@ describe('PreviewPanelManager', () => {
     it('should show error when exportToElpxViaYjs not available', async () => {
       manager.bindEvents();
       window.eXeLearning.app.project.exportToElpxViaYjs = undefined;
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
 
       // Mock alert
       const originalAlert = window.alert;
@@ -2235,7 +2272,7 @@ describe('PreviewPanelManager', () => {
     it('should handle ELPX export error', async () => {
       manager.bindEvents();
       window.eXeLearning.app.project.exportToElpxViaYjs = vi.fn().mockRejectedValue(new Error('Export failed'));
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
 
       const originalAlert = window.alert;
       window.alert = vi.fn();
@@ -2260,14 +2297,14 @@ describe('PreviewPanelManager', () => {
       mockOpen = vi.fn();
       global.open = mockOpen;
       manager.bindEvents();
-      manager._blobUrlFiles = {
+      manager._inlinedFiles = {
         'index.html': '<html></html>',
         'content/resources/document.pdf': new Uint8Array([0x25, 0x50, 0x44, 0x46]),
       };
     });
 
     it('should open PDF in PDF.js viewer wrapper', async () => {
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
       const event = new MessageEvent('message', {
         data: {
           type: 'exe-blob-open-document',
@@ -2309,9 +2346,9 @@ describe('PreviewPanelManager', () => {
     });
 
     it('should open non-PDF documents as direct blob URL', async () => {
-      manager._blobUrlFiles['content/resources/spreadsheet.xlsx'] = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+      manager._inlinedFiles['content/resources/spreadsheet.xlsx'] = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
 
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
       const event = new MessageEvent('message', {
         data: {
           type: 'exe-blob-open-document',
@@ -2332,9 +2369,9 @@ describe('PreviewPanelManager', () => {
     });
 
     it('should resolve relative paths for documents', async () => {
-      manager._blobUrlFiles['content/resources/document.pdf'] = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+      manager._inlinedFiles['content/resources/document.pdf'] = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
 
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
       const event = new MessageEvent('message', {
         data: {
           type: 'exe-blob-open-document',
@@ -2353,7 +2390,7 @@ describe('PreviewPanelManager', () => {
       // Clear any previous calls from accumulated listeners
       mockOpen.mockClear();
 
-      const previewSource = mockElements['preview-iframe'].contentWindow;
+      const previewSource = stubPreviewWindow(mockElements['preview-iframe']);
       const event = new MessageEvent('message', {
         data: {
           type: 'exe-blob-open-document',
@@ -2368,15 +2405,15 @@ describe('PreviewPanelManager', () => {
       expect(mockOpen).not.toHaveBeenCalled();
     });
 
-    it('should not process document open when _blobUrlFiles is null', () => {
-      manager._blobUrlFiles = null;
+    it('should not process document open when _inlinedFiles is null', () => {
+      manager._inlinedFiles = null;
 
       // Verify the guard condition directly: _findFileContent should not be called
       const findSpy = vi.spyOn(manager, '_findFileContent');
 
       // Simulate what the message handler does by calling it with null files
-      // The guard `this._blobUrlFiles` prevents processing
-      expect(manager._blobUrlFiles).toBeNull();
+      // The guard `this._inlinedFiles` prevents processing
+      expect(manager._inlinedFiles).toBeNull();
       expect(findSpy).not.toHaveBeenCalled();
     });
   });
@@ -2407,6 +2444,1085 @@ describe('PreviewPanelManager', () => {
       await manager.refresh();
 
       expect(swRefreshSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('custom active content authorization', () => {
+    const report = {
+      activeContentFound: true,
+      categories: ['script'],
+      actions: ['disabled'],
+      contexts: ['component-html'],
+    };
+
+    it('shows an accessible warning only when active content is detected', () => {
+      manager._updateActiveContentIndicator(report);
+      const button = mockElements['preview-active-content-button'];
+      expect(button.hidden).toBe(false);
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+      expect(button.getAttribute('aria-label')).toContain('disabled');
+
+      manager._updateActiveContentIndicator({ activeContentFound: false });
+      expect(button.hidden).toBe(true);
+    });
+
+    it('requires the explicit modal action to enable and can disable again', async () => {
+      manager._updateActiveContentIndicator(report);
+      manager._showActiveContentDialog();
+      const firstDialog = window.eXeLearning.app.modals.confirm.show.mock.calls[0][0];
+      expect(firstDialog.confirmButtonText).toContain('Allow external scripts');
+      expect(mockElements['preview-active-content-button'].getAttribute('aria-pressed')).toBe('false');
+      vi.spyOn(manager, 'refresh').mockResolvedValue();
+
+      await firstDialog.confirmExec();
+      expect(mockElements['preview-active-content-button'].getAttribute('aria-pressed')).toBe('true');
+
+      manager._showActiveContentDialog();
+      const secondDialog = window.eXeLearning.app.modals.confirm.show.mock.calls[1][0];
+      expect(secondDialog.confirmButtonText).toContain('Block external scripts');
+      await secondDialog.confirmExec();
+      expect(mockElements['preview-active-content-button'].getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('does not offer enablement in Electron', () => {
+      window.electronAPI = {};
+      manager._updateActiveContentIndicator(report);
+      manager._showActiveContentDialog();
+      const dialog = window.eXeLearning.app.modals.confirm.show.mock.calls[0][0];
+      expect(dialog.confirmButtonText).toBe('Keep blocked');
+      expect(dialog.body).toContain('desktop application');
+      delete window.electronAPI;
+    });
+  });
+
+  describe('opaque-on-enable trust boundary (web/server)', () => {
+    const SERVER_RUNTIME = { mode: 'server', isEmbedded: false };
+    const CAPABILITY_URL = `https://localhost/preview-snapshot/${'a'.repeat(32)}/index.html`;
+
+    function makeSnapshotMock() {
+      return {
+        replace: vi.fn().mockResolvedValue(CAPABILITY_URL),
+        applySandbox: vi.fn((iframe) => iframe?.setAttribute('sandbox', 'allow-scripts')),
+        dispose: vi.fn().mockResolvedValue(),
+        previewUrl: CAPABILITY_URL,
+      };
+    }
+
+    beforeEach(() => {
+      window.eXeLearning.app.runtimeConfig = SERVER_RUNTIME;
+      window.eXeLearning.app.getBasePath = () => '';
+      window.eXeLearning.app.modals.alert = { show: vi.fn() };
+      stubExternalMedia();
+    });
+
+    it('routes an enabled refresh through the opaque snapshot, never the SW', async () => {
+      enableActivePreviewContent('project-a');
+      const opaqueSpy = vi.spyOn(manager, 'refreshWithOpaqueSnapshot').mockResolvedValue();
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(opaqueSpy).toHaveBeenCalled();
+      expect(swSpy).not.toHaveBeenCalled();
+    });
+
+    it('uploads the snapshot, sandboxes both frames, and points the iframe at the capability URL', async () => {
+      enableActivePreviewContent('project-a');
+      const files = { 'index.html': new TextEncoder().encode('<html><body><script>x()</script></body></html>') };
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files });
+      const snapshot = makeSnapshotMock();
+      vi.spyOn(manager, '_getSelfHostedPreviewSnapshot').mockReturnValue(snapshot);
+
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(manager._generatePreviewFiles).toHaveBeenCalledWith({ forOpaqueSnapshot: true });
+      expect(snapshot.replace).toHaveBeenCalled();
+      expect(snapshot.applySandbox).toHaveBeenCalledWith(mockElements['preview-iframe']);
+      expect(snapshot.applySandbox).toHaveBeenCalledWith(mockElements['preview-pinned-iframe']);
+      expect(mockElements['preview-iframe'].src).toBe(CAPABILITY_URL);
+      expect(mockElements['preview-iframe'].getAttribute('sandbox')).not.toContain('allow-same-origin');
+    });
+
+    it('renders again when the author blocks scripts while the isolated preview is being published', async () => {
+      enableActivePreviewContent('project-a');
+      let finishPublishing;
+      const opaqueSpy = vi.spyOn(manager, 'refreshWithOpaqueSnapshot').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishPublishing = resolve;
+          }),
+      );
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      const running = manager.refresh();
+      await vi.waitFor(() => expect(opaqueSpy).toHaveBeenCalled());
+      disableActivePreviewContent('project-a');
+      // The refresh the choice asks for is swallowed: one is running.
+      await manager.refresh();
+      expect(swSpy).not.toHaveBeenCalled();
+      finishPublishing();
+      await running;
+
+      expect(opaqueSpy).toHaveBeenCalledTimes(1);
+      expect(swSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows nothing of a snapshot published after the author blocked scripts', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({
+        success: true,
+        files: { 'index.html': new TextEncoder().encode('<html><body><script>x()</script></body></html>') },
+      });
+      const snapshot = makeSnapshotMock();
+      snapshot.replace.mockImplementation(async () => {
+        disableActivePreviewContent('project-a');
+        return CAPABILITY_URL;
+      });
+      vi.spyOn(manager, '_getSelfHostedPreviewSnapshot').mockReturnValue(snapshot);
+
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(snapshot.applySandbox).not.toHaveBeenCalled();
+      expect(mockElements['preview-iframe'].src).not.toBe(CAPABILITY_URL);
+      expect(snapshot.dispose).toHaveBeenCalled();
+    });
+
+    it('generates the opaque snapshot with a report-only policy (author bytes intact)', async () => {
+      enableActivePreviewContent('project-a');
+      window.SharedExporters.generatePreviewForSW = vi.fn().mockResolvedValue({
+        success: true,
+        files: {},
+        activeContentReport: { activeContentFound: true, categories: ['script'], actions: ['allowed'] },
+      });
+
+      await manager._generatePreviewFiles({ forOpaqueSnapshot: true });
+
+      const options = window.SharedExporters.generatePreviewForSW.mock.calls[0][4];
+      const authored = '<script>window.marker=1</script>';
+      const prepared = options.previewContentPolicy.prepare(authored);
+      expect(prepared.html).toBe(authored);
+      expect(prepared.activeContentFound).toBe(true);
+      expect(manager._activeContentReport).toEqual({
+        activeContentFound: true,
+        categories: ['script'],
+        actions: ['allowed'],
+      });
+    });
+
+    it('keeps SAME-ORIGIN generation filtered while opaque-enabled (no unfiltered leak to SW/print)', async () => {
+      enableActivePreviewContent('project-a');
+      window.SharedExporters.generatePreviewForSW = vi.fn().mockResolvedValue({ success: true, files: {} });
+
+      await manager._generatePreviewFiles();
+
+      const options = window.SharedExporters.generatePreviewForSW.mock.calls[0][4];
+      const prepared = options.previewContentPolicy.prepare('<script>window.marker=1</script>');
+      expect(prepared.html).not.toContain('<script');
+      expect(prepared.actions).toContain('disabled');
+    });
+
+    it('fails VISIBLY and stays filtered when the snapshot transport errors (no silent fallback)', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, 'refreshWithOpaqueSnapshot').mockRejectedValue(new Error('routes unreachable'));
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+      mockElements['preview-iframe'].setAttribute('sandbox', 'allow-scripts');
+
+      await manager._refreshOpaqueOrStayFiltered();
+
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+      expect(window.eXeLearning.app.modals.alert.show).toHaveBeenCalledWith(
+        expect.objectContaining({ contentId: 'error' }),
+      );
+      expect(swSpy).toHaveBeenCalled();
+      expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
+    });
+
+    /** A failed embedded preview must not leave its snapshot on the host until the TTL sweeps it. */
+    it('throws away the embedded snapshot when the embedded transport fails', async () => {
+      enableActivePreviewContent('project-a');
+      const dispose = vi.fn().mockResolvedValue(undefined);
+      manager._embeddedPreviewSnapshot = { dispose };
+      vi.spyOn(manager, 'refreshWithEmbeddedSnapshot').mockRejectedValue(new Error('routes unreachable'));
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager._refreshEmbeddedOpaqueOrStayFiltered();
+
+      expect(dispose).toHaveBeenCalled();
+      expect(manager._embeddedPreviewSnapshot).toBeNull();
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+    });
+
+    it('clears the opaque sandbox attribute before a filtered same-origin refresh', async () => {
+      mockElements['preview-iframe'].setAttribute('sandbox', 'allow-scripts');
+      mockElements['preview-pinned-iframe'].setAttribute('sandbox', 'allow-scripts');
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
+      expect(mockElements['preview-pinned-iframe'].hasAttribute('sandbox')).toBe(false);
+    });
+
+    describe('revocation via ydoc updates', () => {
+      function subscribeAndGetHandler() {
+        manager.subscribeToChanges();
+        const updateCall = mockYdoc.on.mock.calls.find(([event]) => event === 'update');
+        return updateCall[1];
+      }
+
+      beforeEach(() => {
+        vi.spyOn(manager, '_isPreviewVisible').mockReturnValue(true);
+        vi.spyOn(manager, 'scheduleRefresh').mockImplementation(() => {});
+      });
+
+      it('keeps the grant on a local (untagged) edit', () => {
+        enableActivePreviewContent('project-a');
+        const handler = subscribeAndGetHandler();
+        handler(new Uint8Array(), null);
+        expect(isActivePreviewContentEnabled('project-a')).toBe(true);
+        expect(manager.scheduleRefresh).toHaveBeenCalled();
+      });
+
+      it('keeps the grant on local undo/redo (UndoManager origin)', () => {
+        const undoManager = { undo: vi.fn() };
+        mockDocumentManager.undoManager = undoManager;
+        enableActivePreviewContent('project-a');
+        const handler = subscribeAndGetHandler();
+        handler(new Uint8Array(), undoManager);
+        expect(isActivePreviewContentEnabled('project-a')).toBe(true);
+      });
+
+      it('revokes and disposes the snapshot on a remote-origin update', () => {
+        enableActivePreviewContent('project-a');
+        const snapshot = makeSnapshotMock();
+        manager._selfHostedPreviewSnapshot = snapshot;
+        mockElements['preview-iframe'].setAttribute('sandbox', 'allow-scripts');
+        const handler = subscribeAndGetHandler();
+
+        handler(new Uint8Array(), { wsProviderLike: true });
+
+        expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+        expect(snapshot.dispose).toHaveBeenCalled();
+        expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
+        expect(manager.scheduleRefresh).toHaveBeenCalled();
+      });
+
+      it('throws away the embedded snapshot on a remote-origin update', () => {
+        enableActivePreviewContent('project-a');
+        const dispose = vi.fn().mockResolvedValue(undefined);
+        manager._embeddedPreviewSnapshot = { dispose };
+        const handler = subscribeAndGetHandler();
+
+        handler(new Uint8Array(), { wsProviderLike: true });
+
+        expect(dispose).toHaveBeenCalled();
+        expect(manager._embeddedPreviewSnapshot).toBeNull();
+      });
+
+      it('still ignores system-originated updates entirely', () => {
+        enableActivePreviewContent('project-a');
+        const handler = subscribeAndGetHandler();
+        handler(new Uint8Array(), 'system');
+        handler(new Uint8Array(), 'initial');
+        expect(isActivePreviewContentEnabled('project-a')).toBe(true);
+        expect(manager.scheduleRefresh).not.toHaveBeenCalled();
+      });
+    });
+
+    it('extractToNewTab opens the capability URL while opaque-enabled', async () => {
+      enableActivePreviewContent('project-a');
+      manager._selfHostedPreviewSnapshot = makeSnapshotMock();
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+      await manager.extractToNewTab();
+
+      expect(openSpy).toHaveBeenCalledWith(CAPABILITY_URL, '_blank', 'noopener,noreferrer');
+    });
+
+    it('extractToNewTab stays quiet when the opaque snapshot is not ready', async () => {
+      enableActivePreviewContent('project-a');
+      manager._selfHostedPreviewSnapshot = null;
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+      // No opaque URL yet — fail closed WITHOUT an uncaught rejection or opening
+      // an empty tab (the click handler has no .catch()).
+      await expect(manager.extractToNewTab()).resolves.toBeUndefined();
+      expect(openSpy).not.toHaveBeenCalled();
+    });
+
+    it('explains the isolated reload in the enable dialog (web/server transport)', () => {
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['disabled'] });
+      manager._showActiveContentDialog();
+      const dialog = window.eXeLearning.app.modals.confirm.show.mock.calls[0][0];
+      expect(dialog.body).toContain('isolated context');
+      expect(dialog.body).toContain('above the preview');
+      expect(dialog.body).not.toContain('open in a new tab');
+      // Social-engineering resistance: the safe action keeps focus by default.
+      expect(dialog.focusCancelButton).toBe(true);
+    });
+
+    it('explains the isolated reload in the enable dialog for static/PWA too (srcdoc transport)', () => {
+      window.eXeLearning.app.runtimeConfig = { mode: 'static', isEmbedded: false };
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['disabled'] });
+      manager._showActiveContentDialog();
+      const dialog = window.eXeLearning.app.modals.confirm.show.mock.calls[0][0];
+      expect(dialog.body).toContain('isolated context');
+      expect(dialog.body).not.toContain('cannot isolate');
+      expect(dialog.focusCancelButton).toBe(true);
+    });
+
+    it('disposes the snapshot and clears the sandbox when the user disables', async () => {
+      enableActivePreviewContent('project-a');
+      const snapshot = makeSnapshotMock();
+      manager._selfHostedPreviewSnapshot = snapshot;
+      mockElements['preview-iframe'].setAttribute('sandbox', 'allow-scripts');
+      vi.spyOn(manager, 'refresh').mockResolvedValue();
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['allowed'] });
+
+      manager._showActiveContentDialog();
+      const dialog = window.eXeLearning.app.modals.confirm.show.mock.calls[0][0];
+      await dialog.confirmExec();
+
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+      expect(snapshot.dispose).toHaveBeenCalled();
+      expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
+      expect(manager.refresh).toHaveBeenCalled();
+    });
+
+    /**
+     * Switching isolation off in an embedded editor left the snapshot on the host, where it
+     * went on answering at its address until the host's idle time swept it.
+     */
+    it('throws away the embedded snapshot when the user disables', async () => {
+      enableActivePreviewContent('project-a');
+      const dispose = vi.fn().mockResolvedValue(undefined);
+      manager._embeddedPreviewSnapshot = { dispose };
+      vi.spyOn(manager, 'refresh').mockResolvedValue();
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['allowed'] });
+
+      manager._showActiveContentDialog();
+      await window.eXeLearning.app.modals.confirm.show.mock.calls[0][0].confirmExec();
+
+      expect(dispose).toHaveBeenCalled();
+      expect(manager._embeddedPreviewSnapshot).toBeNull();
+    });
+
+    it('builds the self-hosted snapshot client from the app base path', () => {
+      window.eXeLearning.app.getBasePath = () => '/exelearning';
+      const snapshot = manager._getSelfHostedPreviewSnapshot();
+      expect(snapshot.config.managementUrl.pathname).toBe('/exelearning/api/preview-snapshot/');
+      expect(manager._getSelfHostedPreviewSnapshot()).toBe(snapshot);
+    });
+  });
+
+  describe('external media in the opaque preview', () => {
+    const CAPABILITY_URL = `https://localhost/preview-snapshot/${'b'.repeat(32)}/index.html`;
+    const EMBED = '<iframe src="https://www.youtube.com/embed/abc" width="560" height="315"></iframe>';
+    const pages = () => ({
+      'index.html': new TextEncoder().encode(`<html><head><title>1</title></head><body>${EMBED}</body></html>`),
+      'html/p2.html': new TextEncoder().encode(`<html><head><title>2</title></head><body>${EMBED}</body></html>`),
+      'theme/style.css': new TextEncoder().encode('body{color:red}'),
+    });
+    let media;
+    let snapshot;
+    let generated;
+
+    beforeEach(() => {
+      window.eXeLearning.app.runtimeConfig = { mode: 'server', isEmbedded: false };
+      window.eXeLearning.app.getBasePath = () => '';
+      window.eXeLearning.app.modals.alert = { show: vi.fn() };
+      media = stubExternalMedia();
+      snapshot = {
+        replace: vi.fn().mockResolvedValue(CAPABILITY_URL),
+        applySandbox: vi.fn(),
+        dispose: vi.fn().mockResolvedValue(),
+        previewUrl: CAPABILITY_URL,
+      };
+      vi.spyOn(manager, '_getSelfHostedPreviewSnapshot').mockReturnValue(snapshot);
+      vi.spyOn(manager, '_generatePreviewFiles').mockImplementation(async () => {
+        generated = pages();
+        return { success: true, files: generated };
+      });
+      enableActivePreviewContent('project-a');
+    });
+
+    it('uploads the child with the snapshot, one script tag per page, and no provider frame left to load', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+
+      const uploaded = snapshot.replace.mock.calls[0][0];
+      expect(uploaded[MEDIA_CHILD_PATH]).toBe(MEDIA_CHILD_SOURCE);
+      const root = snapshotEntryText(uploaded['index.html']);
+      expect(root).toContain(`<script src="${MEDIA_CHILD_PATH}"></script>`);
+      expect(root).toContain(deferred(EMBED));
+      expect(root).not.toContain(EMBED);
+      const nested = snapshotEntryText(uploaded['html/p2.html']);
+      expect(nested).toContain(`<script src="../${MEDIA_CHILD_PATH}"></script>`);
+      expect(nested).toContain(deferred(EMBED));
+      expect(uploaded['theme/style.css']).toBe(generated['theme/style.css']);
+    });
+
+    it('attaches the host to the slide-out frame, with a panel above it, before the frame navigates', async () => {
+      let attachedAtUpload = 0;
+      snapshot.replace.mockImplementation(async () => {
+        attachedAtUpload = media.host.attach.mock.calls.length;
+        return CAPABILITY_URL;
+      });
+
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(attachedAtUpload).toBe(1);
+      expect(media.attachments).toHaveLength(1);
+      const { iframe, options } = media.attachments[0];
+      expect(iframe).toBe(mockElements['preview-iframe']);
+      const body = mockElements.previewsidenav.querySelector('.preview-panel-body');
+      expect(options.panel.className).toBe('preview-media-panel');
+      expect(options.panel.parentElement).toBe(body);
+      expect(body.firstElementChild).toBe(options.panel); // above the frame
+      expect(options.strings).toMatchObject({ Close: 'Close', 'Video player': 'Video player' });
+      expect(globalThis._).toHaveBeenCalledWith('Close video');
+      // Only providers the shared registry knows: an imported project must not be able to put
+      // an arbitrary page inside the editor's own interface. Anything else stays a link.
+      expect(options.policy).toEqual({ strict: true });
+    });
+
+    it('follows the preview into the pinned frame, and detaches from the one it left', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+      manager.isPinned = true;
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(media.attachments).toHaveLength(2);
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+      const { iframe, options } = media.attachments[1];
+      expect(iframe).toBe(mockElements['preview-pinned-iframe']);
+      const pinnedBody = mockElements['preview-pinned-container'].querySelector('.preview-pinned-body');
+      expect(options.panel.parentElement).toBe(pinnedBody);
+      expect(pinnedBody.firstElementChild).toBe(options.panel);
+      expect(media.attachments[1].detach).not.toHaveBeenCalled();
+    });
+
+    it('detaches before attaching again, so one host answers the frame at a time', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+      await manager.refreshWithOpaqueSnapshot();
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(media.attachments).toHaveLength(3);
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+      expect(media.attachments[1].detach).toHaveBeenCalledOnce();
+      expect(media.attachments[2].detach).not.toHaveBeenCalled();
+      // One container, reused; and the child is read from the editor once.
+      expect(mockElements.previewsidenav.querySelectorAll('.preview-media-panel')).toHaveLength(1);
+      expect(media.fetchSpy).toHaveBeenCalledOnce();
+      expect(media.fetchSpy.mock.calls[0][0]).toContain('/app/common/exe_external_media/dist/exe-external-media-child.min.js');
+    });
+
+    it('detaches when the opaque preview fails and the filtered one takes over', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+      snapshot.replace.mockRejectedValue(new Error('routes unreachable'));
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager._refreshOpaqueOrStayFiltered();
+
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+      expect(media.attachments).toHaveLength(2);
+      for (const attachment of media.attachments) expect(attachment.detach).toHaveBeenCalledOnce();
+    });
+
+    it('detaches when the user blocks external scripts again', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['allowed'] });
+      vi.spyOn(manager, 'refresh').mockResolvedValue();
+
+      manager._showActiveContentDialog();
+      await window.eXeLearning.app.modals.confirm.show.mock.calls[0][0].confirmExec();
+
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+    });
+
+    it('detaches when a filtered refresh replaces the opaque preview', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+      resetPreviewContentAuthorizationForTests();
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(media.attachments).toHaveLength(1);
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+    });
+
+    it('detaches when the slide-out panel closes', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+
+      manager.close();
+
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+    });
+
+    it('detaches on destroy, and only once', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+
+      manager.destroy();
+      manager.destroy();
+
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+    });
+
+    it('attaches nothing, and reads nothing, for the filtered (default) preview', async () => {
+      resetPreviewContentAuthorizationForTests();
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(media.host.attach).not.toHaveBeenCalled();
+      expect(media.fetchSpy).not.toHaveBeenCalled();
+      expect(document.querySelector('.preview-media-panel')).toBeNull();
+      expect(mockElements.previewsidenav.querySelector('.preview-media-panel')).toBeNull();
+    });
+
+    it('still shows the isolated preview when the bundles cannot be loaded, and tries again next time', async () => {
+      media.fetchSpy.mockRejectedValueOnce(new Error('offline'));
+
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(snapshot.replace).toHaveBeenCalledWith(generated); // the snapshot as generated
+      expect(media.host.attach).not.toHaveBeenCalled();
+      expect(mockElements['preview-iframe'].src).toBe(CAPABILITY_URL);
+      expect(window.eXeLearning.app.modals.alert.show).not.toHaveBeenCalled();
+
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(snapshot.replace.mock.calls[1][0][MEDIA_CHILD_PATH]).toBe(MEDIA_CHILD_SOURCE);
+      expect(media.host.attach).toHaveBeenCalledOnce();
+    });
+
+    it('leaves no host answering a frame whose snapshot has no child', async () => {
+      await manager.refreshWithOpaqueSnapshot();
+      media.host.attach.mockImplementationOnce(() => {
+        throw new Error('host refused');
+      });
+
+      await manager.refreshWithOpaqueSnapshot();
+
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+      expect(snapshot.replace.mock.calls[1][0]).toBe(generated);
+    });
+  });
+
+  describe('opaque srcdoc transport (static/PWA, no backend)', () => {
+    const STATIC_RUNTIME = { mode: 'static', isEmbedded: false };
+    const OPAQUE_SANDBOX =
+      'allow-scripts allow-forms allow-popups allow-downloads allow-presentation allow-popups-to-escape-sandbox';
+    const snapshotFiles = () => ({
+      'index.html': new TextEncoder().encode(
+        '<html><head><link rel="stylesheet" href="theme/style.css"></head>' +
+          '<body><script>window.marker=1</script><img src="content/a.png"><a href="html/p2.html">next</a></body></html>',
+      ),
+      'html/p2.html': new TextEncoder().encode(
+        '<html><body><object data="../content/doc.pdf" width="600" height="400"></object></body></html>',
+      ),
+      'theme/style.css': new TextEncoder().encode('body{color:red}'),
+      'content/a.png': new Uint8Array([137, 80, 78, 71]),
+      'content/doc.pdf': new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    });
+
+    let media;
+
+    beforeEach(() => {
+      window.eXeLearning.app.runtimeConfig = STATIC_RUNTIME;
+      window.eXeLearning.app.getBasePath = () => '';
+      window.eXeLearning.app.modals.alert = { show: vi.fn() };
+      media = stubExternalMedia();
+    });
+
+    it('routes an enabled refresh through the srcdoc snapshot, never the SW or a server snapshot', async () => {
+      enableActivePreviewContent('project-a');
+      const srcdocSpy = vi.spyOn(manager, 'refreshWithSrcdocSnapshot').mockResolvedValue();
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+      const serverSpy = vi.spyOn(manager, 'refreshWithOpaqueSnapshot').mockResolvedValue();
+      const embeddedSpy = vi.spyOn(manager, 'refreshWithEmbeddedSnapshot').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(srcdocSpy).toHaveBeenCalledOnce();
+      expect(swSpy).not.toHaveBeenCalled();
+      expect(serverSpy).not.toHaveBeenCalled();
+      expect(embeddedSpy).not.toHaveBeenCalled();
+    });
+
+    it('stays on the filtered SW preview before the user enables anything', async () => {
+      const srcdocSpy = vi.spyOn(manager, 'refreshWithSrcdocSnapshot').mockResolvedValue();
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(swSpy).toHaveBeenCalledOnce();
+      expect(srcdocSpy).not.toHaveBeenCalled();
+    });
+
+    it('loads nothing of an inlined snapshot generated after the author blocked scripts', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_generatePreviewFiles').mockImplementation(async () => {
+        disableActivePreviewContent('project-a');
+        return { success: true, files: snapshotFiles() };
+      });
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {});
+
+      await manager.refreshWithSrcdocSnapshot();
+
+      expect(inject).not.toHaveBeenCalled();
+      expect(manager._inlinedOpaque).toBeFalsy();
+    });
+
+    it('sandboxes both frames WITHOUT allow-same-origin before the inlined document loads', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: snapshotFiles() });
+      const iframe = mockElements['preview-iframe'];
+      let sandboxAtLoad = null;
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {
+        sandboxAtLoad = iframe.getAttribute('sandbox');
+      });
+
+      await manager.refreshWithSrcdocSnapshot();
+
+      // Report-only generation: the author bytes are what gets isolated.
+      expect(manager._generatePreviewFiles).toHaveBeenCalledWith({ forOpaqueSnapshot: true });
+      expect(sandboxAtLoad).toBe(OPAQUE_SANDBOX);
+      expect(sandboxAtLoad).not.toContain('allow-same-origin');
+      expect(mockElements['preview-pinned-iframe'].getAttribute('sandbox')).toBe(OPAQUE_SANDBOX);
+      expect(manager._inlinedOpaque).toBe(true);
+
+      const html = inject.mock.calls[0][0];
+      expect(html).toContain('window.marker=1'); // author script intact — the origin boundary is the control
+      expect(html).toContain('<style>'); // stylesheet inlined: nothing is fetched from the editor origin
+      expect(html).toContain('data:image/png;base64'); // image inlined
+      expect(html).toContain('exe-blob-navigate'); // parent-bridged navigation
+      expect(global.URL.createObjectURL).not.toHaveBeenCalled(); // and no editor-origin blob anywhere
+    });
+
+    it('throws when the generated snapshot has no index.html', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: { 'x.html': 'x' } });
+      await expect(manager.refreshWithSrcdocSnapshot()).rejects.toThrow('No index.html');
+    });
+
+    it('surfaces the generation error so the fail-closed path can report it', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: false, error: 'exporter exploded' });
+      await expect(manager.refreshWithSrcdocSnapshot()).rejects.toThrow('exporter exploded');
+      expect(manager._inlinedOpaque).toBe(false);
+    });
+
+    it('navigating with no inlined files logs and does nothing', () => {
+      manager._inlinedFiles = null;
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe');
+      expect(() => manager._loadInlinedPage('html/p2.html')).not.toThrow();
+      expect(inject).not.toHaveBeenCalled();
+    });
+
+    it('keeps a PDF name that cannot be percent-decoded as it is', () => {
+      manager._inlinedFiles = { 'content/doc%E0.pdf': new Uint8Array([0x25]) };
+      const html = manager._replacePdfEmbedsWithLinks('<embed src="content/doc%E0.pdf">');
+      expect(html).toContain('doc%E0.pdf</a>');
+    });
+
+    it('inlines the external-media child into the opaque document, with no provider frame left to load', async () => {
+      enableActivePreviewContent('project-a');
+      const embed = '<iframe id="yt" src="https://www.youtube.com/embed/abc"></iframe>';
+      const files = snapshotFiles();
+      files['index.html'] = new TextEncoder().encode(`<html><head></head><body>${embed}</body></html>`);
+      files['html/p2.html'] = new TextEncoder().encode(`<html><head></head><body>${embed}</body></html>`);
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files });
+      let attachedAtLoad = 0;
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {
+        attachedAtLoad = media.host.attach.mock.calls.length;
+      });
+
+      await manager.refreshWithSrcdocSnapshot();
+
+      const html = inject.mock.calls[0][0];
+      expect(html).toContain(deferred(embed));
+      expect(html).not.toContain(embed);
+      expect(html).toContain(MEDIA_CHILD_SOURCE); // the child travels inside the document
+      expect(html).not.toContain(`src="${MEDIA_CHILD_PATH}"`); // nothing is left to fetch
+      expect(global.URL.createObjectURL).not.toHaveBeenCalled(); // and no editor-origin blob
+      // The host listens before the document can announce itself.
+      expect(attachedAtLoad).toBe(1);
+      expect(media.attachments[0].iframe).toBe(mockElements['preview-iframe']);
+
+      // A page one level down asks for ../libs/…, and gets the same child inlined.
+      manager._loadInlinedPage('html/p2.html');
+      const nested = inject.mock.calls[1][0];
+      expect(nested).toContain(MEDIA_CHILD_SOURCE);
+      expect(nested).not.toContain(`src="../${MEDIA_CHILD_PATH}"`);
+    });
+
+    it('stops answering the opaque document when the srcdoc transport fails', async () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: snapshotFiles() });
+      vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {
+        throw new Error('srcdoc refused');
+      });
+      vi.spyOn(manager, '_refreshFiltered').mockResolvedValue();
+
+      await manager._refreshSrcdocOpaqueOrStayFiltered();
+
+      expect(media.attachments).toHaveLength(1);
+      expect(media.attachments[0].detach).toHaveBeenCalledOnce();
+    });
+
+    it('navigates inside the opaque document and turns PDF embeds into links the editor opens', () => {
+      manager._inlinedFiles = snapshotFiles();
+      manager._inlinedOpaque = true;
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {});
+
+      manager._loadInlinedPage('html/p2.html');
+
+      const html = inject.mock.calls[0][0];
+      expect(html).toContain('exe-preview-pdf-link');
+      expect(html).toContain('href="../content/doc.pdf"');
+      expect(html).toContain('doc.pdf</a>');
+      expect(html).not.toContain('<object');
+      expect(html).not.toContain('data-exe-pdf-src="'); // a blob: URL is unreachable from an opaque origin
+      expect(global.URL.createObjectURL).not.toHaveBeenCalled();
+      expect(manager._inlinedCurrentPage).toBe('html/p2.html');
+    });
+
+    it('keeps the in-page PDF.js placeholders for the same-origin inlined fallback', () => {
+      manager._inlinedFiles = snapshotFiles();
+      manager._inlinedOpaque = false;
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {});
+
+      manager._loadInlinedPage('html/p2.html');
+
+      expect(inject.mock.calls[0][0]).toContain('data-exe-pdf-src="blob:test-url"');
+    });
+
+    it('leaves a PDF embed alone when its file is not part of the snapshot', () => {
+      const files = snapshotFiles();
+      delete files['content/doc.pdf'];
+      manager._inlinedFiles = files;
+      manager._inlinedOpaque = true;
+      const inject = vi.spyOn(manager, 'injectHtmlToIframe').mockImplementation(() => {});
+
+      manager._loadInlinedPage('html/p2.html');
+
+      expect(inject.mock.calls[0][0]).toContain('<object data="../content/doc.pdf"');
+    });
+
+    it('inlines root-relative "./" scripts and author style="url()" backgrounds', () => {
+      // Measured on the static build: MathJax never rendered in the opaque document because
+      // the export links it as `./libs/...` and the inliner only stripped `../`; an author
+      // background in a style attribute was left pointing at the editor host (blocked by ORB).
+      const files = {
+        'libs/exe_math/tex-mml-svg.js': 'window.MathJaxLoaded = true;',
+        'content/img/logo.png': new Uint8Array([137, 80, 78, 71]),
+      };
+      const html =
+        '<script src="./libs/exe_math/tex-mml-svg.js"></script>' +
+        '<p style="color:red;background-image:url(content/img/logo.png)">bg</p>';
+
+      const result = manager._inlineResources(html, files);
+
+      expect(result).toContain('<script>/* ./libs/exe_math/tex-mml-svg.js */\nwindow.MathJaxLoaded = true;</script>');
+      // Single-quoted so the attribute's own double quotes survive.
+      expect(result).toContain(`style="color:red;background-image:url('data:image/png;base64,`);
+      expect(result).not.toContain('url("data:');
+      expect(manager._findFileContent(files, './libs/exe_math/tex-mml-svg.js')).toBe(files['libs/exe_math/tex-mml-svg.js']);
+    });
+
+    it('inlines local media under the size cap and leaves oversized files alone', () => {
+      const small = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
+      const huge = new Uint8Array(new ArrayBuffer(25 * 1024 * 1024 + 1));
+      const files = {
+        'content/v.mp4': small,
+        'content/big.webm': huge,
+        'content/poster.png': new Uint8Array([137, 80, 78, 71]),
+        'content/subs.vtt': new TextEncoder().encode('WEBVTT'),
+      };
+      const html =
+        '<video src="content/v.mp4" poster="content/poster.png" controls>' +
+        '<source src="content/big.webm" type="video/webm">' +
+        '<track src="content/subs.vtt" kind="subtitles">' +
+        '<source src="https://cdn.example.org/x.mp4"></video>' +
+        '<audio src="content/missing.mp3"></audio>';
+
+      const result = manager._inlineResources(html, files);
+
+      expect(result).toContain('src="data:video/mp4;base64,');
+      expect(result).toContain('poster="data:image/png;base64,');
+      expect(result).toContain('src="content/big.webm"'); // over the cap: untouched
+      expect(result).toContain('src="https://cdn.example.org/x.mp4"'); // external: untouched
+      expect(result).toContain('src="content/missing.mp3"'); // not in the snapshot: untouched
+      expect(result).toContain('<track src="data:text/vtt;base64,'); // subtitles travel with the video
+    });
+
+    it('extractToNewTab opens the FILTERED viewer, never an unfiltered document, in the srcdoc transport', async () => {
+      enableActivePreviewContent('project-a');
+      manager._inlinedFiles = snapshotFiles();
+      manager._inlinedOpaque = true;
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue({ closed: false });
+
+      await manager.extractToNewTab();
+
+      expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('/viewer/index.html'), '_blank');
+      expect(global.URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it('fails VISIBLY and stays filtered when the srcdoc snapshot cannot be built', async () => {
+      enableActivePreviewContent('project-a');
+      manager._inlinedFiles = { stale: 'x' };
+      vi.spyOn(manager, 'refreshWithSrcdocSnapshot').mockRejectedValue(new Error('generation failed'));
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+      mockElements['preview-iframe'].setAttribute('sandbox', OPAQUE_SANDBOX);
+
+      await manager._refreshSrcdocOpaqueOrStayFiltered();
+
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+      expect(window.eXeLearning.app.modals.alert.show).toHaveBeenCalledWith(expect.objectContaining({ contentId: 'error' }));
+      expect(swSpy).toHaveBeenCalled();
+      expect(manager._inlinedFiles).toBeNull();
+      expect(mockElements['preview-iframe'].hasAttribute('sandbox')).toBe(false);
+    });
+
+    it('leaving the opaque transport restores the TEMPLATE sandbox, not no sandbox at all', () => {
+      // The workarea template ships the same-origin preview with its own sandbox (scripts,
+      // same-origin, forms, …, but no top navigation). Removing the attribute outright would
+      // make the filtered preview LESS restricted than before the opaque transport existed.
+      const TEMPLATE = 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups allow-presentation';
+      mockElements['preview-iframe'].setAttribute('sandbox', TEMPLATE);
+      mockElements['preview-pinned-iframe'].setAttribute('sandbox', TEMPLATE);
+      const panel = new PreviewPanelManager();
+      mockElements['preview-iframe'].setAttribute('sandbox', OPAQUE_SANDBOX);
+      mockElements['preview-pinned-iframe'].setAttribute('sandbox', OPAQUE_SANDBOX);
+
+      panel._clearOpaqueSandbox();
+
+      expect(mockElements['preview-iframe'].getAttribute('sandbox')).toBe(TEMPLATE);
+      expect(mockElements['preview-pinned-iframe'].getAttribute('sandbox')).toBe(TEMPLATE);
+      // resetToDefaultState() runs at init, so the template sandbox must survive it too.
+      panel.resetToDefaultState();
+      expect(mockElements['preview-iframe'].getAttribute('sandbox')).toBe(TEMPLATE);
+    });
+
+    it('clearing the opaque sandbox drops the opaque srcdoc document but keeps a same-origin inlined one', () => {
+      const iframe = mockElements['preview-iframe'];
+      iframe.setAttribute('sandbox', OPAQUE_SANDBOX);
+      iframe.setAttribute('srcdoc', '<p>opaque</p>');
+      manager._inlinedOpaque = true;
+
+      manager._clearOpaqueSandbox();
+      expect(iframe.hasAttribute('sandbox')).toBe(false);
+      expect(iframe.hasAttribute('srcdoc')).toBe(false);
+      expect(manager._inlinedOpaque).toBe(false);
+
+      iframe.setAttribute('srcdoc', '<p>same-origin fallback</p>');
+      manager._clearOpaqueSandbox();
+      expect(iframe.getAttribute('srcdoc')).toContain('same-origin fallback');
+    });
+
+    it('a remote-origin update revokes the grant and unloads the opaque document', () => {
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_isPreviewVisible').mockReturnValue(true);
+      vi.spyOn(manager, 'scheduleRefresh').mockImplementation(() => {});
+      const iframe = mockElements['preview-iframe'];
+      iframe.setAttribute('sandbox', OPAQUE_SANDBOX);
+      iframe.setAttribute('srcdoc', '<script>window.marker=1</script>');
+      manager._inlinedOpaque = true;
+      manager.subscribeToChanges();
+      const handler = mockYdoc.on.mock.calls.find(([event]) => event === 'update')[1];
+
+      handler(new Uint8Array(), { wsProviderLike: true });
+
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+      expect(iframe.hasAttribute('srcdoc')).toBe(false);
+      expect(iframe.hasAttribute('sandbox')).toBe(false);
+      expect(manager.scheduleRefresh).toHaveBeenCalled();
+    });
+  });
+
+  describe('message handlers only trust the preview frames', () => {
+    beforeEach(() => {
+      manager.bindEvents();
+      manager._inlinedFiles = {
+        'index.html': '<html></html>',
+        'html/p2.html': '<html></html>',
+        'content/evil.svg': new TextEncoder().encode('<svg onload="parent.x=1"/>'),
+        'content/doc.pdf': new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      };
+    });
+
+    const dispatch = (data, source) => {
+      const init = { data };
+      if (source !== undefined) init.source = source;
+      window.dispatchEvent(new MessageEvent('message', init));
+      return new Promise(resolve => setTimeout(resolve, 10));
+    };
+
+    it('ignores a navigation request without a source', async () => {
+      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
+      await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' });
+      expect(loadSpy).not.toHaveBeenCalled();
+    });
+
+    it('ignores a navigation request from a window that is not a preview frame', async () => {
+      stubPreviewWindow(mockElements['preview-iframe']);
+      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
+      await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' }, {});
+      expect(loadSpy).not.toHaveBeenCalled();
+    });
+
+    it('navigates when the request comes from the preview frame', async () => {
+      const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
+      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
+      await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' }, previewWindow);
+      expect(loadSpy).toHaveBeenCalledWith('html/p2.html');
+    });
+
+    it('ignores a malformed href', async () => {
+      const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
+      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
+      global.open = vi.fn();
+      await dispatch({ type: 'exe-blob-navigate', href: { toString: () => 'html/p2.html' } }, previewWindow);
+      await dispatch({ type: 'exe-blob-open-document', href: ['content/doc.pdf'] }, previewWindow);
+      expect(loadSpy).not.toHaveBeenCalled();
+      expect(global.open).not.toHaveBeenCalled();
+    });
+
+    it('never mints a scriptable blob for a forged open-document request', async () => {
+      // In the opaque preview the author's own script can post this message. An SVG blob
+      // minted in the editor origin and opened top-level would run its script with the
+      // editor's authority, so scriptable types only ever download as octet-stream.
+      const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
+      global.open = vi.fn();
+      await dispatch(
+        { type: 'exe-blob-open-document', href: 'content/evil.svg', currentPage: 'index.html' },
+        previewWindow,
+      );
+      expect(global.URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(global.URL.createObjectURL.mock.calls[0][0].type).toBe('application/octet-stream');
+      expect(global.open).toHaveBeenCalledWith('blob:test-url', '_blank');
+    });
+  });
+
+  describe('opaque-on-enable in Electron (preview:// served by the main process)', () => {
+    const ID = 'a'.repeat(32);
+    const PREVIEW_URL = `preview://${ID}/index.html`;
+
+    beforeEach(() => {
+      window.eXeLearning.app.runtimeConfig = { mode: 'static', isEmbedded: false };
+      window.eXeLearning.app.modals.alert = { show: vi.fn() };
+      window.electronAPI = {
+        previewSnapshot: {
+          replace: vi.fn().mockResolvedValue({ previewId: ID, previewUrl: PREVIEW_URL }),
+          dispose: vi.fn().mockResolvedValue(true),
+        },
+      };
+    });
+
+    afterEach(() => {
+      delete window.electronAPI;
+    });
+
+    it('offers enablement and explains the isolated reload', () => {
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['disabled'] });
+      manager._showActiveContentDialog();
+      const dialog = window.eXeLearning.app.modals.confirm.show.mock.calls[0][0];
+      expect(dialog.confirmButtonText).toContain('Allow external scripts');
+      expect(dialog.body).toContain('isolated context');
+      expect(dialog.body).not.toContain('desktop application');
+    });
+
+    it('routes an enabled refresh through the Electron snapshot, never the SW, srcdoc or eXe routes', async () => {
+      enableActivePreviewContent('project-a');
+      const electronSpy = vi.spyOn(manager, 'refreshWithElectronSnapshot').mockResolvedValue();
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+      const srcdocSpy = vi.spyOn(manager, 'refreshWithSrcdocSnapshot').mockResolvedValue();
+      const serverSpy = vi.spyOn(manager, 'refreshWithOpaqueSnapshot').mockResolvedValue();
+
+      await manager.refresh();
+
+      expect(electronSpy).toHaveBeenCalledOnce();
+      expect(swSpy).not.toHaveBeenCalled();
+      expect(srcdocSpy).not.toHaveBeenCalled();
+      expect(serverSpy).not.toHaveBeenCalled();
+    });
+
+    it('hands the unfiltered file map to the main process and points the sandboxed frame at preview://', async () => {
+      enableActivePreviewContent('project-a');
+      const files = { 'index.html': new TextEncoder().encode('<html><body><script>x()</script></body></html>') };
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files });
+
+      await manager.refreshWithElectronSnapshot();
+
+      expect(manager._generatePreviewFiles).toHaveBeenCalledWith({ forOpaqueSnapshot: true });
+      expect(window.electronAPI.previewSnapshot.replace).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({ 'index.html': expect.any(Uint8Array) }),
+      );
+      expect(mockElements['preview-iframe'].getAttribute('src')).toBe(PREVIEW_URL);
+      expect(mockElements['preview-iframe'].getAttribute('sandbox')).not.toContain('allow-same-origin');
+      expect(mockElements['preview-pinned-iframe'].getAttribute('sandbox')).toContain('allow-scripts');
+      expect(global.URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it('extractToNewTab opens the preview:// URL with noopener (the main process gives it a window without the preload)', async () => {
+      enableActivePreviewContent('project-a');
+      manager._electronPreviewSnapshot = { previewUrl: PREVIEW_URL, dispose: vi.fn().mockResolvedValue() };
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+      await manager.extractToNewTab();
+
+      expect(openSpy).toHaveBeenCalledWith(PREVIEW_URL, '_blank', 'noopener,noreferrer');
+    });
+
+    it('fails VISIBLY and stays filtered when the main process refuses the snapshot', async () => {
+      enableActivePreviewContent('project-a');
+      window.electronAPI.previewSnapshot.replace.mockRejectedValue(new Error('IPC channel is not available to this frame'));
+      vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: { 'index.html': 'x' } });
+      vi.spyOn(manager, 'isServiceWorkerPreviewAvailable').mockReturnValue(true);
+      const swSpy = vi.spyOn(manager, 'refreshWithServiceWorker').mockResolvedValue();
+
+      await manager._refreshElectronOpaqueOrStayFiltered();
+
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+      expect(window.eXeLearning.app.modals.alert.show).toHaveBeenCalledWith(expect.objectContaining({ contentId: 'error' }));
+      expect(swSpy).toHaveBeenCalled();
+    });
+
+    it('disposes the Electron snapshot when the user disables and when a remote update revokes', async () => {
+      enableActivePreviewContent('project-a');
+      const snapshot = { previewUrl: PREVIEW_URL, dispose: vi.fn().mockResolvedValue(), applySandbox: vi.fn(), replace: vi.fn() };
+      manager._electronPreviewSnapshot = snapshot;
+      vi.spyOn(manager, 'refresh').mockResolvedValue();
+      manager._updateActiveContentIndicator({ activeContentFound: true, categories: ['script'], actions: ['allowed'] });
+
+      manager._showActiveContentDialog();
+      await window.eXeLearning.app.modals.confirm.show.mock.calls[0][0].confirmExec();
+      expect(snapshot.dispose).toHaveBeenCalledTimes(1);
+
+      enableActivePreviewContent('project-a');
+      vi.spyOn(manager, '_isPreviewVisible').mockReturnValue(true);
+      vi.spyOn(manager, 'scheduleRefresh').mockImplementation(() => {});
+      manager.subscribeToChanges();
+      const handler = mockYdoc.on.mock.calls.find(([event]) => event === 'update')[1];
+      handler(new Uint8Array(), { wsProviderLike: true });
+      expect(snapshot.dispose).toHaveBeenCalledTimes(2);
+      expect(isActivePreviewContentEnabled('project-a')).toBe(false);
+    });
+
+    it('builds the Electron snapshot client lazily and reuses it', () => {
+      const snapshot = manager._getElectronPreviewSnapshot();
+      expect(snapshot).toBeInstanceOf(ElectronPreviewSnapshot);
+      expect(manager._getElectronPreviewSnapshot()).toBe(snapshot);
     });
   });
 

@@ -158,7 +158,7 @@ const createMockDocumentManager = (pages = []) => {
 
   const mockDoc = {
     clientID: 'test-client-id',
-    transact: vi.fn((fn) => fn()),
+    transact: vi.fn((fn) => fn({ meta: new Map() })),
   };
 
   return {
@@ -404,6 +404,18 @@ describe('ComponentImporter', () => {
 
       expect(result.success).toBe(true);
       expect(assetManager.extractAssetsFromZip).toHaveBeenCalled();
+    });
+
+    it('marks its transaction as an import, which revokes an isolated preview', async () => {
+      const docManager = createMockDocumentManager([{ id: 'page-1', name: 'Test Page' }]);
+      const meta = new Map();
+      docManager.getDoc().transact.mockImplementation((fn) => fn({ meta }));
+
+      const file = new File([new Uint8Array([1, 2, 3])], 'test.idevice');
+      const result = await new ComponentImporter(docManager, null).importComponent(file, 'page-1');
+
+      expect(result.success).toBe(true);
+      expect(meta.get('exe-import')).toBe(true);
     });
 
     it('should use local clientID as transaction origin for undo tracking', async () => {
@@ -1227,7 +1239,7 @@ describe('ComponentImporter', () => {
       navigation.push([pageMap]);
 
       const mockDoc = {
-        transact: vi.fn((fn) => fn()),
+        transact: vi.fn((fn) => fn({ meta: new Map() })),
       };
 
       const docManager = {

@@ -119,7 +119,9 @@ class ComponentImporter {
       const ydoc = this.manager.getDoc();
       const navigation = this.manager.getNavigation();
 
-      ydoc.transact(() => {
+      ydoc.transact((transaction) => {
+        // Content from a file: an isolated preview is revoked on it (previewContentPolicy.js).
+        transaction.meta.set('exe-import', true);
         // Find page in navigation
         for (let i = 0; i < navigation.length; i++) {
           const pageMap = navigation.get(i);

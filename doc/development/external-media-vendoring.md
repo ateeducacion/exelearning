@@ -1,0 +1,157 @@
+# External media in isolated content
+
+How a page that does not trust an eXeLearning package still shows the external video the
+package embeds, and how a host plugin uses the code that does it without carrying a copy of
+its source. It applies to anything that frames a package without an origin: the host
+plugins, and eXeLearning's own isolated preview. The decision is
+[ADR-9999-03](../architecture/adr/ADR-9999-03-play-external-media-on-the-trusted-host.md).
+
+## How it works
+
+A package framed with `sandbox` and without `allow-same-origin` cannot read the host's
+cookies, storage or DOM. A provider's player does not work in there either, because the
+sandbox reaches every frame the package creates. Two scripts cooperate instead:
+
+- The **child** runs inside the package and acts only in a sandboxed document. It replaces
+  each external `<iframe>` with a box of the same size and a button. It also gives the
+  document an in-memory `localStorage` and `sessionStorage` where reading the real ones
+  throws.
+- The **host** runs on the trusted page. When the learner presses the button, the child
+  asks over a private `MessageChannel`, and the host plays the video in **one panel beside
+  the package**, if its policy allows. It builds the address from the provider registry;
+  the content only names a provider and an id, or a URL to be judged.
+
+What a host should not undo:
+
+- **Nothing is laid over the package.** The panel is a region of the host page; without a
+  container it floats in a corner.
+- **The host decides what is shown**, and the link to a provider's own page is the host's
+  to offer, beside the player. For a registry provider the box in the package names the
+  provider and shows the link itself only when no host answers. No message opens an
+  address.
+- **Players are driven by raw `postMessage`**, never by a provider SDK, in a frame whose
+  `sandbox`, `allow` and `referrerpolicy` are fixed by the family. The *package's* sandbox
+  is the host's own and is not touched.
+- **Documents are never shown by the host.** A PDF stays a link in the content.
+- **Content that is not sandboxed is left as authored**, including a package opened from
+  `file://`.
+
+## The Interactive Video iDevice
+
+Its released script waits for YouTube's IFrame API and drives the player it returns. On a
+sandboxed page whose interactive video is a YouTube one, the child stands in for that API
+(`playVideo`, `pauseVideo`, `seekTo`, `getCurrentTime`, and the ready, state and error
+events) over the host's player. The iDevice is unchanged: its questions, timing, scoring
+and LMS reporting are its own, and the video plays in the host's panel.
+
+Limits: the released script still requests `https://www.youtube.com/iframe_api` once as it
+starts; an interactive video of another provider is offered as an ordinary embed, with a
+note that its questions cannot be shown; a video file of the package plays in the package
+as before.
+
+## What to vendor
+
+Copy the whole `public/app/common/exe_external_media/dist/` directory:
+
+| File | What it is |
+|---|---|
+| `exe-external-media-child.min.js` | Runs **inside the package**. |
+| `exe-external-media-host.min.js` | Runs **on the trusted page**. |
+| `exe-external-media.manifest.json` | `libraryVersion`, `protocolVersion`, a `sha256` and byte count per artifact, and a `buildHash` over that list. |
+| `verify.mjs` | The checker below. |
+
+**Never load the host bundle inside content, or the child bundle on the host page.** The
+split is the privilege boundary. The family is dual-licensed
+`AGPL-3.0-or-later OR GPL-3.0-or-later`, so the same bytes can live in eXeLearning and in a
+GPL-3.0 plugin; list them in the plugin's third-party declaration (Moodle:
+`thirdpartylibs.xml`).
+
+```bash
+node path/to/exe_external_media/verify.mjs path/to/exe_external_media --build-hash <hash>
+```
+
+Exit code 0 means the copy is intact; it needs only `node`. Without `--build-hash` it proves
+that nothing was edited after vendoring, not where the copy came from: pin the `buildHash`
+eXeLearning published for the release you vendored, and pass it.
+
+## Loading them
+
+The host does **not** start itself. Attach it to the package frame before the frame loads:
+
+```html
+<div id="media"></div>
+<iframe id="package" sandbox="allow-scripts allow-popups allow-forms" src="…"></iframe>
+<script src=".../exe-external-media-host.min.js"></script>
+<script>
+  const attached = window.exeExternalMediaHost.attach(document.getElementById('package'), {
+      panel: document.getElementById('media'),
+      policy: { strict: true, allowlist: ['www.youtube-nocookie.com', 'player.vimeo.com'] },
+      strings: { Close: 'Cerrar' },
+  });
+  // attached.detach() when the frame goes away.
+</script>
+```
+
+| Option | Meaning |
+|---|---|
+| `panel` | Where the panel is mounted. While something is shown it carries `data-exe-media-open="true"`. |
+| `policy.strict` | Only registry providers are shown. Without it, any `https` page on an unrelated site is shown too. |
+| `policy.allowlist` | With `strict`, the embed hostnames that remain allowed. Omitted, every registry provider is. |
+| `strings` | Translations keyed by the bundle's English text: `Video player`, `Close`, `Close video`, `Play video`, `Open in a new window`, `This content cannot be shown here.` and `The browser paused the video. Press Play to continue.` |
+
+Whatever the policy, the host refuses an address on its own site or a related one, an IP
+or local address, anything that is not `https`, and anything carrying credentials. For a
+registry provider it loads the canonical embed URL rebuilt from the id
+(`youtube-nocookie.com` for YouTube); of what the author wrote, only a start time is kept.
+
+The child **does** start itself. Add it to every HTML page of the package you serve, first
+in `<head>`, so the scripts after it find working storage:
+
+```html
+<script src=".../exe-external-media-child.min.js"></script>
+```
+
+An export does not carry it: whoever frames the package supplies both halves from the same
+build. Its texts come from the package's own `$exe_i18n`, with English as the fallback.
+With nobody to answer, a pressed button gives up after three seconds, says so, and leaves
+the link.
+
+A script cannot stop the browser asking for a frame that is already in the HTML. A host
+that has the page as text moves the address of each provider frame from `src` to
+`data-exe-embed-src` before serving it; `window.exeExternalMediaHost.deferProviderFrames(html)`
+does that, and touches no other frame. A `frame-src` policy stops the request too, but
+refuses every other embed (H5P, GeoGebra, maps) with it.
+
+## For iDevice authors
+
+```js
+const media = await window.exeExternalMediaChild?.media.openMedia({
+    provider: 'youtube', videoId: 'aqz-KE-bpKQ', start: 12, autoplay: true,
+});
+if (!media) { /* no host: offer the link */ }
+media.on('timeupdate', ({ currentTime }) => { /* … */ });
+media.on('error', ({ code, fatal }) => { /* blocked, unsupported_provider, no_response, play_blocked, or the provider's own code */ });
+media.on('closed', () => { /* the learner closed the panel */ });
+media.pause();
+```
+
+Commands are `open`, `play`, `pause`, `seek` and `close`; events are `ready`, `play`,
+`pause`, `ended`, `timeupdate`, `error` and `closed`. Only YouTube and Vimeo can be driven
+(`media/provider-dialects.ts`); asking to drive another provider is refused with
+`unsupported_provider`.
+
+## When core changes
+
+1. Core rebuilds with `bun run bundle:external-media`
+   (`bun run bundle:external-media -- --check` verifies the committed files and the
+   manifest; `scripts/external-media/committed-dist.spec.ts` does the same in
+   `make test-unit`) and publishes the new `buildHash`.
+2. The plugin re-vendors `dist/` and updates its pinned hash in one commit.
+
+**Do not patch a vendored file.** Fix it in core.
+
+The sources are in `src/shared/external-media/` (`providers/` the registry, `protocol/` the
+messages, `child/` and `host/` the two sides, `media/` the channel, panel and player), the
+build in `scripts/build-external-media.ts` and `scripts/external-media/`, and
+`test/e2e/playwright/specs/external-media-artifacts.spec.ts` runs the built artifacts in a
+real engine.

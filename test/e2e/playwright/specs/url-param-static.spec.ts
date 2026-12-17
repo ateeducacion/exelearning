@@ -67,6 +67,11 @@ test.describe('Static ?url= import', () => {
         // No error message on the load screen or stored for deferred alert.
         const deferredError = await page.evaluate(() => (window as any).__exeStaticUrlError ?? null);
         expect(deferredError).toBeNull();
+        const firstPage = page.getByRole('button', { name: 'Page 1', exact: true });
+        await expect(firstPage).toHaveCount(1, { timeout: 30000 });
+        await firstPage.click();
+        await expect(page.locator('#node-content')).toContainText('Lorem ipsum dolor');
+        await expect(page.locator('#modalAlert')).toBeHidden();
     });
 
     test('accepts URL without extension and no Content-Disposition when payload is a ZIP (magic-byte fallback)', async ({

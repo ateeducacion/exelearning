@@ -1223,7 +1223,25 @@ describe('App utility methods', () => {
       expect(appInstance.modals.openuserodefiles.largeFilesUpload).not.toHaveBeenCalled();
     });
 
+    it('waits for the initial menus even when the Yjs document already exists', async () => {
+      appInstance.runtimeConfig = { isStaticMode: () => true };
+      appInstance.project = { _yjsBridge: { getDocumentManager: () => ({}) } };
+      const upload = vi.fn();
+      appInstance.modals = { openuserodefiles: { largeFilesUpload: upload } };
+      const file = new File(['test'], 'from-url.elpx');
+
+      await appInstance.openStaticFile(file);
+      const startup = appInstance.flushPendingStaticOpenFilesWhenReady();
+      expect(upload).not.toHaveBeenCalled();
+
+      appInstance._documentReadyResolve();
+      await startup;
+      expect(upload.mock.calls).toEqual([[file]]);
+      expect(appInstance.pendingStaticOpenFiles).toEqual([]);
+    });
+
     it('uploads file when static mode is ready', async () => {
+      appInstance._documentReadyResolve();
       appInstance.runtimeConfig = { isStaticMode: () => true };
       appInstance.project = {
         _yjsBridge: {

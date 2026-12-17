@@ -1620,17 +1620,8 @@ export default class App {
         if (!(file instanceof File)) return;
         if (!this.runtimeConfig?.isStaticMode?.()) return;
 
-        if (
-            !this.isYjsBridgeReadyForElectronOpen() ||
-            !this.modals?.openuserodefiles ||
-            typeof this.modals.openuserodefiles.largeFilesUpload !== 'function'
-        ) {
-            this.pendingStaticOpenFiles.push(file);
-            void this.flushPendingStaticOpenFilesWhenReady();
-            return;
-        }
-
-        this.modals.openuserodefiles.largeFilesUpload(file);
+        this.pendingStaticOpenFiles.push(file);
+        void this.flushPendingStaticOpenFilesWhenReady();
     }
 
     isYjsBridgeReadyForElectronOpen() {
@@ -1661,18 +1652,12 @@ export default class App {
         await this.flushPendingElectronOpenFiles();
     }
 
-    async flushPendingStaticOpenFilesWhenReady(maxWaitMs = 20000, pollMs = 150) {
+    async flushPendingStaticOpenFilesWhenReady() {
         if (this.pendingStaticOpenFiles.length === 0) return;
 
+        // Yjs is available before the page menu that a direct import refreshes.
         if (this.runtimeConfig?.isStaticMode?.()) {
-            const start = Date.now();
-            while (
-                this.pendingStaticOpenFiles.length > 0 &&
-                !this.isYjsBridgeReadyForElectronOpen() &&
-                Date.now() - start < maxWaitMs
-            ) {
-                await new Promise((resolve) => setTimeout(resolve, pollMs));
-            }
+            await this.eXeLearning.documentReady;
         }
 
         if (

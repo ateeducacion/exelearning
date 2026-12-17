@@ -1821,7 +1821,8 @@ export default class PreviewPanelManager {
             // Games and galleries keep media in hidden links and HTML-escaped JSON.
             html = html.replace(/(\shref=["']|&quot;)((?:\.\.?\/)*content\/resources\/[^"'&<>]+)/gi,
                 (match, prefix, path) => {
-                    if (!/^(image|audio|video)\//.test(this._inlineMime(path))) return match;
+                    // JSON iDevices can offer any packaged file for download. Ordinary document links open in the viewer.
+                    if (prefix !== '&quot;' && !/^(image|audio|video)\//.test(this._inlineMime(path))) return match;
                     const file = this._findFileContent(files, path);
                     return file ? prefix + this._inlineUrl(file, path, assets) : match;
                 },

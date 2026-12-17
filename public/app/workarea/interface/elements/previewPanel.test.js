@@ -3570,6 +3570,18 @@ describe('PreviewPanelManager', () => {
       expect(result).toBe(html.replace('content/resources/scene.jpg', 'exe-preview-asset:0'));
     });
 
+    it('resolves a downloadable attachment in JSON while leaving an ordinary PDF link with the viewer', () => {
+      const file = new Uint8Array([37, 80, 68, 70]);
+      const files = { 'content/resources/notes.pdf': file };
+      const assets = new Map();
+      const html = '<div data-idevice-json-data="{&quot;url&quot;:&quot;../content/resources/notes.pdf&quot;}"></div>' +
+        '<a href="content/resources/notes.pdf">Read</a>';
+
+      const result = manager._inlineResources(html, files, assets);
+      expect(result).toBe(html.replace('../content/resources/notes.pdf', 'exe-preview-asset:0'));
+      expect(assets.get(file).blob.size).toBe(file.length);
+    });
+
     it('points MathJax and its fonts at the installed distribution in an opaque page', () => {
       window.eXeLearning.app.getBasePath = () => '/site/editor';
       const root = window.location.origin + '/site/editor/app/common/exe_math';

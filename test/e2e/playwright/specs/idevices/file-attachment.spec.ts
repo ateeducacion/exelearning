@@ -9,6 +9,7 @@ import {
     getPreviewFrame,
 } from '../../helpers/workarea-helpers';
 import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 /**
  * E2E coverage for the File attachment iDevice authoring flow:
@@ -188,6 +189,9 @@ test.describe('File attachment iDevice', () => {
         // (WCAG 2.2 SC 3.2.5 Change on Request).
         await expect(previewLink).not.toHaveAttribute('target', '_blank');
 
+        const [download] = await Promise.all([page.waitForEvent('download'), previewLink.click()]);
+        expect(download.suggestedFilename()).toBe('sample-1.pdf');
+        expect(readFileSync(await download.path()).equals(readFileSync(PDF_FIXTURE))).toBe(true);
         expect(runtimeErrors).toEqual([]);
     });
 });

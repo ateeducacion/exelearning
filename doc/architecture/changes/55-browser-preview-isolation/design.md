@@ -35,5 +35,5 @@ and [player](../../adr/ADR-55-03-play-external-media-on-the-trusted-host.md).
 
 [Moodle](https://github.com/ateeducacion/moodle-mod_exelearning/pull/1) and
 [WordPress](https://github.com/ateeducacion/wp-exelearning/pull/1) pin the same player.
-Both plugins embed the [archive and response helpers](https://github.com/ateeducacion/exelearning-content-delivery/tree/a546f8ce35143ecff3b2d3c6be939f8d73f02844)
+Both plugins embed the [archive and response helpers](https://github.com/ateeducacion/exelearning-content-delivery)
 under separate PHP namespaces. The browser preview does not require either plugin.

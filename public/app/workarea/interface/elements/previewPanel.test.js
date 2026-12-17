@@ -2355,7 +2355,8 @@ describe('PreviewPanelManager', () => {
       expect(secondCallArg.type).toBe('text/html');
       // Verify viewer HTML contains PDF.js import (not iframe)
       const viewerHtml = await secondCallArg.text();
-      expect(viewerHtml).toContain('libs/pdfjs/pdf.min.js');
+      expect(viewerHtml).toContain(window.location.origin + '/libs/pdfjs/pdf.min.js');
+      expect(viewerHtml).toContain('a.download=document.title');
       expect(viewerHtml).toContain('libs/pdfjs/pdf.worker.min.js');
       expect(viewerHtml).toContain('getDocument({ url:');
       expect(viewerHtml).not.toContain('getDocument("');
@@ -2369,7 +2370,7 @@ describe('PreviewPanelManager', () => {
       expect(viewerHtml).toContain('async function render(s)');
       expect(viewerHtml).toContain('pdf.getData()');
       // Opens the wrapper URL (last blob URL created)
-      expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank');
+      expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank', 'noopener,noreferrer');
     });
 
     it('should open non-PDF documents as direct blob URL', async () => {
@@ -2392,7 +2393,7 @@ describe('PreviewPanelManager', () => {
       const callArg = global.URL.createObjectURL.mock.calls[0][0];
       expect(callArg).toBeInstanceOf(Blob);
       expect(callArg.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank');
+      expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank', 'noopener,noreferrer');
     });
 
     it('should resolve relative paths for documents', async () => {
@@ -2410,7 +2411,7 @@ describe('PreviewPanelManager', () => {
       window.dispatchEvent(event);
 
       await new Promise(resolve => setTimeout(resolve, 10));
-      expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank');
+      expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank', 'noopener,noreferrer');
     });
 
     it('should not open when file is not found', async () => {
@@ -3265,7 +3266,8 @@ describe('PreviewPanelManager', () => {
       const html = inject.mock.calls[0][0];
       expect(html).toContain('window.marker=1'); // author script intact — the origin boundary is the control
       expect(html).toContain('<style>'); // stylesheet inlined: nothing is fetched from the editor origin
-      expect(html).toContain('data:image/png;base64'); // image inlined
+      expect(html).toContain('exe-preview-asset:0');
+      expect([...inject.mock.calls[0][2].values()][0].blob.type).toBe('image/png');
       expect(html).toContain('exe-blob-navigate'); // parent-bridged navigation
       expect(global.URL.createObjectURL).not.toHaveBeenCalled(); // and no editor-origin blob anywhere
     });
@@ -3555,7 +3557,38 @@ describe('PreviewPanelManager', () => {
       box.innerHTML = result;
       expect(box.firstElementChild.getAttribute('data-idevice-template')).toBe(template);
       expect(box.querySelector('.exe-form-container')).toBeNull();
-      expect(manager._inlineResources(html, {}, new Map())).toBe(html);
+      expect(box.firstElementChild.getAttribute('data-idevice-path')).toBe(window.location.origin + '/files/perm/idevices/base/form/export/');
+      expect(manager._inlineResources(html, {}, new Map())).toContain('data-idevice-template="form.html"');
+    });
+
+    it('resolves local media in gallery data and keeps the original title and remote URLs', () => {
+      const file = new Uint8Array([5]);
+      const data = '&quot;img&quot;:&quot;content/resources/scene.jpg&quot;,&quot;title&quot;:&quot;Scene&quot;';
+      const remote = '&quot;https://example.org/content/resources/scene.jpg&quot;';
+      const html = '<div data-idevice-json-data="{' + data + '}">' + remote + '</div>';
+      const result = manager._inlineResources(html, { 'content/resources/scene.jpg': file }, new Map());
+      expect(result).toBe(html.replace('content/resources/scene.jpg', 'exe-preview-asset:0'));
+    });
+
+    it('points MathJax and its fonts at the installed distribution in an opaque page', () => {
+      window.eXeLearning.app.getBasePath = () => '/site/editor';
+      const root = window.location.origin + '/site/editor/app/common/exe_math';
+      const scripts = '<script src="../libs/common.js"></script><script src="./libs/exe_math/tex-mml-svg.js"></script>';
+      const output = manager._inlineResources(scripts, { 'libs/common.js': 'init()' }, new Map());
+      expect(output).toContain('window.MATHJAX_BASE_PATH="' + root + '"');
+      expect(output).toContain('src="' + root + '/tex-mml-svg.js"');
+    });
+
+    it('reuses one image for a game media link and an image without rewriting unrelated links', () => {
+      const assets = new Map();
+      const image = new Uint8Array([5]);
+      const files = { 'content/resources/scene.png': image, 'content/resources/ref.pdf': new Uint8Array([0]) };
+      const other = '<a href="content/resources/ref.pdf">PDF</a><a href="https://example.org/content/resources/scene.png">External</a><a href="content/resources/missing.png">Missing</a>';
+      const html = '<a href="../content/resources/scene.png" class="js-hidden">0</a><img src="content/resources/scene.png">' + other;
+      const result = manager._inlineResources(html, files, assets);
+      expect(result).toBe('<a href="exe-preview-asset:0" class="js-hidden">0</a><img src="exe-preview-asset:0">' + other);
+      expect(assets.get(image).blob.type).toBe('image/png');
+      expect(assets.size).toBe(1);
     });
 
     it('reuses the original object for repeated audio and video references', () => {
@@ -3675,6 +3708,14 @@ describe('PreviewPanelManager', () => {
       return new Promise(resolve => setTimeout(resolve, 10));
     };
 
+    it('does not open files for an opaque page without a user gesture', async () => {
+      manager._inlinedOpaque = true;
+      const source = stubPreviewWindow(mockElements['preview-iframe']);
+      const data = { type: 'exe-blob-open-document', href: 'content/doc.pdf' };
+      await manager._previewMessage({ data, origin: 'null', source });
+      expect(global.open).not.toHaveBeenCalled();
+    });
+
     it('ignores a navigation request without a source', async () => {
       const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
       await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' });
@@ -3724,7 +3765,7 @@ describe('PreviewPanelManager', () => {
       );
       expect(global.URL.createObjectURL).toHaveBeenCalledTimes(1);
       expect(global.URL.createObjectURL.mock.calls[0][0].type).toBe('application/octet-stream');
-      expect(global.open).toHaveBeenCalledWith('blob:test-url', '_blank');
+      expect(global.open).toHaveBeenCalledWith('blob:test-url', '_blank', 'noopener,noreferrer');
     });
   });
 

@@ -6,6 +6,7 @@ import {
     gotoWorkarea,
     expandIdeviceCategory,
     getPreviewFrame,
+    useLegacyPreviewRuntime,
 } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page, FrameLocator } from '@playwright/test';
@@ -813,6 +814,8 @@ test.describe('Interactive Video iDevice', () => {
             await page.locator(`.nav-element-text[data-node-id="${pageId}"]`).click();
             await page.locator('#start-link').waitFor({ state: 'visible' });
             if (view === 'preview') {
+                // This timer test drives the real API shim. The opaque bridge has its own scripted provider spec.
+                await useLegacyPreviewRuntime(page);
                 await page.click('#head-bottom-preview');
             }
             const root = view === 'preview' ? getPreviewFrame(page) : page;

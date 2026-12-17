@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { generatePreviewForSW } from './index';
+import { generatePreviewForSW, generatePrintPreview } from './index';
 
 it('keeps the original video handle only for browser previews and exports ordinary files as bytes', async () => {
     const video = new Blob(['video'], { type: 'video/mp4' });
@@ -24,4 +24,54 @@ it('keeps the original video handle only for browser previews and exports ordina
         else expect(clip).toBeInstanceOf(ArrayBuffer);
         expect(photo).toBeInstanceOf(ArrayBuffer);
     }
+});
+
+it('keeps custom theme resources in the isolated viewer and out of print and filtered previews', async () => {
+    const doc = {
+        projectId: 'demo',
+        getMetadata: () => new Map([['theme', 'custom']]),
+        getNavigation: () => [new Map([['id', 'home']])],
+    };
+    const empty = async () => new Map<string, Blob>();
+    const themes: string[] = [];
+    const resources = {
+        builtinThemeName: () => 'base',
+        fetchBuiltinTheme: async (name: string) => {
+            themes.push('builtin/' + name);
+            return new Map([['style.css', new Blob(['/* builtin */'])]]);
+        },
+        fetchTheme: async (name: string) => {
+            themes.push('custom/' + name);
+            return new Map([['style.css', new Blob(['/* custom */'])]]);
+        },
+        fetchIdevice: empty,
+        fetchBaseLibraries: empty,
+        fetchScormFiles: empty,
+        fetchLibraryFiles: empty,
+        fetchLibraryDirectory: empty,
+        fetchSchemas: empty,
+        fetchContentCss: empty,
+        fetchGlobalFontFiles: empty,
+        fetchExeLogo: async () => null,
+        fetchI18nFile: async () => null,
+        fetchI18nTranslations: async () => ({}),
+    };
+
+    for (const allowCustomTheme of [false, true]) {
+        const result = await generatePreviewForSW(doc, null, resources, null, {
+            previewContentPolicy: {
+                allowCustomTheme,
+                prepare: html => ({ html, activeContentFound: false, categories: [], actions: [] }),
+            },
+        });
+        expect(result.success).toBe(true);
+        const css = result.files?.['theme/style.css'];
+        expect(css).toBeInstanceOf(ArrayBuffer);
+        expect(new TextDecoder().decode(css as ArrayBuffer)).toBe(allowCustomTheme ? '/* custom */' : '/* builtin */');
+    }
+
+    const print = await generatePrintPreview(doc, resources, { themeUrl: 'https://test.invalid/custom/' });
+    expect(print.success).toBe(true);
+    expect(print.html).not.toContain('test.invalid');
+    expect(themes).toEqual(['builtin/custom', 'custom/custom', 'builtin/base']);
 });

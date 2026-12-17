@@ -29,6 +29,7 @@ describe('isolated preview document', () => {
         loadPreviewDocument(iframe, html, assets);
         expect(iframe.hasAttribute('srcdoc')).toBe(false);
         expect(iframe.src).toMatch(/^data:text\/html/);
+        expect(new URL(iframe.src).searchParams.get('exe-teacher')).toBe('1');
         expect(decodeURIComponent(iframe.src)).not.toContain('window.marker');
         const id = ticket(iframe);
         request(iframe, id, port, { source: frame().contentWindow });

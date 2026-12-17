@@ -42,7 +42,8 @@ export function loadPreviewDocument(frame, html, assets) {
     };
     pending.set(frame, cancel);
     owner.addEventListener('message', respond);
-    frame.src = 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><script>
+    // The exported runtime reads location.search. A data URL also renders its query as text.
+    frame.src = 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><body hidden><script>
     (() => {
         if (window.origin !== 'null' || parent === window) return;
         const { port1, port2 } = new MessageChannel();
@@ -56,5 +57,5 @@ export function loadPreviewDocument(frame, html, assets) {
         };
         parent.postMessage('${token}', '*', [port2]);
     })();
-    </script>`);
+    </script>`) + '?exe-teacher=1';
 }

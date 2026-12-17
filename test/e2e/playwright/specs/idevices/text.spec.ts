@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '../../fixtures/auth.fixture';
-import { waitForAppReady, reloadPage, gotoWorkarea } from '../../helpers/workarea-helpers';
+import { waitForAppReady, reloadPage, gotoWorkarea, useLegacyPreviewRuntime } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import { addTextIdevice, listZipContents } from '../../helpers/workarea-helpers';
 
@@ -553,46 +553,13 @@ test.describe('Text iDevice', () => {
 
             // Wait for mermaid to render in preview (pre-rendered to SVG)
             // Use waitForFunction for reliability instead of fixed timeout
-            const previewMermaidRendered = await page
-                .waitForFunction(
-                    () => {
-                        const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                        if (!previewIframe?.contentDocument) return null;
-                        const doc = previewIframe.contentDocument;
-
-                        const activeArticle = doc.querySelector('article');
-                        if (!activeArticle) return null;
-
-                        // Check for pre-rendered mermaid (new behavior: pre-rendered to static SVG)
-                        const preRendered = activeArticle.querySelector('.exe-mermaid-rendered');
-                        const preRenderedSvg = activeArticle.querySelector('.exe-mermaid-rendered svg');
-
-                        // Also check for runtime-rendered mermaid (fallback if pre-rendering not available)
-                        const pre = activeArticle.querySelector('pre.mermaid');
-                        const runtimeSvg = activeArticle.querySelector('pre.mermaid svg, svg[id^="mermaid-"]');
-
-                        // Return when either pre-rendered OR runtime-rendered is complete
-                        if (preRenderedSvg || runtimeSvg) {
-                            return {
-                                isPreRendered: !!preRendered,
-                                hasSvg: !!(preRenderedSvg || runtimeSvg),
-                                hasDataMermaid: !!preRendered?.getAttribute('data-mermaid'),
-                            };
-                        }
-                        return null;
-                    },
-                    undefined,
-                    { timeout: 15000 },
-                )
-                .then(handle => handle.jsonValue());
-
-            // The diagram should have been rendered (either pre-rendered or runtime)
-            expect(previewMermaidRendered?.hasSvg).toBe(true);
-
-            // When pre-rendering works, it should use exe-mermaid-rendered class
-            // and preserve original code in data-mermaid attribute
-            if (previewMermaidRendered?.isPreRendered) {
-                expect(previewMermaidRendered?.hasDataMermaid).toBe(true);
+            const article = iframe.locator('article').first();
+            await expect(
+                article.locator('.exe-mermaid-rendered svg, pre.mermaid svg, svg[id^="mermaid-"]').first(),
+            ).toBeAttached({ timeout: 15000 });
+            const rendered = article.locator('.exe-mermaid-rendered').first();
+            if (await rendered.count()) {
+                await expect(rendered).toHaveAttribute('data-mermaid', /.+/);
             }
         });
 
@@ -839,56 +806,13 @@ test.describe('Text iDevice', () => {
             await iframe.locator('article').waitFor({ state: 'attached', timeout: 10000 });
 
             // Verify pre-rendering: check for exe-mermaid-rendered class and NO mermaid.min.js script
-            const preRenderResult = await page
-                .waitForFunction(
-                    () => {
-                        const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                        if (!previewIframe?.contentDocument) return null;
-                        const doc = previewIframe.contentDocument;
-
-                        const activeArticle = doc.querySelector('article');
-                        if (!activeArticle) return null;
-
-                        // Check for pre-rendered mermaid element
-                        const preRendered = activeArticle.querySelector('.exe-mermaid-rendered');
-                        const preRenderedSvg = activeArticle.querySelector('.exe-mermaid-rendered svg');
-
-                        // Check if mermaid library is loaded (it should NOT be when pre-rendered)
-                        const mermaidScripts = doc.querySelectorAll('script[src*="mermaid.min.js"]');
-                        const hasMermaidLibrary = mermaidScripts.length > 0;
-
-                        // Check if mermaid global is defined (another way to check if library loaded)
-                        const previewWindow = previewIframe.contentWindow as any;
-                        const hasMermaidGlobal = typeof previewWindow?.mermaid !== 'undefined';
-
-                        // Return when SVG is present (either pre-rendered or runtime)
-                        if (preRenderedSvg || doc.querySelector('svg[id^="mermaid-"]')) {
-                            return {
-                                isPreRendered: !!preRendered,
-                                hasSvg: true,
-                                hasDataMermaid: preRendered?.getAttribute('data-mermaid')?.includes('Pre-render Test'),
-                                hasMermaidLibrary,
-                                hasMermaidGlobal,
-                            };
-                        }
-                        return null;
-                    },
-                    undefined,
-                    { timeout: 15000 },
-                )
-                .then(handle => handle.jsonValue());
-
-            // Diagram should render as SVG
-            expect(preRenderResult?.hasSvg).toBe(true);
-
-            // When pre-rendering is successful:
-            // - Should have exe-mermaid-rendered class
-            // - Should preserve original code in data-mermaid
-            if (preRenderResult?.isPreRendered) {
-                expect(preRenderResult?.hasDataMermaid).toBe(true);
-                // Note: The library may still be included in the export even when pre-rendered.
-                // The key verification is that the diagram was successfully converted to SVG.
-                // Library exclusion optimization may vary by export type.
+            const article = iframe.locator('article').first();
+            await expect(article.locator('.exe-mermaid-rendered svg, svg[id^="mermaid-"]').first()).toBeAttached({
+                timeout: 15000,
+            });
+            const rendered = article.locator('.exe-mermaid-rendered').first();
+            if (await rendered.count()) {
+                await expect(rendered).toHaveAttribute('data-mermaid', /Pre-render Test/);
             }
         });
 
@@ -1408,7 +1332,10 @@ test.describe('Text iDevice', () => {
     });
 
     test.describe('PDF Preview', () => {
-        test('should render PDF inline in preview', async ({ authenticatedPage, createProject }) => {
+        test('opens the PDF in a separate viewer from an opaque preview and inline in a legacy preview', async ({
+            authenticatedPage,
+            createProject,
+        }) => {
             const page = authenticatedPage;
             const workarea = new WorkareaPage(page);
 
@@ -1520,64 +1447,26 @@ test.describe('Text iDevice', () => {
             const previewPanel = page.locator('#previewsidenav');
             await expect(previewPanel).toBeVisible({ timeout: 15000 });
 
-            // Wait for PDF to be rendered in preview
-            // PDF.js replaces original embed/object/iframe elements with canvas-based renderers
-            await page
-                .waitForFunction(
-                    () => {
-                        const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                        if (!previewIframe?.contentDocument) return false;
+            const preview = page.frameLocator('#preview-iframe');
+            const pdf = preview.locator('.exe-preview-pdf-link a');
+            await expect(pdf).toBeVisible({ timeout: 15000 });
+            const [viewer] = await Promise.all([page.context().waitForEvent('page'), pdf.click()]);
+            try {
+                await expect(viewer.locator('canvas').first()).toBeVisible({ timeout: 20000 });
+                await expect(viewer.locator('#pc')).toHaveText(/^[1-9]\d*$/);
+            } finally {
+                await viewer.close();
+            }
 
-                        const doc = previewIframe.contentDocument;
-                        // PDF.js canvas rendering (toolbar + canvas elements)
-                        const pdfToolbar = doc.querySelector('.exe-pdf-tb') || doc.querySelector('#tb');
-                        const pdfCanvases = doc.querySelectorAll('canvas');
-                        // Legacy checks (original elements before PDF.js replaces them)
-                        const pdfIframe = doc.querySelector('iframe[src*=".pdf"]');
-                        const pdfEmbed = doc.querySelector('embed[type="application/pdf"]');
-                        const pdfObject = doc.querySelector('object[data*=".pdf"]');
-                        return pdfCanvases.length > 0 || !!pdfToolbar || !!pdfIframe || !!pdfEmbed || !!pdfObject;
-                    },
-                    undefined,
-                    { timeout: 20000, polling: 500 },
-                )
-                .catch(() => {
-                    // If timeout, continue to get diagnostic info
-                });
-
-            // Additional wait for content loading
-            await page.waitForTimeout(500);
-
-            // Check for PDF in preview iframe
-            // PDF.js replaces <object>/<embed>/<iframe> with canvas-based renderers
-            const viewerInfo = await page.evaluate(() => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                if (!previewIframe?.contentDocument) return { hasPdf: false, canvasCount: 0 };
-
-                const doc = previewIframe.contentDocument;
-
-                // PDF.js canvas rendering
-                const pdfToolbar = doc.querySelector('.exe-pdf-tb') || doc.querySelector('#tb');
-                const pdfCanvases = doc.querySelectorAll('canvas');
-                // Legacy checks
-                const pdfIframe = doc.querySelector('iframe[src*=".pdf"]');
-                const pdfEmbed = doc.querySelector('embed[type="application/pdf"]');
-                const pdfObject = doc.querySelector('object[data*=".pdf"]');
-
-                return {
-                    hasPdf: pdfCanvases.length > 0 || !!pdfToolbar || !!pdfIframe || !!pdfEmbed || !!pdfObject,
-                    canvasCount: pdfCanvases.length,
-                    hasToolbar: !!pdfToolbar,
-                    hasPdfIframe: !!pdfIframe,
-                    hasPdfEmbed: !!pdfEmbed,
-                    hasPdfObject: !!pdfObject,
-                };
-            });
-
-            console.log('PDF viewer info:', viewerInfo);
-
-            // Verify PDF is rendered in preview (via PDF.js canvas or native embed)
-            expect(viewerInfo.hasPdf).toBe(true);
+            // The older service worker viewer still renders PDFs inline.
+            await page.locator('#previewsidenavclose').click();
+            await useLegacyPreviewRuntime(page);
+            await page.click('#head-bottom-preview');
+            await expect(
+                preview
+                    .locator('canvas, iframe[src*=".pdf"], embed[type="application/pdf"], object[data*=".pdf"]')
+                    .first(),
+            ).toBeAttached({ timeout: 20000 });
         });
     });
 
@@ -2410,69 +2299,11 @@ test.describe('Text iDevice', () => {
             await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
 
             // Wait for preview iframe content to be ready
-            await page.waitForFunction(
-                () => {
-                    const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                    const doc = previewIframe?.contentDocument;
-                    if (!doc || !doc.body) return false;
-
-                    const hasContent = !!doc.querySelector('article, main, .idevice_node, .text');
-                    if (!hasContent) return false;
-
-                    // Prefer waiting for iframe-based rendering, but allow non-iframe render paths.
-                    const hasHtmlIframe = !!doc.querySelector(
-                        'iframe[data-mce-html="true"], iframe[data-asset-src], iframe[src^="blob:"], iframe[src="about:blank"], iframe[src^="asset://"]',
-                    );
-                    return hasHtmlIframe || doc.body.innerHTML.length > 200;
-                },
-                undefined,
-                { timeout: 15000, polling: 200 },
-            );
-
-            // 7. Verify iframe handling in preview
-            const previewInfo = await page.evaluate(() => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                const doc = previewIframe?.contentDocument;
-                if (!doc) return { error: 'No preview iframe document' };
-
-                // Find all iframes in preview
-                const allIframes = doc.querySelectorAll('iframe');
-                const htmlIframe = Array.from(allIframes).find(
-                    f =>
-                        f.getAttribute('data-mce-html') === 'true' ||
-                        f.getAttribute('data-asset-src')?.includes('asset://') ||
-                        f.getAttribute('src')?.includes('asset://') ||
-                        f.getAttribute('src')?.startsWith('blob:') ||
-                        f.getAttribute('src') === 'about:blank',
-                );
-
-                if (!htmlIframe) {
-                    return {
-                        hasIframe: false,
-                        iframeCount: allIframes.length,
-                        hasRenderableContent: !!doc.querySelector('article, main, .idevice_node, .text'),
-                    };
-                }
-
-                const src = htmlIframe.getAttribute('src') || '';
-                const dataAssetSrc = htmlIframe.getAttribute('data-asset-src') || '';
-
-                return {
-                    hasIframe: true,
-                    // The iframe src should be about:blank (placeholder) since the asset doesn't exist
-                    // or blob:// if it was somehow resolved
-                    src: src.substring(0, 60),
-                    dataAssetSrc: dataAssetSrc.substring(0, 60),
-                    iframeCount: allIframes.length,
-                    hasRenderableContent: !!doc.querySelector('article, main, .idevice_node, .text'),
-                };
-            });
-
-            console.log('Preview info:', previewInfo);
-
-            // Verify preview rendered the content and iframe handling did not break rendering.
-            expect(previewInfo.error).toBeUndefined();
-            expect(previewInfo.hasIframe || previewInfo.hasRenderableContent).toBe(true);
+            const frame = page.frameLocator('#preview-iframe');
+            await expect(frame.locator('article, main, .idevice_node, .text').first()).toBeAttached({ timeout: 15000 });
+            await expect(
+                frame.locator('iframe[data-mce-html], iframe[data-asset-src], iframe[src^="asset://"]').first(),
+            ).toBeAttached();
         });
 
         /**

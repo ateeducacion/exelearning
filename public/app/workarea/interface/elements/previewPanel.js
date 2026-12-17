@@ -48,6 +48,12 @@ const DATA_URI_MIME_TYPES = {
 // Keep large assets out of Base64 strings. Opaque frames receive native Blobs instead.
 const INLINE_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 
+// A data: page and a blob: viewer cannot resolve relative paths to installed resources.
+function installedResource(path) {
+    const base = (window.eXeLearning?.app?.getBasePath?.() || '') + '/';
+    return new URL(base + path, window.location.origin).href;
+}
+
 function isCustomTheme(theme) {
     return Boolean(theme && (theme.isUserTheme || theme.type !== 'base'));
 }
@@ -436,10 +442,15 @@ export default class PreviewPanelManager {
             }
             const files = tab?.files ?? this._inlinedFiles;
 
+            if (fromPreviewIframe && (tab || this._inlinedOpaque)) {
+                if (event.origin !== 'null') return;
+                const host = tab ? tab.frame.ownerDocument.defaultView : window;
+                const opensFile = event.data?.type === 'exe-blob-open-document' || event.data?.type === 'exe-download-elpx';
+                if (opensFile && !host?.navigator.userActivation?.isActive) return;
+            }
+
             // Handle ELPX download requests from preview iframe (download-source-file iDevice)
             if (event.data?.type === 'exe-download-elpx' && fromPreviewIframe) {
-                const host = tab ? tab.frame.ownerDocument.defaultView : window;
-                if ((tab || this._inlinedOpaque) && (event.origin !== 'null' || !host?.navigator.userActivation?.isActive)) return;
                 Logger.log('[PreviewPanel] Received exe-download-elpx request');
                 try {
                     const project = eXeLearning?.app?.project;
@@ -512,8 +523,7 @@ export default class PreviewPanelManager {
                         const pdfBlobUrl = URL.createObjectURL(blob);
                         const rawName = targetPath.split('/').pop() || 'document.pdf';
                         const fileName = rawName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                        const dlName = rawName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-                        const bp = (window.eXeLearning?.app?.getBasePath?.() || '') + '/';
+                        const bp = installedResource('');
                         const wrapperHtml = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
                             '<title>' + fileName + '</title>' +
                             '<style>' +
@@ -588,7 +598,7 @@ export default class PreviewPanelManager {
                             'document.getElementById("dl").onclick=async function(){' +
                             'var d=await pdf.getData();var b=new Blob([d],{type:"application/pdf"});' +
                             'var u=URL.createObjectURL(b);var a=document.createElement("a");' +
-                            'a.href=u;a.download="' + dlName + '";a.click();' +
+                            'a.href=u;a.download=document.title;a.click();' +
                             'setTimeout(function(){URL.revokeObjectURL(u)},60000)};' +
                             '}catch(e){' +
                             'document.getElementById("loading").style.display="none";' +
@@ -599,14 +609,14 @@ export default class PreviewPanelManager {
                             '</script></body></html>';
                         const wrapperBlob = new Blob([wrapperHtml], { type: 'text/html' });
                         const wrapperUrl = URL.createObjectURL(wrapperBlob);
-                        window.open(wrapperUrl, '_blank');
+                        window.open(wrapperUrl, '_blank', 'noopener,noreferrer');
                         setTimeout(() => {
                             URL.revokeObjectURL(wrapperUrl);
                             URL.revokeObjectURL(pdfBlobUrl);
                         }, 60000);
                     } else {
                         const blobUrl = URL.createObjectURL(blob);
-                        window.open(blobUrl, '_blank');
+                        window.open(blobUrl, '_blank', 'noopener,noreferrer');
                         // Clean up after a delay to allow the browser to open the URL
                         setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
                     }
@@ -1806,15 +1816,27 @@ export default class PreviewPanelManager {
      * @returns {string} HTML with inlined resources
      */
     _inlineResources(html, files, assets) {
-        // JSON iDevices accept a literal template. A relative fetch cannot reach it from srcdoc.
+        // A relative fetch cannot reach a JSON iDevice template from the opaque page.
         if (assets) {
+            // Games and galleries keep media in hidden links and HTML-escaped JSON.
+            html = html.replace(/(\shref=["']|&quot;)((?:\.\.?\/)*content\/resources\/[^"'&<>]+)/gi,
+                (match, prefix, path) => {
+                    if (!/^(image|audio|video)\//.test(this._inlineMime(path))) return match;
+                    const file = this._findFileContent(files, path);
+                    return file ? prefix + this._inlineUrl(file, path, assets) : match;
+                },
+            );
             html = html.replace(
                 /(data-idevice-path="((?:\.\.?\/)*idevices\/[\w-]+\/)"[^>]*?data-idevice-template=")([\w.-]+\.html)"/gi,
                 (match, prefix, dir, file) => {
                     const template = this._decodeFileContent(this._findFileContent(files, dir + file));
-                    if (!template?.includes('{content}')) return match;
+                    if (!template) return match;
                     return prefix + this.escapeHtml(template).replace(/"/g, '&quot;') + '"';
                 },
+            );
+            // Games build icon URLs at runtime. Only installed iDevices have a public directory.
+            html = html.replace(/data-idevice-path="(?:\.\.?\/)*idevices\/([\w-]+)\/"/gi,
+                (_, name) => 'data-idevice-path="' + installedResource('files/perm/idevices/base/' + name + '/export/') + '"',
             );
         }
 
@@ -1837,12 +1859,19 @@ export default class PreviewPanelManager {
         html = html.replace(
             /<script\s+[^>]*src=["']([^"']+)["'][^>]*>[^<]*<\/script>/gi,
             (match, src) => {
+                // MathJax locates its own extensions and glyph ranges relative to its script.
+                if (assets && /^(?:\.\.?\/)*libs\/exe_math\/tex-mml-svg\.js$/i.test(src)) {
+                    return '<script src="' + installedResource('app/common/exe_math/tex-mml-svg.js') + '"></script>';
+                }
                 // An opaque document cannot fetch the export manifest's relative paths.
                 if (assets && src.endsWith('libs/exe_elpx_download/exe_elpx_download.js')) {
                     return "<script>window.downloadElpx = () => parent.postMessage({type:'exe-download-elpx'},'*');</script>";
                 }
-                const content = this._decodeFileContent(this._findFileContent(files, src));
+                let content = this._decodeFileContent(this._findFileContent(files, src));
                 if (content) {
+                    if (assets && /^(?:\.\.?\/)*libs\/common\.js$/i.test(src)) {
+                        content = 'window.MATHJAX_BASE_PATH=' + JSON.stringify(installedResource('app/common/exe_math')) + ';\n' + content;
+                    }
                     // Escape </script> inside JS to prevent premature tag closing
                     const escaped = content.replace(/<\/script/gi, '<\\/script');
                     const safeSrc = src.replace(/\*\//g, '* /');
@@ -1920,23 +1949,26 @@ export default class PreviewPanelManager {
      * @returns {string} A data URL or a placeholder for an opaque blob URL
      */
     _inlineUrl(content, path, assets) {
-        if (assets && content instanceof Blob) {
-            if (!assets.has(content)) assets.set(content, { index: assets.size, blob: content });
+        if (assets) {
+            if (!assets.has(content)) {
+                const blob = content instanceof Blob ? content : new Blob([content], { type: this._inlineMime(path) });
+                assets.set(content, { index: assets.size, blob });
+            }
             return 'exe-preview-asset:' + assets.get(content).index;
         }
         const bytes = content instanceof ArrayBuffer ? new Uint8Array(content)
             : content instanceof Uint8Array ? content : new TextEncoder().encode(content);
-        const mime = DATA_URI_MIME_TYPES[path.split(/[?#]/)[0].split('.').pop().toLowerCase()] || 'application/octet-stream';
-        if (assets && (bytes.byteLength > INLINE_MEDIA_MAX_BYTES || /^(audio|video)\//.test(mime))) {
-            if (!assets.has(content)) assets.set(content, { index: assets.size, blob: new Blob([bytes], { type: mime }) });
-            return 'exe-preview-asset:' + assets.get(content).index;
-        }
+        const mime = this._inlineMime(path);
         const chunks = [];
         const chunkSize = 8192;
         for (let i = 0; i < bytes.length; i += chunkSize) {
             chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
         }
         return `data:${mime};base64,${btoa(chunks.join(''))}`;
+    }
+
+    _inlineMime(path) {
+        return DATA_URI_MIME_TYPES[path.split(/[?#]/)[0].split('.').pop().toLowerCase()] || 'application/octet-stream';
     }
 
     /**

@@ -522,8 +522,8 @@ window.$exeExport = {
      * Templates are loaded from idevicePath + templateFilename
      */
     loadTemplateAndRender: function (ideviceNode, exportIdevice, jsonData, accesibility, templateFilename, idevicePath) {
-        // If template is already full content (contains {content}), use it directly
-        if (templateFilename && templateFilename.includes('{content}')) {
+        // Some inline templates use named slots instead of a single {content} slot.
+        if (templateFilename && (templateFilename.includes('{content}') || /^\s*</.test(templateFilename))) {
             this.renderWithTemplate(ideviceNode, exportIdevice, jsonData, accesibility, templateFilename);
             return;
         }

@@ -1,5 +1,5 @@
 import { test, expect } from '../../fixtures/auth.fixture';
-import { reloadPage, gotoWorkarea } from '../../helpers/workarea-helpers';
+import { reloadPage, gotoWorkarea, useLegacyPreviewRuntime } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page, FrameLocator } from '@playwright/test';
 
@@ -477,7 +477,31 @@ test.describe('External Website iDevice', () => {
     });
 
     test.describe('Preview Panel', () => {
-        test('should display iframe correctly in preview', async ({ authenticatedPage, createProject }) => {
+        test('the isolated viewer keeps the slot and the external link without granting host privileges', async ({
+            authenticatedPage: page,
+            createProject,
+        }) => {
+            await page.route('https://example.com/**', route => route.fulfill({ body: 'Example' }));
+            await gotoWorkarea(page, await createProject(page, 'External website in the isolated preview'));
+            await addExternalWebsiteIdeviceFromPanel(page);
+            await setWebsiteUrl(page, TEST_DATA.validUrl);
+            await setFrameHeight(page, 'large');
+            await saveExternalWebsiteIdevice(page);
+            await page.click('#head-bottom-preview');
+            const preview = page.frameLocator('#preview-iframe');
+            const slot = preview.locator('#iframeWebsiteIdevice [data-exe-embed-facade]');
+            await expect(slot).toBeVisible({ timeout: 15000 });
+            await expect(slot).toHaveCSS('height', '500px');
+            await expect(slot.locator('a')).toHaveAttribute('href', 'https://example.com/');
+            await expect(slot.locator('a')).toHaveAttribute('rel', /noopener/);
+            await slot.locator('button').click();
+            await expect(page.locator('#previewsidenav .exe-media-inline iframe')).toHaveCount(0);
+        });
+
+        test('the legacy preview should display iframe correctly in preview', async ({
+            authenticatedPage,
+            createProject,
+        }) => {
             const page = authenticatedPage;
             const workarea = new WorkareaPage(page);
 
@@ -494,6 +518,7 @@ test.describe('External Website iDevice', () => {
             await page.waitForTimeout(500);
 
             // Open preview panel
+            await useLegacyPreviewRuntime(page);
             await page.click('#head-bottom-preview');
             const previewPanel = page.locator('#previewsidenav');
             await expect(previewPanel).toBeVisible({ timeout: 15000 });
@@ -506,7 +531,10 @@ test.describe('External Website iDevice', () => {
             await verifyIframeInPreview(iframe, TEST_DATA.validUrl);
         });
 
-        test('should display iframe with correct height in preview', async ({ authenticatedPage, createProject }) => {
+        test('the legacy preview should display iframe with correct height in preview', async ({
+            authenticatedPage,
+            createProject,
+        }) => {
             const page = authenticatedPage;
             const workarea = new WorkareaPage(page);
 
@@ -524,6 +552,7 @@ test.describe('External Website iDevice', () => {
             await page.waitForTimeout(500);
 
             // Open preview panel
+            await useLegacyPreviewRuntime(page);
             await page.click('#head-bottom-preview');
             const previewPanel = page.locator('#previewsidenav');
             await expect(previewPanel).toBeVisible({ timeout: 15000 });

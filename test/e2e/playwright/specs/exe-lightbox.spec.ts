@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/auth.fixture';
+import { installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
 import type { Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -80,30 +81,34 @@ test.describe('prettyPhoto (exe_lightbox) content lightbox', () => {
         const projectUuid = await createProject(page, 'exe_lightbox preview');
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
+        await installProvider(page);
         await addTextWithLightboxLinks(page);
 
         expect(await waitForPreviewContent(page)).toBe(true);
         const frame = getPreviewFrame(page);
         await frame.locator('#e2e-lb-dialog').waitFor({ state: 'attached', timeout: 15000 });
-        await page.waitForFunction(
-            () => {
-                const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement | null;
-                const w = iframe?.contentWindow as any;
-                return !!w?.jQuery?.fn?.prettyPhoto;
-            },
-            undefined,
-            { timeout: 15000 },
-        );
+        await expect
+            .poll(() => frame.locator('html').evaluate(() => !!(window as any).jQuery?.fn?.prettyPhoto), {
+                timeout: 15000,
+            })
+            .toBe(true);
 
         const scope: Scope = { locator: s => frame.locator(s), keyboard: page.keyboard } as Scope;
         await checkImageAndDialog(scope);
 
-        // YouTube links become an embed iframe (with the eXe https rewrite).
+        // The isolated lightbox delegates YouTube to the trusted host on demand.
         await frame.locator('#e2e-lb-video').click();
-        await expect(frame.locator('.pp_pic_holder iframe[src*="youtube.com/embed/aqz-KE-bpKQ"]')).toBeAttached({
-            timeout: 5000,
-        });
-        await page.keyboard.press('Escape');
+        const facade = frame.locator('.pp_pic_holder [data-exe-embed-facade]');
+        await expect(facade).toBeVisible();
+        const selector = '#previewsidenav .exe-media-inline iframe';
+        await expect(page.locator(selector)).toHaveCount(0);
+        await facade.locator('button').click();
+        const player = await scriptedPlayerFrame(page, selector);
+        expect(player.url()).toContain('youtube-nocookie.com/embed/aqz-KE-bpKQ');
+        // Escape closes the active player first, then the lightbox that launched it.
+        await page.locator('#previewsidenav .exe-media-inline .exe-media-panel').press('Escape');
+        await expect(page.locator(selector)).toHaveCount(0);
+        await facade.locator('button').press('Escape');
         await expectClosed(scope);
     });
 

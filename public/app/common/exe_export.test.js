@@ -1641,6 +1641,15 @@ describe('exe_export.js', () => {
       expect(exportIdevice.renderBehaviour).toHaveBeenCalled();
     });
 
+    it('passes an inline template with named slots directly to the renderer', () => {
+      const render = vi.spyOn(window.$exeExport, 'renderWithTemplate').mockImplementation(() => {});
+      const node = document.createElement('article');
+      const template = '  <ul>{optionsText}</ul>';
+      window.$exeExport.loadTemplateAndRender(node, {}, {}, null, template, 'idevices/scrambled-list/');
+      expect(render).toHaveBeenCalledWith(node, {}, {}, null, template);
+      render.mockRestore();
+    });
+
     it('renders adaptative-quiz through renderView even when htmlView exists', () => {
       const exportIdevice = {
         renderView: vi.fn(() => '<p>Rendered quiz</p>'),

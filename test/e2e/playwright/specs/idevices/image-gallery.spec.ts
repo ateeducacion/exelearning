@@ -531,15 +531,11 @@ test.describe('Image Gallery iDevice', () => {
             await iframe.locator('article').waitFor({ state: 'attached', timeout: 15000 });
 
             // Wait for SimpleLightbox to be available in iframe
-            await page.waitForFunction(
-                () => {
-                    const previewIframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-                    if (!previewIframe?.contentWindow) return false;
-                    return typeof (previewIframe.contentWindow as any).SimpleLightbox !== 'undefined';
-                },
-                undefined,
-                { timeout: 15000 },
-            );
+            await expect
+                .poll(() => iframe.locator('html').evaluate(() => typeof (window as any).SimpleLightbox), {
+                    timeout: 15000,
+                })
+                .not.toBe('undefined');
 
             // Wait for renderBehaviour to complete
             await page.waitForTimeout(500);

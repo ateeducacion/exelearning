@@ -1,5 +1,10 @@
 import { test, expect } from '../fixtures/auth.fixture';
-import { waitForAppReady, waitForServiceWorker, gotoWorkarea } from '../helpers/workarea-helpers';
+import {
+    useLegacyPreviewRuntime,
+    waitForAppReady,
+    waitForServiceWorker,
+    gotoWorkarea,
+} from '../helpers/workarea-helpers';
 
 /**
  * E2E: Teacher Mode is driven by the ?exe-teacher URL parameter on the rendered package,
@@ -17,7 +22,20 @@ import { waitForAppReady, waitForServiceWorker, gotoWorkarea } from '../helpers/
  * test/integration/teacher-mode-toggle.spec.ts.
  */
 test.describe('Teacher Mode toggle (preview/export runtime)', () => {
-    test('the preview makes the Teacher Mode toggle available only via ?exe-teacher=1', async ({
+    test('the isolated author preview offers teacher mode without revealing content', async ({
+        authenticatedPage: page,
+        createProject,
+    }) => {
+        await gotoWorkarea(page, await createProject(page, 'Teacher Mode in the isolated preview'));
+        await waitForAppReady(page);
+        await page.locator('#head-bottom-preview').click();
+        const root = page.frameLocator('#preview-iframe').locator('html');
+        await expect.poll(() => root.evaluate(() => (window as any).$exeExport?.teacherMode?._showToggler)).toBe(true);
+        expect(await root.evaluate(() => window.origin)).toBe('null');
+        await expect(root).not.toHaveClass(/mode-teacher/);
+    });
+
+    test('the legacy service worker preview makes the Teacher Mode toggle available only via ?exe-teacher=1', async ({
         authenticatedPage,
         createProject,
     }) => {
@@ -26,6 +44,7 @@ test.describe('Teacher Mode toggle (preview/export runtime)', () => {
         const uuid = await createProject(page, 'Teacher Mode Toggle Test');
         await gotoWorkarea(page, uuid);
         await waitForAppReady(page);
+        await useLegacyPreviewRuntime(page);
         await waitForServiceWorker(page);
 
         await page.locator('#head-bottom-preview').click();

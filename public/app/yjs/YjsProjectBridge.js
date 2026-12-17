@@ -3296,6 +3296,7 @@ class YjsProjectBridge {
         this.assetCache || null,
         this.resourceFetcher || null,
         this.assetManager || null,
+        { nativeMedia: true },
       );
       if (!result?.success || !result.files) {
         console.warn('[YjsProjectBridge] Screenshot: preview generation failed', result?.error);
@@ -3383,6 +3384,22 @@ class YjsProjectBridge {
       // Remove all <script> tags — JS is not needed for a static screenshot
       // and would cause 404 errors since paths are relative to the main page
       htmlString = htmlString.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+
+      // A thumbnail needs the local poster, never a request for the movie on the editor's origin.
+      htmlString = htmlString.replace(/<(video|audio)\b[\s\S]*?<\/\1\s*>/gi, markup => {
+        const template = document.createElement('template');
+        template.innerHTML = markup;
+        const player = template.content.firstElementChild;
+        const poster = player?.getAttribute('poster');
+        const src = poster && toDataUri(poster);
+        if (!src) return '';
+        const image = player.ownerDocument.createElement('img');
+        image.src = src;
+        for (const attr of ['class', 'width', 'height']) {
+          if (player.hasAttribute(attr)) image.setAttribute(attr, player.getAttribute(attr));
+        }
+        return image.outerHTML;
+      });
 
       // Capture screenshot using html2canvas in a hidden iframe
       const dataUrl = await this._captureHtmlAsScreenshot(htmlString);

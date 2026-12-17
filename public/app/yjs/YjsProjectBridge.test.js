@@ -8273,6 +8273,31 @@ describe('YjsProjectBridge', () => {
       expect(capturedHtml).toContain('#siteNav');
     });
 
+    it('uses the packaged poster without fetching video or audio for a thumbnail', async () => {
+      global.document = originalDocument;
+      const media = '<video controls poster="content/still.svg" width="426" height="240" src="clip.mp4"></video>' +
+        '<audio controls><source src="tone.wav"></audio><video src="second.webm"></video>';
+      bridge.documentManager = { getMetadata: () => mockMetadata };
+      const generatePreviewForSW = vi.fn(async () => ({
+        success: true,
+        files: {
+          'index.html': new TextEncoder().encode('<html><body>' + media + '</body></html>'),
+          'content/still.svg': new TextEncoder().encode('<svg/>'),
+        },
+      }));
+      window.SharedExporters = { generatePreviewForSW };
+      bridge._captureHtmlAsScreenshot = vi.fn();
+
+      await bridge.generateScreenshotFromFirstPage();
+
+      const [html] = bridge._captureHtmlAsScreenshot.mock.calls[0];
+      expect(html).toContain('data:image/svg+xml;base64,PHN2Zy8+');
+      expect(html).toContain('width="426"');
+      expect(html).toContain('height="240"');
+      expect(html).not.toMatch(/still\.svg|clip\.mp4|tone\.wav|second\.webm/);
+      expect(generatePreviewForSW.mock.calls[0][4]).toMatchObject({ nativeMedia: true });
+    });
+
     it('converts img src attributes to data URIs', async () => {
       const encoder = new TextEncoder();
       let capturedHtml = '';

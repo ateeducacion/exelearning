@@ -176,7 +176,7 @@ export function resolveAssetStoragePath(filesDir: string, storedPath: string): s
     }
     const assetsRoot = nodePath.join(filesDir, ASSETS_ROOT_DIR_NAME);
     const resolved = nodePath.join(assetsRoot, ...segments);
-    if (resolved === nodePath.resolve(assetsRoot) || !isWithinBase(assetsRoot, resolved)) {
+    if (resolved === nodePath.resolve(assetsRoot) || !isWithinBase(assetsRoot, nodePath.resolve(resolved))) {
         throw new UnsafePathError('Resolved asset path escapes FILES_DIR/assets');
     }
     return resolved;

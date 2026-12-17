@@ -13,17 +13,15 @@
  * would otherwise serve a stale public view. The Yjs document version
  * ({@link getDocumentVersion}) increments on every persisted edit.
  *
- * `buildHtml5PreviewExport` lives here (rather than in the API route module) so
- * it is the single source of truth shared by the public viewer and the external
- * export API.
+ * Stored audio and video stay on disk. Only paths chosen by the exporter are public.
  */
 import * as path from 'path';
-import { unzipSync } from 'fflate';
+import { realpath } from 'node:fs/promises';
 import type { Project } from '../db/types';
 import { db } from '../db/client';
-import { getDocumentVersion } from '../db/queries';
+import { findAllAssetsForProject, getDocumentVersion } from '../db/queries';
 import { reconstructDocument } from '../websocket/yjs-persistence';
-import { getFilesDir } from './file-helper';
+import { getProjectAssetsDirCandidates, tryResolveAssetStoragePath } from './file-helper';
 import { getMimeType } from '../utils/mime-types';
 import {
     Html5Exporter,
@@ -37,14 +35,16 @@ import {
     ServerLatexPreRenderer,
 } from '../shared/export';
 
+type ExportFiles = Map<string, ArrayBuffer | { storagePath: string }>;
+
 export interface ExportResult {
     success: boolean;
-    data?: Uint8Array;
+    data?: ExportFiles;
     error?: string;
 }
 
 export interface PublicViewFile {
-    content: Uint8Array;
+    content: ArrayBuffer | Blob;
     contentType: string;
 }
 
@@ -53,59 +53,80 @@ type ExportBuilder = (project: Project) => Promise<ExportResult>;
 /** Resolves the persisted Yjs document version used to key the export cache. */
 type VersionResolver = (project: Project) => Promise<string>;
 
+function projectAsset(roots: string[], stored: string) {
+    const file = tryResolveAssetStoragePath(stored);
+    if (!file) return null;
+    const root = roots.find(dir => file.startsWith(dir + path.sep));
+    return root ? { file, root } : null;
+}
+
 /**
- * Build an HTML5 preview export (multi-page) for a project as a ZIP.
+ * Build an HTML5 preview export (multi-page) for a project as a file map.
  *
  * It works purely from the project record: the internal UUID is only used
  * server-side to locate Yjs data and assets, and is never returned to the
  * caller.
  */
 export async function buildHtml5PreviewExport(project: Project): Promise<ExportResult> {
-    // Load the Yjs document
     const ydoc = await reconstructDocument(project.id);
-
-    // Create document adapter
-    const wrapper = new ServerYjsDocumentWrapper(ydoc, project.uuid);
-    const documentAdapter = new YjsDocumentAdapter(wrapper);
-
-    // Create asset providers
-    const filesDir = getFilesDir();
-    const assetsPath = path.join(filesDir, 'assets', project.uuid);
-    const fsAssetProvider = new FileSystemAssetProvider(assetsPath);
-    const dbAssetProvider = new DatabaseAssetProvider(db, project.id);
-    const assetProvider = new CombinedAssetProvider([fsAssetProvider, dbAssetProvider]);
-
-    // Create resource provider
-    const resourceProvider = new FileSystemResourceProvider(path.join(process.cwd(), 'public'));
-
-    // Create ZIP provider
-    const zipProvider = new FflateZipProvider();
-
-    // Create the HTML5 exporter for preview
-    const exporter = new Html5Exporter(documentAdapter, resourceProvider, assetProvider, zipProvider);
-
-    // Run the export with server-side LaTeX pre-render hooks.
-    const latexRenderer = new ServerLatexPreRenderer();
-    return exporter.export({
-        preRenderLatex: async (html: string) => latexRenderer.preRender(html),
-        preRenderDataGameLatex: async (html: string) => latexRenderer.preRenderDataGameLatex(html),
-    });
+    try {
+        const document = new YjsDocumentAdapter(new ServerYjsDocumentWrapper(ydoc, project.uuid));
+        const roots = getProjectAssetsDirCandidates(project.uuid);
+        const resolve = (stored: string) => projectAsset(roots, stored)?.file ?? null;
+        const rows = await findAllAssetsForProject(db, project.id);
+        const assets = new Map(rows.map(asset => [asset.client_id || String(asset.id), asset]));
+        const database = new DatabaseAssetProvider(
+            db,
+            project.id,
+            undefined,
+            {
+                findAllAssetsForProject: async () => rows,
+                findAssetByClientId: async (_, id) => assets.get(id),
+            },
+            resolve,
+        );
+        const exporter = new Html5Exporter(
+            document,
+            new FileSystemResourceProvider(path.join(process.cwd(), 'public')),
+            roots[1] ? new CombinedAssetProvider([database, new FileSystemAssetProvider(roots[1])]) : database,
+            new FflateZipProvider(),
+        );
+        const latex = new ServerLatexPreRenderer();
+        const files: ExportFiles = new Map();
+        const generated = await exporter.generateForPreview(
+            {
+                preRenderLatex: html => latex.preRender(html),
+                preRenderDataGameLatex: html => latex.preRenderDataGameLatex(html),
+            },
+            async (id, name) => {
+                if (!/^(audio|video)\//.test(contentTypeFor(name))) return false;
+                const asset = assets.get(id);
+                if (!asset || !resolve(asset.storage_path)) return false;
+                files.set(name, { storagePath: asset.storage_path });
+                return true;
+            },
+        );
+        for (const [name, data] of generated) files.set(name, data);
+        return { success: true, data: files };
+    } finally {
+        ydoc.destroy();
+    }
 }
 
 // ============================================================================
-// In-memory cache of unzipped exports (keyed by public view id)
+// In-memory cache of generated pages and asset references (keyed by public view id)
 // ============================================================================
 
 interface CacheEntry {
     key: string;
-    files: Map<string, Uint8Array>;
+    files: ExportFiles;
 }
 
-/** Max number of distinct public projects kept unzipped in memory at once. */
+/** Max number of distinct public projects cached at once. */
 const MAX_CACHE_ENTRIES = 32;
 
 /** Upper bounds on a single export kept in memory (cost / DoS protection). */
-const MAX_EXPORT_BYTES = 100 * 1024 * 1024; // 100 MB total unzipped
+const MAX_EXPORT_BYTES = 100 * 1024 * 1024; // 100 MB of in-memory files
 const MAX_EXPORT_FILES = 5000;
 
 const cache = new Map<string, CacheEntry>();
@@ -113,7 +134,7 @@ const cache = new Map<string, CacheEntry>();
 // Deduplicate concurrent builds: while an export for a given cache key is being
 // built, parallel requests await the same promise instead of each rebuilding it
 // (a full reconstructDocument + export is expensive).
-const inFlight = new Map<string, Promise<Map<string, Uint8Array> | null>>();
+const inFlight = new Map<string, Promise<ExportFiles | null>>();
 
 /**
  * Default version resolver: the effective persisted Yjs document version.
@@ -174,36 +195,22 @@ export function normalizePublicViewPath(relPath: string): string | null {
     return norm;
 }
 
-/**
- * Build and unzip a project's export into a path→bytes map.
- *
- * Throws if the unzipped export exceeds the size/file-count bounds (cost / DoS
- * protection); returns `null` if the export could not be built.
- */
-async function buildFiles(project: Project): Promise<Map<string, Uint8Array> | null> {
+async function buildFiles(project: Project): Promise<ExportFiles | null> {
     const result = await buildExport(project);
-    if (!result.success || !result.data) {
-        return null;
-    }
-
-    const unzipped = unzipSync(result.data);
-    const files = new Map<string, Uint8Array>();
+    if (!result.success || !result.data) return null;
     let totalBytes = 0;
-    for (const [entryPath, data] of Object.entries(unzipped)) {
-        // Skip directory entries
-        if (entryPath.endsWith('/')) continue;
-        totalBytes += data.length;
-        if (files.size + 1 > MAX_EXPORT_FILES || totalBytes > MAX_EXPORT_BYTES) {
+    for (const data of result.data.values()) {
+        if (data instanceof ArrayBuffer) totalBytes += data.byteLength;
+        if (result.data.size > MAX_EXPORT_FILES || totalBytes > MAX_EXPORT_BYTES) {
             throw new Error(
                 `Public export too large (> ${MAX_EXPORT_FILES} files or ${MAX_EXPORT_BYTES} bytes): ${project.public_view_id}`,
             );
         }
-        files.set(entryPath, data);
     }
-    return files;
+    return result.data;
 }
 
-async function getFiles(project: Project): Promise<Map<string, Uint8Array> | null> {
+async function getFiles(project: Project): Promise<ExportFiles | null> {
     const id = project.public_view_id ?? '';
     const key = await cacheKeyFor(project);
     const cached = cache.get(id);
@@ -269,5 +276,14 @@ export async function getPublicViewFile(project: Project, relPath: string): Prom
     const data = files.get(norm);
     if (!data) return null;
 
-    return { content: data, contentType: contentTypeFor(norm) };
+    const contentType = contentTypeFor(norm);
+    if (data instanceof ArrayBuffer) return { content: data, contentType };
+
+    // Resolve only the stored entry. A public URL never becomes a filesystem path.
+    const location = projectAsset(getProjectAssetsDirCandidates(project.uuid), data.storagePath);
+    if (!location) return null;
+    const [root, target] = await Promise.all([realpath(location.root), realpath(location.file)]).catch(() => []);
+    if (!root || !target || !target.startsWith(root + path.sep)) return null;
+    const content = Bun.file(target);
+    return (await content.exists()) ? { content, contentType } : null;
 }

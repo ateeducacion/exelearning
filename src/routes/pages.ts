@@ -766,9 +766,13 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                 }
 
                 const profile = resolvePublicViewCspProfile();
-                let body = file.content as BodyInit;
+                let body: BodyInit = file.content;
                 // Only generated HTML pages need the child. Never proxy a provider around a strict CSP.
-                if (profile === 'compatible' && file.contentType.startsWith('text/html')) {
+                if (
+                    profile === 'compatible' &&
+                    file.content instanceof ArrayBuffer &&
+                    file.contentType.startsWith('text/html')
+                ) {
                     const html = new TextDecoder().decode(file.content);
                     const head = /<head(?:\s[^>]*)?>/i;
                     if (head.test(html)) {
@@ -781,6 +785,11 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                 }
                 return new Response(body, {
                     headers: {
+                        // Bun handles Range and If-Range directly on file-backed responses.
+                        ...(file.content instanceof Blob && {
+                            'Accept-Ranges': 'bytes',
+                            'Content-Length': String(file.content.size),
+                        }),
                         'Content-Type': file.contentType,
                         'Content-Security-Policy': publicViewCspHeader(profile),
                         'Permissions-Policy': publicViewPermissionsPolicy(),

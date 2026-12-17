@@ -546,7 +546,7 @@ of via the SW.
 ```
 
 The published files are served directly by the server from the project's HTML5
-export (built once, then cached in memory keyed by `publicViewId:updated_at`). Both
+export, cached by public view ID and persisted Yjs document version. Both
 the iframe `sandbox` attribute and a **response-level `Content-Security-Policy:
 sandbox …` directive** are applied, so the document stays in an opaque origin **even
 if the content URL is opened directly** (new tab, popup, fullscreen, raw URL) — not
@@ -582,11 +582,14 @@ exfiltration (`connect-src 'none'`, no open `https:`, `'unsafe-eval'` dropped) f
 sensitive deployments, at the cost of breaking content that depends on external
 resources (study §6.3).
 
-**Cost protection.** The export for a public view is built once and the unzipped
-result cached in memory (LRU-capped). Concurrent first-time requests for the same
-project are **coalesced onto a single in-flight build** (no thundering herd), and an
-export exceeding the size/file-count bounds is rejected. Per-IP rate limiting is left
-to the reverse proxy / a dedicated middleware.
+**Cost protection.** Concurrent requests for one version share a single build.
+The LRU cache holds at most 32 exports, each with at most 5,000 entries and 100 MiB
+of generated data. The exporter keeps database-backed audio and video on disk
+and maps their public names to project-scoped storage references. The route
+rechecks sharing on every request and returns file-backed responses. Bun 1.4.3+
+processes byte ranges and conditional ranges. Elysia can still read the body to
+calculate the length of a HEAD response. Legacy files without a database record
+use the in-memory limit. Rate limiting remains the reverse proxy's responsibility.
 
 | Component | File | Purpose |
 |-----------|------|---------|

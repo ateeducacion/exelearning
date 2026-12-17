@@ -6,8 +6,10 @@
  * pipeline; they focus on path safety, content-type resolution and caching.
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'bun:test';
-import { zipSync, strToU8, unzipSync, strFromU8 } from 'fflate';
 import * as Y from 'yjs';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
+import { join, relative } from 'node:path';
+import { getFilesDir, getProjectAssetsDir } from './file-helper';
 import type { Kysely } from 'kysely';
 import { db, resetClientCacheForTesting } from '../db/client';
 import { up } from '../db/migrations/001_initial';
@@ -36,12 +38,8 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     } as Project;
 }
 
-function makeZip(files: Record<string, string>): Uint8Array {
-    const entries: Record<string, Uint8Array> = {};
-    for (const [p, content] of Object.entries(files)) {
-        entries[p] = strToU8(content);
-    }
-    return zipSync(entries);
+function makeFiles(files: Record<string, string>) {
+    return new Map(Object.entries(files).map(([name, text]) => [name, new TextEncoder().encode(text).buffer]));
 }
 
 describe('normalizePublicViewPath', () => {
@@ -95,14 +93,14 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => '1',
             buildExport: async (): Promise<ExportResult> => ({
                 success: true,
-                data: makeZip({ 'index.html': '<h1>hi</h1>' }),
+                data: makeFiles({ 'index.html': '<h1>hi</h1>' }),
             }),
         });
 
         const file = await getPublicViewFile(makeProject(), 'index.html');
         expect(file).not.toBeNull();
         expect(file!.contentType).toBe('text/html; charset=utf-8');
-        expect(new TextDecoder().decode(file!.content)).toBe('<h1>hi</h1>');
+        expect(await new Response(file!.content).text()).toBe('<h1>hi</h1>');
     });
 
     it('serves nested files and resolves css/js/images content types', async () => {
@@ -110,7 +108,7 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => '1',
             buildExport: async (): Promise<ExportResult> => ({
                 success: true,
-                data: makeZip({
+                data: makeFiles({
                     'html/page.html': '<p>p</p>',
                     'css/style.css': 'body{}',
                     'js/app.js': 'var x=1;',
@@ -133,7 +131,7 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => '1',
             buildExport: async (): Promise<ExportResult> => ({
                 success: true,
-                data: makeZip({ 'index.html': 'x' }),
+                data: makeFiles({ 'index.html': 'x' }),
             }),
         });
 
@@ -145,7 +143,7 @@ describe('getPublicViewFile', () => {
         configurePublicViewContent({
             buildExport: async (): Promise<ExportResult> => {
                 built++;
-                return { success: true, data: makeZip({ 'index.html': 'x' }) };
+                return { success: true, data: makeFiles({ 'index.html': 'x' }) };
             },
         });
 
@@ -162,7 +160,7 @@ describe('getPublicViewFile', () => {
         expect(await getPublicViewFile(makeProject(), 'index.html')).toBeNull();
     });
 
-    it('caches the unzipped export and rebuilds when the Yjs document version changes', async () => {
+    it('caches the generated files and rebuilds when the Yjs document version changes', async () => {
         // Regression: the cache must key on the persisted Yjs document version,
         // NOT on projects.updated_at. A Yjs edit bumps the document version but
         // never touches projects.updated_at, so keying on updated_at would serve
@@ -173,7 +171,7 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => docVersion,
             buildExport: async (): Promise<ExportResult> => {
                 built++;
-                return { success: true, data: makeZip({ 'index.html': 'v' + built }) };
+                return { success: true, data: makeFiles({ 'index.html': 'v' + built }) };
             },
         });
 
@@ -189,7 +187,7 @@ describe('getPublicViewFile', () => {
         docVersion = '2000';
         const file = await getPublicViewFile(makeProject({ updated_at: 1000 }), 'index.html');
         expect(built).toBe(2); // document version changed → rebuilt (fresh bytes)
-        expect(new TextDecoder().decode(file!.content)).toBe('v2');
+        expect(await new Response(file!.content).text()).toBe('v2');
     });
 
     it('serves stale-free bytes after a persisted edit even when updated_at is unchanged', async () => {
@@ -200,19 +198,19 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => docVersion,
             buildExport: async (): Promise<ExportResult> => ({
                 success: true,
-                data: makeZip({ 'index.html': html }),
+                data: makeFiles({ 'index.html': html }),
             }),
         });
 
         const before = await getPublicViewFile(makeProject({ updated_at: 555 }), 'index.html');
-        expect(new TextDecoder().decode(before!.content)).toBe('<h1>original</h1>');
+        expect(await new Response(before!.content).text()).toBe('<h1>original</h1>');
 
         // Persist an edit: content + document version change, updated_at does not.
         html = '<h1>edited</h1>';
         docVersion = '200';
 
         const after = await getPublicViewFile(makeProject({ updated_at: 555 }), 'index.html');
-        expect(new TextDecoder().decode(after!.content)).toBe('<h1>edited</h1>');
+        expect(await new Response(after!.content).text()).toBe('<h1>edited</h1>');
     });
 
     it('coalesces concurrent builds for the same project into one', async () => {
@@ -223,7 +221,7 @@ describe('getPublicViewFile', () => {
                 built++;
                 // Defer so both callers reach the builder before it resolves.
                 await new Promise(resolve => setTimeout(resolve, 10));
-                return { success: true, data: makeZip({ 'index.html': 'x' }) };
+                return { success: true, data: makeFiles({ 'index.html': 'x' }) };
             },
         });
 
@@ -245,10 +243,30 @@ describe('getPublicViewFile', () => {
         }
         configurePublicViewContent({
             resolveVersion: async (): Promise<string> => '1',
-            buildExport: async (): Promise<ExportResult> => ({ success: true, data: makeZip(tooMany) }),
+            buildExport: async (): Promise<ExportResult> => ({ success: true, data: makeFiles(tooMany) }),
         });
 
         await expect(getPublicViewFile(makeProject(), 'index.html')).rejects.toThrow(/too large/);
+    });
+
+    it('still counts the bytes of generated resources', async () => {
+        const block = new ArrayBuffer(1024 * 1024);
+        const data = new Map(Array.from({ length: 101 }, (_, i) => ['page-' + i, block] as const));
+        configurePublicViewContent({
+            resolveVersion: async () => '1',
+            buildExport: async () => ({ success: true, data }),
+        });
+        await expect(getPublicViewFile(makeProject(), 'index.html')).rejects.toThrow(/too large/);
+    });
+
+    it('rejects stale paths and references from another project', async () => {
+        for (const storagePath of ['../other', 'assets/other/film.mp4', 'assets/project-uuid/missing.mp4']) {
+            configurePublicViewContent({
+                resolveVersion: async () => storagePath,
+                buildExport: async () => ({ success: true, data: new Map([['film.mp4', { storagePath }]]) }),
+            });
+            expect(await getPublicViewFile(makeProject(), 'film.mp4')).toBeNull();
+        }
     });
 
     it('evicts the oldest project once the cache is full', async () => {
@@ -257,7 +275,7 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => '1',
             buildExport: async (): Promise<ExportResult> => {
                 builds++;
-                return { success: true, data: makeZip({ 'index.html': 'x' }) };
+                return { success: true, data: makeFiles({ 'index.html': 'x' }) };
             },
         });
 
@@ -279,7 +297,7 @@ describe('getPublicViewFile', () => {
             resolveVersion: async (): Promise<string> => '1',
             buildExport: async (): Promise<ExportResult> => ({
                 success: true,
-                data: makeZip({
+                data: makeFiles({
                     // No extension at all.
                     LICENSE: 'do-what-you-want',
                     // Unknown/binary-ish extension not in the MIME table.
@@ -351,13 +369,56 @@ describe('buildHtml5PreviewExport (real exporter)', () => {
         await resetClientCacheForTesting();
     });
 
-    it('exports the persisted Yjs document as a multi-page HTML5 ZIP', async () => {
+    it('exports the persisted Yjs document as HTML5 files', async () => {
         const project = (await db.selectFrom('projects').selectAll().where('id', '=', projectId).executeTakeFirst())!;
 
         const result = await buildHtml5PreviewExport(project);
 
         expect(result.success).toBe(true);
-        const files = unzipSync(result.data!);
-        expect(strFromU8(files['index.html'])).toContain('Welcome page');
+        const entry = result.data!.get('index.html');
+        expect(entry).toBeInstanceOf(ArrayBuffer);
+        expect(new TextDecoder().decode(entry as ArrayBuffer)).toContain('Welcome page');
+    });
+    it('keeps a 200 MiB movie on disk and serves only its exported name', async () => {
+        const project = (await db.selectFrom('projects').selectAll().where('id', '=', projectId).executeTakeFirst())!;
+        const root = getProjectAssetsDir(project.uuid);
+        await mkdir(root, { recursive: true });
+        const folder = await mkdtemp(join(root, 'public-view-'));
+        const stored = join(folder, 'opaque-storage-name');
+        const size = 200 * 1024 * 1024;
+        const clientId = crypto.randomUUID();
+        try {
+            const handle = await open(stored, 'wx');
+            try {
+                await handle.write(Buffer.from('tail'), 0, 4, size - 4);
+            } finally {
+                await handle.close();
+            }
+            const asset = {
+                project_id: project.id,
+                client_id: clientId,
+                filename: 'film.mp4',
+                storage_path: relative(getFilesDir(), stored).replaceAll('\\', '/'),
+                mime_type: 'video/mp4',
+                file_size: String(size),
+                created_at: now(),
+                updated_at: now(),
+            };
+            await db.insertInto('assets').values(asset).execute();
+            const name = 'content/resources/film.mp4';
+            const item = await getPublicViewFile(project, name);
+            expect(item?.contentType).toBe('video/mp4');
+            expect(item?.content).toBeInstanceOf(Blob);
+            const movie = item!.content as Blob;
+            expect(movie.size).toBe(size);
+            expect(await movie.slice(-4).text()).toBe('tail');
+            expect(await getPublicViewFile(project, asset.storage_path)).toBeNull();
+            await rm(stored);
+            expect(await getPublicViewFile(project, name)).toBeNull();
+        } finally {
+            await db.deleteFrom('assets').where('client_id', '=', clientId).execute();
+            await rm(folder, { recursive: true, force: true });
+            resetPublicViewContent();
+        }
     });
 });

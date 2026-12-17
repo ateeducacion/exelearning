@@ -172,11 +172,12 @@ test.describe('File attachment iDevice', () => {
         const ideviceId = await getFileAttachmentId(page);
         await saveIdevice(page, ideviceId);
         await saveProject(page);
-        await page.waitForTimeout(500);
 
-        // Open the preview panel (raw sequence mirrors the image-gallery preview spec).
         await page.click('#head-bottom-preview');
-        await expect(page.locator('#previewsidenav')).toBeVisible({ timeout: 15000 });
+        const panel = page.locator('#previewsidenav');
+        await expect(panel).toBeVisible({ timeout: 15000 });
+        // The link can be stationary in its iframe while the outer panel is still sliding into view.
+        await expect(panel).toBeInViewport({ ratio: 1 });
 
         const frame = getPreviewFrame(page);
         await frame.locator('article').waitFor({ state: 'attached', timeout: 20000 });

@@ -431,13 +431,15 @@ export default class PreviewPanelManager {
             const fromPreviewIframe = tab
                 ? event.source && event.origin === 'null' && event.source === tab.frame.contentWindow
                 : this._isPreviewIframeSource(event.source);
-            if (tab && (!fromPreviewIframe || !['exe-blob-navigate', 'exe-blob-open-document'].includes(event.data?.type))) {
+            if (tab && (!fromPreviewIframe || !['exe-blob-navigate', 'exe-blob-open-document', 'exe-download-elpx'].includes(event.data?.type))) {
                 return;
             }
             const files = tab?.files ?? this._inlinedFiles;
 
             // Handle ELPX download requests from preview iframe (download-source-file iDevice)
             if (event.data?.type === 'exe-download-elpx' && fromPreviewIframe) {
+                const host = tab ? tab.frame.ownerDocument.defaultView : window;
+                if ((tab || this._inlinedOpaque) && (event.origin !== 'null' || !host?.navigator.userActivation?.isActive)) return;
                 Logger.log('[PreviewPanel] Received exe-download-elpx request');
                 try {
                     const project = eXeLearning?.app?.project;
@@ -1835,6 +1837,10 @@ export default class PreviewPanelManager {
         html = html.replace(
             /<script\s+[^>]*src=["']([^"']+)["'][^>]*>[^<]*<\/script>/gi,
             (match, src) => {
+                // An opaque document cannot fetch the export manifest's relative paths.
+                if (assets && src.endsWith('libs/exe_elpx_download/exe_elpx_download.js')) {
+                    return "<script>window.downloadElpx = () => parent.postMessage({type:'exe-download-elpx'},'*');</script>";
+                }
                 const content = this._decodeFileContent(this._findFileContent(files, src));
                 if (content) {
                     // Escape </script> inside JS to prevent premature tag closing

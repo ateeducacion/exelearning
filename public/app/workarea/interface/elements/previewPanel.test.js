@@ -2229,6 +2229,36 @@ describe('PreviewPanelManager', () => {
       expect(closeSpy).toHaveBeenCalled();
     });
 
+    it('keeps the manifest downloader for the local fallback and delegates opaque downloads to the editor', () => {
+      const src = 'libs/exe_elpx_download/exe_elpx_download.js';
+      const source = '<script src="../' + src + '"> </script>';
+      const files = { [src]: 'window.downloadElpx = fetchManifest;' };
+      expect(manager._inlineResources(source, files)).toContain('fetchManifest');
+      const opaque = manager._inlineResources(source, files, new Map());
+      expect(opaque).toContain('exe-download-elpx');
+      expect(opaque).not.toContain('fetchManifest');
+    });
+
+    it('only exports for the active opaque frame in a tab with a recent user gesture', async () => {
+      manager.bindEvents();
+      const save = vi.fn();
+      window.eXeLearning.app.project.exportToElpxViaYjs = save;
+      const userActivation = { isActive: false };
+      const source = {};
+      const frame = {
+        contentWindow: source,
+        ownerDocument: { defaultView: { navigator: { userActivation } } },
+      };
+      const request = { source, origin: 'null', data: { type: 'exe-download-elpx' } };
+      await manager._previewMessage(request, { frame });
+      userActivation.isActive = true;
+      await manager._previewMessage({ ...request, source: {} }, { frame });
+      await manager._previewMessage({ ...request, origin: location.origin }, { frame });
+      expect(save).not.toHaveBeenCalled();
+      await manager._previewMessage(request, { frame });
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+
     it('should handle ELPX download request from preview', async () => {
       manager.bindEvents();
       const mockExport = vi.fn().mockResolvedValue();

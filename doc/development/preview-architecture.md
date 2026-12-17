@@ -174,6 +174,12 @@ that require a byte buffer are read in 32 MiB slices for WebKit compatibility.
 The browser builds the preview locally, so it avoids a second ZIP upload. Import,
 normal project synchronization and publication still have their own limits.
 
+**Download source** asks the editor for an ELPX export of the current project.
+The isolated document cannot fetch the relative paths in the export manifest.
+The editor checks the sending frame, opaque origin and recent user activation
+in the containing window. It downloads the project locally without sending
+the archive or a file handle to the course.
+
 **Open in a new tab** loads the trusted `app/preview.html` page, included in the PWA
 cache. It has a real address for provider checks. Only the expected same-origin tab can
 claim its snapshot. The author document runs in a separate sandbox inside that tab.

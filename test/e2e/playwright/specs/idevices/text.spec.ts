@@ -1,7 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect } from '../../fixtures/auth.fixture';
 import { waitForAppReady, reloadPage, gotoWorkarea } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
-import { addTextIdevice } from '../../helpers/workarea-helpers';
+import { addTextIdevice, listZipContents } from '../../helpers/workarea-helpers';
 
 /**
  * E2E Tests for Text iDevice
@@ -2271,22 +2272,19 @@ test.describe('Text iDevice', () => {
             // Add a text iDevice
             await addTextIdevice(page);
 
-            // Get TinyMCE editor and add content with exe-package:elp link
-            await page.waitForSelector('.tox-editor-header', { timeout: 15000 });
-
-            // Insert content with exe-package:elp link directly into TinyMCE
-            await page.evaluate(() => {
-                const editor = (window as any).tinymce?.activeEditor;
-                if (editor) {
-                    editor.setContent(
-                        '<p><a href="exe-package:elp" download="exe-package:elp-name">Download source file</a></p>',
-                    );
-                    editor.fire('change');
-                    editor.setDirty(true);
-                }
-            });
-
-            await page.waitForTimeout(500);
+            // Target the main editor. The active editor can be the hidden feedback field.
+            const editor = page.locator('#node-content .idevice_node.text .tox-edit-area iframe').first();
+            await expect(editor).toBeVisible();
+            const id = (await editor.getAttribute('id'))!.replace(/_ifr$/, '');
+            await page.waitForFunction(id => (window as any).tinymce?.get(id)?.initialized, id);
+            await page.evaluate(id => {
+                const tiny = (window as any).tinymce.get(id);
+                tiny.setContent(
+                    '<p><a href="exe-package:elp" download="exe-package:elp-name">Download source file</a></p>',
+                );
+                tiny.fire('change');
+                tiny.setDirty(true);
+            }, id);
 
             // Save the iDevice
             const block = page.locator('#node-content article .idevice_node.text').last();
@@ -2315,83 +2313,14 @@ test.describe('Text iDevice', () => {
             const iframe = page.frameLocator('#preview-iframe');
             await iframe.locator('article').waitFor({ state: 'attached', timeout: 10000 });
 
-            // Check that preview has downloadElpx function available
-            // With SW-based preview, we use manifest-based approach
-            // With legacy blob preview, we use postMessage approach
-            const downloadInfo = await iframe.locator('html').evaluate(() => {
-                const win = window as any;
-                const fnSource = win.downloadElpx?.toString() || '';
-                return {
-                    hasDownloadElpx: typeof win.downloadElpx === 'function',
-                    functionSource: fnSource,
-                    // SW preview uses manifest-based approach
-                    hasManifestLogic: fnSource.includes('__ELPX_MANIFEST__'),
-                    // Legacy blob preview uses postMessage approach
-                    hasPostMessageLogic: fnSource.includes('postMessage') && fnSource.includes('exe-download-elpx'),
-                };
-            });
-
-            expect(downloadInfo.hasDownloadElpx).toBe(true);
-            // Either manifest-based (SW preview) or postMessage-based (legacy) is valid
-            expect(downloadInfo.hasManifestLogic || downloadInfo.hasPostMessageLogic).toBe(true);
-
-            // Verify the link has been transformed to use onclick handler
-            // Note: link may be hidden in collapsed iDevice content, so use 'attached' instead of 'visible'
-            const downloadLink = iframe.locator('a[download]').first();
-            await downloadLink.waitFor({ state: 'attached', timeout: 10000 });
-
-            const onclick = await downloadLink.getAttribute('onclick');
-            expect(onclick).toContain('downloadElpx');
-
-            // Verify the download attribute was transformed to include project name
-            const downloadAttr = await downloadLink.getAttribute('download');
-            expect(downloadAttr).toContain('.elpx');
-            expect(downloadAttr).not.toBe('exe-package:elp-name');
-
-            // Verify download functionality is available
-            // With SW preview, the manifest-based approach handles downloads directly
-            // With legacy preview, postMessage is sent to parent window
-            if (downloadInfo.hasPostMessageLogic) {
-                // Legacy blob preview - verify postMessage is sent
-                const postMessageReceived = await page.evaluate(async () => {
-                    return new Promise<{ received: boolean; type?: string; error?: string }>(resolve => {
-                        const timeout = setTimeout(() => {
-                            resolve({ received: false, error: 'timeout' });
-                        }, 3000);
-
-                        window.addEventListener(
-                            'message',
-                            event => {
-                                if (event.data && event.data.type === 'exe-download-elpx') {
-                                    clearTimeout(timeout);
-                                    resolve({ received: true, type: event.data.type });
-                                }
-                            },
-                            { once: true },
-                        );
-
-                        // Click the link in the iframe
-                        const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                        const doc = previewIframe?.contentDocument;
-                        const link = doc?.querySelector('a[download]') as HTMLAnchorElement;
-                        if (link) {
-                            link.click();
-                        } else {
-                            clearTimeout(timeout);
-                            resolve({ received: false, error: 'link not found' });
-                        }
-                    });
-                });
-
-                expect(postMessageReceived.received).toBe(true);
-                expect(postMessageReceived.type).toBe('exe-download-elpx');
-            } else {
-                // SW preview with manifest - verify ELPX manifest exists
-                const hasManifest = await iframe.locator('html').evaluate(() => {
-                    return typeof (window as any).__ELPX_MANIFEST__ !== 'undefined';
-                });
-                expect(hasManifest).toBe(true);
-            }
+            const link = iframe.getByRole('link', { name: 'Download source file' });
+            await expect(link).toHaveAttribute('download', /\.elpx$/);
+            await expect(link).toHaveAttribute('onclick', /downloadElpx/);
+            const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+            expect(file.suggestedFilename()).toMatch(/\.elpx$/);
+            expect(await listZipContents(await readFile(await file.path()))).toEqual(
+                expect.arrayContaining(['content.xml', 'index.html']),
+            );
         });
     });
 

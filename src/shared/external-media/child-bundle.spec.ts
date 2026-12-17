@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it } from 'bun:test';
 
 /**
  * The bootstrap is module-level side effects on the real `window`, so it is exercised by
@@ -39,7 +39,13 @@ Object.defineProperty(win, 'localStorage', {
     },
 });
 
-(globalThis as { window?: unknown }).window = win;
+const globals = globalThis as { window?: unknown };
+const savedWindow = globals.window;
+afterAll(() => {
+    if (savedWindow === undefined) delete globals.window;
+    else globals.window = savedWindow;
+});
+globals.window = win;
 await import('./child-bundle');
 
 describe('the child bundle bootstrap', () => {

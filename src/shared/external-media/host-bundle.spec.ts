@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it } from 'bun:test';
 
 /**
  * As with the child bootstrap: module-level side effects on the real `window`, exercised
@@ -16,7 +16,13 @@ const win: Record<string, unknown> = {
     removeEventListener: () => {},
 };
 
-(globalThis as { window?: unknown }).window = win;
+const globals = globalThis as { window?: unknown };
+const savedWindow = globals.window;
+afterAll(() => {
+    if (savedWindow === undefined) delete globals.window;
+    else globals.window = savedWindow;
+});
+globals.window = win;
 await import('./host-bundle');
 
 describe('the host bundle bootstrap', () => {

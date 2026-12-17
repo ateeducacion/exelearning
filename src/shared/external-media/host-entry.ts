@@ -4,12 +4,8 @@
  * Wiring only. The lifecycle is `media/media-host`, the surface `media/panel`, and what
  * may be shown `host/url-policy`.
  *
- * A host attaches to ONE content frame it names. There is no scan of the page for frames:
- * a frame the host did not name is not one whose requests it should be answering.
- *
- * It publishes one name:
- *
- *   window.exeExternalMediaHost = { attach(iframe, options), deferProviderFrames(html) }
+ * A host attaches an explicit frame or observes its own package selector.
+ * Only these frames can request media from the trusted page.
  *
  * `deferProviderFrames` is for a host that has the content document as text before it
  * serves it (`host/defer-frames`). A host that only frames a document has no use for it.
@@ -39,7 +35,7 @@ export interface HostFrame {
 }
 
 export interface HostWindow {
-    document: unknown;
+    document: Document;
     location?: { origin?: string };
     addEventListener(type: string, listener: (event: unknown) => void): void;
     removeEventListener(type: string, listener: (event: unknown) => void): void;
@@ -64,10 +60,82 @@ export function attach(win: HostWindow, iframe: HostFrame, options: AttachOption
     });
 }
 
-/** Publish the host onto a window. */
+/** Publish one lifecycle per named frame, including embeds inserted after page load. */
 export function publishHost(win: HostWindow & Record<string, unknown>): void {
-    win.exeExternalMediaHost = {
-        attach: (iframe: HostFrame, options?: AttachOptions) => attach(win, iframe, options),
-        deferProviderFrames,
-    };
+    const attached = new WeakMap<HostFrame, AttachedMediaHost>();
+    const observers = new Map<string, { detach(): void }>();
+
+    function mount(frame: HostFrame, options?: AttachOptions): AttachedMediaHost {
+        const previous = attached.get(frame);
+        if (previous) return previous;
+        const host = attach(win, frame, options);
+        const handle = {
+            close: host.close,
+            detach() {
+                if (attached.get(frame) !== handle) return;
+                attached.delete(frame);
+                host.detach();
+            },
+        };
+        attached.set(frame, handle);
+        return handle;
+    }
+
+    function observe(selector: string) {
+        const existing = observers.get(selector);
+        if (existing) return existing;
+        const doc = win.document;
+        const frames = new Map<HTMLIFrameElement, { source: Window; host: AttachedMediaHost }>();
+
+        function update(element: Element) {
+            if (element.localName !== 'iframe') return;
+            const frame = element as HTMLIFrameElement;
+            const flags = frame.getAttribute('sandbox')?.toLowerCase().split(/\s+/);
+            const allowed =
+                frame.isConnected &&
+                frame.ownerDocument === doc &&
+                frame.matches(selector) &&
+                flags?.includes('allow-scripts') &&
+                flags.every(flag =>
+                    ['', 'allow-scripts', 'allow-forms', 'allow-downloads', 'allow-presentation'].includes(flag),
+                );
+            const source = allowed && frame.contentWindow;
+            const current = frames.get(frame);
+            // Reinserting the same element can replace its window in a single mutation batch.
+            if (current) {
+                if (current.source === source) return;
+                current.host.detach();
+                frames.delete(frame);
+            }
+            if (source) frames.set(frame, { source, host: mount(frame, { inline: true, policy: { strict: true } }) });
+        }
+
+        doc.querySelectorAll(selector).forEach(update);
+        const observer = new doc.defaultView!.MutationObserver(records => {
+            if (records.some(record => record.removedNodes.length)) {
+                for (const frame of [...frames.keys()]) update(frame);
+            }
+            for (const record of records) {
+                if (record.type === 'attributes') update(record.target as Element);
+                for (const node of record.addedNodes) {
+                    if (node.nodeType !== 1) continue;
+                    update(node as Element);
+                    (node as Element).querySelectorAll(selector).forEach(update);
+                }
+            }
+        });
+        observer.observe(doc, { childList: true, subtree: true, attributeFilter: ['sandbox'] });
+        const handle = {
+            detach() {
+                observer.disconnect();
+                for (const { host } of frames.values()) host.detach();
+                frames.clear();
+                if (observers.get(selector) === handle) observers.delete(selector);
+            },
+        };
+        observers.set(selector, handle);
+        return handle;
+    }
+
+    win.exeExternalMediaHost = { attach: mount, observe, deferProviderFrames };
 }

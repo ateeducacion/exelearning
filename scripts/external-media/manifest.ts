@@ -7,8 +7,10 @@
 import { createHash } from 'node:crypto';
 import { INLINE_SLOT, PROTOCOL_VERSION } from '../../src/shared/external-media/protocol/messages';
 
+import { artifactHash } from './dist-verifier.mjs';
+
 /** Bumped when the artifact set or its public API changes. */
-export const LIBRARY_VERSION = '1.2.0-rc.1';
+export const LIBRARY_VERSION = '1.2.0-rc.2';
 
 /**
  * The wire protocol the child and host speak. A client whose adapter was written
@@ -44,7 +46,7 @@ export function sha256(contents: string): string {
 /**
  * Build the manifest for a set of artifacts.
  *
- * It is a function of the artifact BYTES and nothing else (no commit, no date), so two
+ * It depends on the public contract and artifact bytes (no commit, no date), so two
  * builds of the same sources give the same manifest wherever and whenever they run.
  */
 export function buildManifest({ artifacts }: { artifacts: Record<string, ArtifactInput> }): Manifest {
@@ -60,17 +62,11 @@ export function buildManifest({ artifacts }: { artifacts: Record<string, Artifac
         };
     }
 
-    const buildHash = sha256(
-        Object.keys(files)
-            .map(key => `${key}:${files[key].sha256}`)
-            .join('\n'),
-    );
-
-    return {
+    const manifest = {
         libraryVersion: LIBRARY_VERSION,
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: [INLINE_SLOT],
-        buildHash,
+        capabilities: [INLINE_SLOT, 'viewer-lifecycle-v1'],
         files,
     };
+    return { ...manifest, buildHash: artifactHash(manifest) };
 }

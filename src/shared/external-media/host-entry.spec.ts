@@ -159,6 +159,30 @@ describe('attaching to the content frame the page names', () => {
         expect(events).toHaveLength(before);
     });
 
+    it('closes for a host overlay and can replay on the same live channel', async () => {
+        const handle = attachWith({ panel });
+        const open = { action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ', playbackId: 'v1' };
+        await command(open);
+        expect(panel.querySelector('iframe')).not.toBeNull();
+        handle.close();
+        handle.close();
+        await tick();
+        expect(panel.querySelector('iframe')).toBeNull();
+        expect(events).toEqual([expect.objectContaining({ action: 'closed', playbackId: 'v1' })]);
+        await command({ ...open, playbackId: 'v2' });
+        expect(panel.querySelector('iframe')).not.toBeNull();
+        handle.detach();
+    });
+
+    it('does not restore focus into a panel that has already been torn down', async () => {
+        const host = attachWith({ panel });
+        await command({ action: 'open', provider: 'dailymotion', videoId: 'x8abcd1', passive: true });
+        (panel.querySelector('.exe-media-panel__close') as HTMLElement).click();
+        host.detach();
+        await tick();
+        expect(dom.window.document.activeElement).not.toBe(frame);
+    });
+
     it('takes its player and its listener away when detached', async () => {
         const handle = attachWith({ panel });
         await command({ action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ' });
@@ -171,10 +195,69 @@ describe('attaching to the content frame the page names', () => {
 });
 
 describe('publishing', () => {
-    it('publishes one name with one way in', () => {
+    it('attaches once and never lets a stale handle detach a new session', () => {
+        publishHost(win);
+        const api = win.exeExternalMediaHost as { attach(frame: HTMLIFrameElement): { detach(): void } };
+        const first = api.attach(frame);
+        expect(api.attach(frame)).toBe(first);
+        expect(listeners).toHaveLength(1);
+        first.detach();
+        const next = api.attach(frame);
+        first.detach();
+        expect(listeners).toHaveLength(1);
+        next.detach();
+        expect(listeners).toHaveLength(0);
+    });
+
+    it('observes only named isolated frames and releases replacements and removed trees', async () => {
+        publishHost(win);
+        const api = win.exeExternalMediaHost as { observe(selector: string): { detach(): void } };
+        const selector = 'section > iframe[sandbox]';
+        const doc = dom.window.document;
+        frame.setAttribute('sandbox', 'allow-scripts');
+        panel.innerHTML = '<section><iframe sandbox="allow-scripts allow-forms"></iframe></section>';
+        const watcher = api.observe(selector);
+        expect(api.observe(selector)).toBe(watcher);
+        expect(listeners).toHaveLength(1);
+        const first = listeners[0];
+        const section = panel.querySelector('section')!;
+        section.append(frame);
+        await tick();
+        expect(listeners).toHaveLength(2);
+        for (const token of ['allow-same-origin', 'allow-popups', 'allow-top-navigation', 'ALLOW-SAME-ORIGIN']) {
+            frame.setAttribute('sandbox', 'allow-scripts ' + token);
+            await tick();
+            expect(listeners).toEqual([first]);
+            frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
+            await tick();
+            expect(listeners).toHaveLength(2);
+        }
+        section.remove();
+        doc.body.append(section);
+        await tick();
+        expect(listeners).toHaveLength(2);
+        expect(listeners).not.toContain(first);
+        section.remove();
+        await tick();
+        expect(listeners).toHaveLength(0);
+        panel.innerHTML = '<div><section><iframe sandbox="allow-scripts"></iframe></section></div>';
+        await tick();
+        expect(listeners).toHaveLength(1);
+        watcher.detach();
+        doc.body.append(section);
+        await tick();
+        expect(listeners).toHaveLength(0);
+        const next = api.observe(selector);
+        watcher.detach();
+        expect(listeners).toHaveLength(3);
+        next.detach();
+        expect(listeners).toHaveLength(0);
+    });
+
+    it('publishes the viewer under the established global', () => {
         publishHost(win);
 
-        expect(Object.keys(win.exeExternalMediaHost as object)).toEqual(['attach', 'deferProviderFrames']);
+        expect(Object.keys(win.exeExternalMediaHost as object)).toEqual(['attach', 'observe', 'deferProviderFrames']);
         // For a host that has the content document as text before it serves it.
         const host = win.exeExternalMediaHost as { deferProviderFrames(html: string): string };
         expect(host.deferProviderFrames('<iframe src="https://www.youtube.com/embed/aqz-KE-bpKQ"></iframe>')).toBe(

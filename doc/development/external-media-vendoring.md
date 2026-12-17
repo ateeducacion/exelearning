@@ -32,8 +32,8 @@ What a host should not undo:
   Unrelated URLs, driven videos and old packages use the panel or the floating fallback.
 - **The host decides what is shown**, and the link to a provider's own page is the host's
   to offer. For a registry provider the box in the package names the
-  provider and shows the link itself only when no host answers. No message opens an
-  address.
+  provider and shows the link itself only when no host answers. Link mediation
+  uses its own port and a user activation check.
 - **Players are driven by raw `postMessage`**, never by a provider SDK, in a frame whose
   `sandbox`, `allow` and `referrerpolicy` are fixed by the family. The *package's* sandbox
   is the host's own and is not touched.
@@ -48,6 +48,9 @@ producer in the consuming build. The protocol number identifies the wire format.
 identify a particular release. The verifier checks the pair of published filenames and
 protocol before reading either script.
 
+Runtime 1.2.0-rc.2 adds `viewer-lifecycle-v1` to the host API without changing wire
+protocol 1. The build hash now covers both versions, capabilities and the file records.
+Regenerate the verifier with the bundles from `scripts/external-media/dist-verifier.mjs`.
 The manifest lists `inline-slot-v1` when the build supports placement. The host advertises
 it in `welcome` only for a frame with inline playback enabled. A child connected to an
 older host or a host without that capability opens the existing panel and skips layout
@@ -93,9 +96,9 @@ GPL-3.0 plugin; list them in the plugin's third-party declaration (Moodle:
 node path/to/exe_external_media/verify.mjs path/to/exe_external_media --build-hash <hash>
 ```
 
-Exit code 0 means the copy is intact; it needs only `node`. Without `--build-hash` it proves
-that nothing was edited after vendoring, not where the copy came from: pin the `buildHash`
-eXeLearning published for the release you vendored, and pass it.
+Run the verifier at build time with the expected hash from a reviewed upstream revision.
+Without that pin it checks only internal consistency. Keep the four files together.
+Administrators install the resulting plugin ZIP without a JavaScript toolchain.
 
 ## Loading them
 
@@ -112,9 +115,27 @@ The host does **not** start itself. Attach it to the package frame before the fr
       policy: { strict: true, allowlist: ['www.youtube-nocookie.com', 'player.vimeo.com'] },
       strings: { Close: 'Cerrar' },
   });
-  // attached.detach() when the frame goes away.
+  // attached.close() stops playback while preserving the activity's channel.
+  // attached.detach() releases the host when the frame goes away.
 </script>
 ```
+
+For a collection of packages, a host such as Nextcloud can render a wrapper with
+`data-course` and supply the authorised file URL in its direct child iframe. Set the
+sandbox before navigation and apply a sandbox policy to active responses even on direct
+access. After loading the host script, register only these frames.
+
+```js
+const courses = window.exeExternalMediaHost.observe('[data-course] > iframe[sandbox]');
+// Call courses.detach() when the containing view is destroyed.
+```
+
+The observer uses inline playback and a strict registry policy. It requires `allow-scripts`
+and accepts only forms, downloads and presentation in addition. It releases removed frames,
+including a window replaced on reinsertion. Use a single owner per frame. Repeating the
+same selector or attaching the same frame returns the existing handle. For custom policy
+or component lifetimes use `attach` directly. Keep authorization, storage and any grading
+API in the host.
 
 For an opaque frame without popup permission, the host also offers a port for
 web links. The child forwards a trusted click on `target="_blank"` or a Ctrl/Command

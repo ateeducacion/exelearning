@@ -3,6 +3,9 @@
  * distribution and runs under bare `node` in a host plugin's CI. Its spec is TypeScript,
  * so the type-check needs this declaration; nothing loads it at run time.
  */
+import type { Manifest } from './manifest';
+
+export declare function artifactHash(manifest: Omit<Manifest, 'buildHash'>): string;
 export declare const MANIFEST_FILE: string;
 export declare const EXPECTED_GRANT: string;
 

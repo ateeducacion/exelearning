@@ -37,16 +37,13 @@ function writeDist(over: { child?: string; host?: string; mutate?: (m: any) => v
         host: { path: 'exe-external-media-host.min.js', sha256: sha256(host), bytes: Buffer.byteLength(host) },
     };
     const manifest: any = {
-        libraryVersion: '1.0.0',
+        libraryVersion: '1.2.0-rc.2',
         protocolVersion: 1,
+        capabilities: ['inline-slot-v1', 'viewer-lifecycle-v1'],
         files,
-        buildHash: sha256(
-            Object.keys(files)
-                .sort()
-                .map(k => `${k}:${(files as any)[k].sha256}`)
-                .join('\n'),
-        ),
     };
+    const roles = Object.entries(files).map(([name, f]) => [name, f.path, f.sha256, f.bytes]);
+    manifest.buildHash = sha256(JSON.stringify([manifest.libraryVersion, 1, manifest.capabilities, roles]));
     over.mutate?.(manifest);
     writeFileSync(join(dir, 'exe-external-media.manifest.json'), JSON.stringify(manifest, null, 4));
 }
@@ -67,6 +64,17 @@ describe('verifying a vendored distribution', () => {
         expect(verifyVendoredArtifacts(dir).join(' ')).toContain('host and child');
         writeDist({ mutate: m => { m.files.host.path = m.files.child.path; } });
         expect(verifyVendoredArtifacts(dir).join(' ')).toContain('published paths');
+    });
+
+    it('covers the runtime version, capabilities and lengths with the pinned hash', () => {
+        writeDist({ mutate: m => { m.libraryVersion = '1.0.0'; } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('buildHash');
+        writeDist({ mutate: m => { m.capabilities.pop(); } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('buildHash');
+        writeDist({ mutate: m => { delete m.capabilities; } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('capabilities');
+        writeDist({ mutate: m => { delete m.files.host.bytes; } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('size mismatch');
     });
 
     it('accepts an untouched copy', () => {

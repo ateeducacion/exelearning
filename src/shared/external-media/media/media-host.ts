@@ -105,6 +105,8 @@ export const DEFAULT_PLAY_GRACE_MS = 1500;
 export const DEFAULT_READY_GRACE_MS = 15000;
 
 export interface AttachedMediaHost {
+    /** Stop playback and notify the activity without discarding its port. */
+    close(): void;
     detach(): void;
 }
 
@@ -144,7 +146,21 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     const startTimer = options.setTimeout ?? ((handler, ms) => setTimeout(handler, ms));
     // One task later: Firefox ignores a request to focus a frame that is made while it is
     // still dispatching the key or the click that closed the panel.
-    const returnFocus = { focus: () => void startTimer(() => frame?.focus?.(), 0) };
+    let focusTimer: unknown = null;
+    const returnFocus = {
+        focus() {
+            cancelFocus();
+            focusTimer = startTimer(() => {
+                focusTimer = null;
+                frame?.focus?.();
+            }, 0);
+        },
+    };
+
+    function cancelFocus(): void {
+        if (focusTimer !== null) stopTimer(focusTimer);
+        focusTimer = null;
+    }
     const createSurface =
         options.createSurface ??
         (surface =>
@@ -200,6 +216,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
      * had just opened was closed, because by then the port was speaking for the new one.
      */
     function discardPlayback(): void {
+        cancelFocus();
         dropNotice();
         const ending = active;
         if (!ending) return;
@@ -473,6 +490,10 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     frame?.addEventListener('load', onFrameLoad);
 
     return {
+        close() {
+            dropNotice();
+            active?.surface.close();
+        },
         detach() {
             if (detached) return;
             detached = true;

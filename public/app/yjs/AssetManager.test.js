@@ -8000,6 +8000,7 @@ describe('HTML_ASSET_SANDBOX', () => {
 
     expect(tokens(AssetManager.HTML_ASSET_SANDBOX)).toEqual(tokens(PUBLIC_VIEW_SANDBOX));
     expect(tokens(AssetManager.HTML_ASSET_SANDBOX)).not.toContain('allow-same-origin');
+    expect(AssetManager.HTML_ASSET_SANDBOX).not.toContain('allow-popups');
   });
 });
 

@@ -8,9 +8,10 @@ it('keeps processing mixed content after a website was replaced by the isolated 
     page.body.innerHTML = `
         <div id="iframeWebsiteIdevice"><button>Play video</button></div>
         <div id="iframeWebsiteIdevice">
-            <iframe src="http://example.org/"></iframe>
+            <iframe></iframe>
             <div class="iframe-error-message"></div>
         </div>`;
+    Object.defineProperty(page.querySelector('iframe'), 'src', { value: 'http://example.org/' });
     new Function('$', 'document', 'location', source)(ready => ready(), page, { protocol: 'https:' });
     expect(page.querySelector('button').textContent).toBe('Play video');
     expect(page.querySelector('iframe').style.display).toBe('none');

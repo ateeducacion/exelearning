@@ -2216,7 +2216,7 @@ class AssetManager {
    * `allow-same-origin` the frame gets an opaque origin: no editor session,
    * storage or parent DOM.
    */
-  static HTML_ASSET_SANDBOX = 'allow-scripts allow-popups allow-forms allow-downloads allow-popups-to-escape-sandbox';
+  static HTML_ASSET_SANDBOX = 'allow-scripts allow-forms allow-downloads';
 
   /**
    * Blob URL of a page that only hosts `html` in a sandboxed srcdoc frame. The

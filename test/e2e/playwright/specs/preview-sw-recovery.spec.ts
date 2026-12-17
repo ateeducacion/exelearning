@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/auth.fixture';
-import { gotoWorkarea, waitForAppReady, getPreviewFrame } from '../helpers/workarea-helpers';
+import { gotoWorkarea, waitForAppReady, getPreviewFrame, useLegacyPreviewRuntime } from '../helpers/workarea-helpers';
 
 /**
  * E2E tests for preview Service Worker recovery (GitHub issue #2429).
@@ -94,7 +94,7 @@ test.describe('Preview Service Worker recovery', () => {
         expect(previewErrors).toEqual([]);
     });
 
-    test('re-registers a worker that stops answering mid-session and renders the next preview', async ({
+    test('a legacy host re-registers a worker that stops answering mid-session and renders the next preview', async ({
         authenticatedPage,
         createProject,
     }) => {
@@ -112,6 +112,7 @@ test.describe('Preview Service Worker recovery', () => {
 
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
+        await useLegacyPreviewRuntime(page);
         await expectPreviewRenders(page);
 
         // Mark the first rendered document so the second render can be told apart from it.

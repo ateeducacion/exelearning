@@ -17,16 +17,18 @@ sandbox reaches every frame the package creates. Two scripts cooperate instead:
   document an in-memory `localStorage` and `sessionStorage` where reading the real ones
   throws.
 - The **host** runs on the trusted page. When the learner presses the button, the child
-  asks over a private `MessageChannel`, and the host plays the video in **one panel beside
-  the package**, if its policy allows. It builds the address from the provider registry;
-  the content only names a provider and an id, or a URL to be judged.
+  asks over a private `MessageChannel`. The host checks its policy, builds the address
+  from the provider registry and mounts a single player. It can put ordinary videos in
+  their original slots and keep a separate panel for iDevices with questions.
 
 What a host should not undo:
 
-- **Nothing is laid over the package.** The panel is a region of the host page; without a
-  container it floats in a corner.
+- **The host owns the clip.** An inline player stays in a sibling of the package frame.
+  Only the frame defines the clip. A package can move the player inside that area using
+  the current playback ID. The host rejects invalid coordinates and ignores stale IDs.
+  Unrelated URLs, driven videos and old packages use the panel or the floating fallback.
 - **The host decides what is shown**, and the link to a provider's own page is the host's
-  to offer, beside the player. For a registry provider the box in the package names the
+  to offer. For a registry provider the box in the package names the
   provider and shows the link itself only when no host answers. No message opens an
   address.
 - **Players are driven by raw `postMessage`**, never by a provider SDK, in a frame whose
@@ -35,6 +37,24 @@ What a host should not undo:
 - **Documents are never shown by the host.** A PDF stays a link in the content.
 - **Content that is not sandboxed is left as authored**, including a package opened from
   `file://`.
+
+## Compatibility and placement
+
+Copy the host, child, manifest and verifier together. Pin the expected build hash from the
+producer in the consuming build. The protocol number identifies the wire format. It cannot
+identify a particular release. The verifier checks the pair of published filenames and
+protocol before reading either script.
+
+The manifest lists `inline-slot-v1` when the build supports placement. The host advertises
+it in `welcome` only for a frame with inline playback enabled. A child connected to an
+older host or a host without that capability opens the existing panel and skips layout
+observation. Capability flags affect presentation only. The host still checks the exact
+window, the current channel, the provider, the playback ID and the bounds of each rectangle.
+
+The public viewer uses the same scripts in its compatible CSP profile. It enables only
+registry providers in the host and grants no grading API. The strict profile receives
+neither script, so a host player cannot sidestep its frame restrictions. The response CSP
+and the sandbox on the package iframe continue to apply independently.
 
 ## The Interactive Video iDevice
 
@@ -85,6 +105,7 @@ The host does **not** start itself. Attach it to the package frame before the fr
 <script>
   const attached = window.exeExternalMediaHost.attach(document.getElementById('package'), {
       panel: document.getElementById('media'),
+      inline: true,
       policy: { strict: true, allowlist: ['www.youtube-nocookie.com', 'player.vimeo.com'] },
       strings: { Close: 'Cerrar' },
   });
@@ -95,6 +116,7 @@ The host does **not** start itself. Attach it to the package frame before the fr
 | Option | Meaning |
 |---|---|
 | `panel` | Where the panel is mounted. While something is shown it carries `data-exe-media-open="true"`. |
+| `inline` | Set to `true` for in-place playback with the provider's controls. The watch link and close button appear if playback fails. Escape on the focused panel returns to the course. Defaults to the separate panel. |
 | `policy.strict` | Only registry providers are shown. Without it, any `https` page on an unrelated site is shown too. |
 | `policy.allowlist` | With `strict`, the embed hostnames that remain allowed. Omitted, every registry provider is. |
 | `strings` | Translations keyed by the bundle's English text: `Video player`, `Close`, `Close video`, `Play video`, `Open in a new window`, `This content cannot be shown here.` and `The browser paused the video. Press Play to continue.` |

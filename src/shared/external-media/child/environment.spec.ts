@@ -24,6 +24,14 @@ describe('isSandboxedOpaque', () => {
         expect(isSandboxedOpaque(win({ location: { href: 'http://lms.example/x.html' } }))).toBe(true);
     });
 
+    it('recognizes WebKit’s opaque srcdoc even when cookies read as empty', () => {
+        const location = { href: 'about:srcdoc' };
+        expect(isSandboxedOpaque(win({ location }))).toBe(true);
+        expect(isSandboxedOpaque(win({ location, origin: 'https://lms.example' }))).toBe(false);
+        expect(isSandboxedOpaque(win({ location: { href: 'about:blank' } }))).toBe(false);
+        expect(isSandboxedOpaque(win({ location: { href: 'data:text/html,preview' } }))).toBe(true);
+    });
+
     /** `file://` is opaque too, and there nested embeds load fine. */
     it('is false for a package opened from file://', () => {
         expect(isSandboxedOpaque(win({ location: { href: 'file:///home/user/package/index.html' } }))).toBe(false);

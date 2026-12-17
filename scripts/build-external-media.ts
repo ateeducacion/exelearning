@@ -171,9 +171,9 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    const childBytes = readFileSync(join(outDir, ARTIFACT_NAMES.child), 'utf8');
-    const hostBytes = readFileSync(join(outDir, ARTIFACT_NAMES.host), 'utf8');
-    const gz = (s: string) => gzipSync(Buffer.from(s, 'utf8'), { level: 9 }).length;
+    const childBytes = readFileSync(join(outDir, ARTIFACT_NAMES.child));
+    const hostBytes = readFileSync(join(outDir, ARTIFACT_NAMES.host));
+    const gz = (bytes: Buffer) => gzipSync(bytes, { level: 9 }).length;
     console.log(`[external-media] written to ${DIST_DIR}`);
     console.log(
         `  child ${childBytes.length} B raw / ${gz(childBytes)} B gzip ` +

@@ -10,7 +10,7 @@
  * own terms rather than leaving the learner looking at a frozen control; the next caller
  * announces afresh, because a host may have arrived since.
  */
-import { MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
+import { INLINE_SLOT, MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
 import { createControllerFactory, type MediaController, type MediaPortLike, type OpenOptions } from './controller';
 
 export interface MediaBridgeOptions {
@@ -54,6 +54,7 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
     const startTimer = options.setTimeout ?? ((handler, ms) => setTimeout(handler, ms));
     const controllers = createControllerFactory({ createPlaybackId });
     // One handshake per page: many embeds, one parent, one transferred port.
+    let inline = false;
     let pending: Promise<MediaPortLike | null> | null = null;
     let current: MediaController | null = null;
     let leaving = false;
@@ -98,6 +99,7 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
                 // nothing to talk over, and accepting it would strand the caller.
                 const port = message.ports?.[0] as MediaPortLike | undefined;
                 if (!port) return;
+                inline = Array.isArray(data.capabilities) && data.capabilities.includes(INLINE_SLOT);
 
                 settled = true;
                 win.removeEventListener('message', onMessage);
@@ -146,7 +148,7 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
             // The factory supersedes whichever controller was previously driving, because
             // the host runs one player: the old one must be told rather than left reading a
             // clock that will never advance.
-            const media = controllers.create(port);
+            const media = controllers.create(port, inline);
             current = media;
             closeOnLeave();
             media.open(request);

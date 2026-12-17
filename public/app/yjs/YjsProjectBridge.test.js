@@ -6250,7 +6250,7 @@ describe('YjsProjectBridge', () => {
           },
         });
 
-        expect(bridge._loadUserThemeFromYjs).toHaveBeenCalledWith('new-theme', 'base64themedata');
+        expect(bridge._loadUserThemeFromYjs).toHaveBeenCalledWith('new-theme', 'base64themedata', false);
       });
 
       it('handles observer callback for deleted themes', async () => {
@@ -6404,6 +6404,25 @@ describe('YjsProjectBridge', () => {
     });
 
     describe('_loadUserThemeFromYjs - extended', () => {
+      it('does not install a synchronized theme when the host blocks it', async () => {
+        global.eXeLearning = { app: { themes: { list: { isImportBlocked: () => true } } } };
+        bridge._decompressThemeFromYjs = mock();
+        await bridge._loadUserThemeFromYjs('custom', 'data', true);
+        expect(bridge._decompressThemeFromYjs).not.toHaveBeenCalled();
+      });
+
+
+      it('keeps the local installation when a collaborator replaces a theme', async () => {
+        const files = { 'style.css': new Uint8Array([5]) };
+        global.eXeLearning.app.themes.list.installed = { custom: { isUserTheme: true } };
+        bridge.resourceFetcher.hasUserTheme = mock(() => true);
+        bridge._decompressThemeFromYjs = mock(() => ({ files }));
+        bridge._parseThemeConfigFromFiles = mock(() => ({ name: 'custom', isUserTheme: true }));
+        await bridge._loadUserThemeFromYjs('custom', 'replacement', true);
+        expect(bridge.resourceFetcher.setUserThemeFiles).toHaveBeenCalledWith('custom', files);
+        expect(bridge.resourceCache.setUserTheme).not.toHaveBeenCalled();
+      });
+
       it('returns early if theme already loaded in ResourceFetcher', async () => {
         bridge.resourceFetcher.hasUserTheme = mock(() => true);
         bridge._decompressThemeFromYjs = mock(() => {});
@@ -6594,6 +6613,14 @@ describe('YjsProjectBridge', () => {
         expect(mockConfirmShow).toHaveBeenCalledTimes(1);
         const args = mockConfirmShow.mock.calls[0][0];
         expect(args.title).toBe('Import style');
+      });
+
+      it('rechecks the host policy before installing a theme from a pending prompt', async () => {
+        bridge._showThemeImportModal('test-theme');
+        global.eXeLearning.app.themes.list.isImportBlocked = () => true;
+        await capturedConfirmExec();
+        expect(bridge._extractThemeFilesFromZip).not.toHaveBeenCalled();
+        expect(bridge._copyThemeToYjs).not.toHaveBeenCalled();
       });
 
       it('shows success toast after successful installation', async () => {

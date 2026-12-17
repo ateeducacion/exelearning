@@ -1,4 +1,6 @@
+import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import createDOMPurify from '../../libs/dompurify/purify.min.js';
 import {
     PREVIEW_TRANSPORTS,
     PREVIEW_TRUST_STATES,
@@ -20,6 +22,26 @@ import {
 describe('prepareUserHtmlForPreview', () => {
     beforeEach(() => resetPreviewContentAuthorizationForTests());
     afterEach(() => delete window.electronAPI);
+
+    it('keeps internal media in a filtered text iDevice with an author script', () => {
+        const { window: dom } = new JSDOM();
+        window.DOMPurify = createDOMPurify(dom);
+        try {
+            const result = prepareUserHtmlForPreview(
+                '<video src="asset://clip.mp4" poster="asset://cover.svg"></video>' +
+                '<audio><source src="asset://tone.wav"></audio><img src="unknown://photo">' +
+                '<script>run()</script>',
+            );
+            expect(result.html).toContain('asset://clip.mp4');
+            expect(result.html).toContain('asset://cover.svg');
+            expect(result.html).toContain('asset://tone.wav');
+            expect(result.html).not.toContain('unknown:');
+            expect(result.html).not.toContain('<script');
+        } finally {
+            delete window.DOMPurify;
+            dom.close();
+        }
+    });
 
     it.each([
         ['script', '<script>window.executed=true</script>', 'script'],
@@ -210,7 +232,10 @@ describe('prepareUserHtmlForPreview', () => {
 
     it('reporting policy returns author HTML byte-identical while still reporting', () => {
         const html = '<script>window.customScriptExecuted=true</script><p onclick="x()">t</p>';
-        const result = createReportingPreviewContentPolicy().prepare(html);
+        expect(createReportingPreviewContentPolicy().allowCustomTheme).toBe(false);
+        const policy = createReportingPreviewContentPolicy({ allowCustomTheme: true });
+        expect(policy.allowCustomTheme).toBe(true);
+        const result = policy.prepare(html);
         expect(result.html).toBe(html);
         expect(result.activeContentFound).toBe(true);
         expect(result.categories).toContain('script');
@@ -260,10 +285,10 @@ describe('transport by runtime', () => {
     afterEach(() => delete window.electronAPI);
 
     it.each([
-        ['web/server', { mode: 'server', isEmbedded: false }, PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE],
-        ['embedded server', { mode: 'server', isEmbedded: true }, PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE],
-        ['embedded static', { mode: 'static', isEmbedded: true }, PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE],
-        ['static bundle / PWA / PHP-WASM', { mode: 'static', isEmbedded: false }, PREVIEW_TRANSPORTS.SRCDOC_OPAQUE],
+        ['web/server', { mode: 'server', isEmbedded: false }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
+        ['embedded server', { mode: 'server', isEmbedded: true }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
+        ['embedded static', { mode: 'static', isEmbedded: true }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
+        ['static bundle / PWA / PHP-WASM', { mode: 'static', isEmbedded: false }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
     ])('resolves %s', (_label, runtimeConfig, expected) => {
         expect(resolvePreviewTransport(runtimeConfig)).toBe(expected);
     });
@@ -296,34 +321,30 @@ describe('trust state machine', () => {
     beforeEach(() => resetPreviewContentAuthorizationForTests());
     afterEach(() => delete window.electronAPI);
 
-    it('starts filtered in every runtime', () => {
-        for (const runtime of [SERVER, STATIC, EMBEDDED]) {
-            expect(getActivePreviewTrustState('p', runtime)).toBe(PREVIEW_TRUST_STATES.FILTERED);
+    it('starts every declared browser runtime in isolation without creating a grant', () => {
+        for (const runtime of [SERVER, STATIC, EMBEDDED, { mode: 'static', isEmbedded: true }]) {
+            expect(getActivePreviewTrustState('p', runtime)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
+            expect(resolvePreviewTransport(runtime)).toBe(PREVIEW_TRANSPORTS.BROWSER_OPAQUE);
+            expect(isActivePreviewContentEnabled('p')).toBe(false);
         }
     });
 
-    it('enable in web/server transitions to opaque-enabled', () => {
+    it('keeps an unknown host filtered until it supplies an explicit grant', () => {
+        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.FILTERED);
         enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', SERVER)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-    });
-
-    it('enable in static transitions to opaque-enabled (sandboxed srcdoc transport)', () => {
-        enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', STATIC)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-        expect(resolvePreviewTransport(STATIC)).toBe(PREVIEW_TRANSPORTS.SRCDOC_OPAQUE);
+        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
     });
 
     it('has no state that runs author code with the editor origin', () => {
         expect(Object.values(PREVIEW_TRUST_STATES)).toEqual(['filtered', 'opaque-enabled']);
     });
 
-    it('embedded starts filtered and goes opaque-enabled on enable', () => {
-        // Default (before enabling) the embedded preview is filtered same-origin,
-        // so whitelisted external videos play inline; enabling active content
-        // isolates the unfiltered content in the host's opaque snapshot iframe.
-        expect(getActivePreviewTrustState('p', EMBEDDED)).toBe(PREVIEW_TRUST_STATES.FILTERED);
+    it('keeps the existing grant flow for embedded hosts that do not name a runtime', () => {
+        const legacy = { isEmbedded: true };
+        expect(resolvePreviewTransport(legacy)).toBe(PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE);
+        expect(getActivePreviewTrustState('p', legacy)).toBe(PREVIEW_TRUST_STATES.FILTERED);
         enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', EMBEDDED)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
+        expect(getActivePreviewTrustState('p', legacy)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
     });
 
     it('Electron without the preview scheme can never hold a grant', () => {
@@ -348,17 +369,30 @@ describe('trust state machine', () => {
         expect(getActivePreviewTrustState('p', STATIC)).toBe(PREVIEW_TRUST_STATES.FILTERED);
     });
 
-    it('disable and invalidate both return to filtered', () => {
+    it('disable and invalidate return legacy hosts to filtered', () => {
         enableActivePreviewContent('p');
         disableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', SERVER)).toBe(PREVIEW_TRUST_STATES.FILTERED);
+        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.FILTERED);
         enableActivePreviewContent('p');
         invalidateActivePreviewAuthorization('p');
-        expect(getActivePreviewTrustState('p', SERVER)).toBe(PREVIEW_TRUST_STATES.FILTERED);
+        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.FILTERED);
     });
 });
 
 describe('shouldRevokeOnYdocUpdate', () => {
+    it('revokes local theme switches and replacements but keeps text edits', () => {
+        const metadata = {};
+        const files = {};
+        const manager = { getMetadata: () => metadata, getThemeFiles: () => files };
+        const changed = new Map([[metadata, new Set(['title'])]]);
+        expect(shouldRevokeOnYdocUpdate(null, manager, { changed })).toBe(false);
+        changed.set(metadata, new Set(['theme']));
+        expect(shouldRevokeOnYdocUpdate(null, manager, { changed })).toBe(true);
+        changed.clear();
+        changed.set(files, new Set(['same-id']));
+        expect(shouldRevokeOnYdocUpdate(null, manager, { changed })).toBe(true);
+    });
+
     const undoManager = { undo: () => {} };
     const documentManager = { undoManager, wsProvider: { ws: true }, ydoc: { clientID: 4711 } };
 

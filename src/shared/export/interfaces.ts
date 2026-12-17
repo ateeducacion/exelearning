@@ -529,6 +529,8 @@ export interface PreviewContentPolicyResult {
 }
 
 export interface PreviewContentPolicy {
+    /** Only the isolated, report-only preview can load custom theme files. */
+    allowCustomTheme?: boolean;
     prepare(html: string, context: PreviewContentContext): PreviewContentPolicyResult;
     /**
      * Screen author CSS (rendered raw inside `<style>`) for markup breakouts

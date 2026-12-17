@@ -74,6 +74,45 @@ describe('attaching to the content frame the page names', () => {
         expect(panel.getAttribute('data-exe-media-open')).toBe('true');
     });
 
+    it('moves only the current passive embed within the trusted frame, leaving driven playback separate', async () => {
+        Object.assign(dom.window, {
+            ResizeObserver: class {
+                observe() {}
+                disconnect() {}
+            },
+        });
+        const host = attachWith({ panel, inline: true });
+        const doc = dom.window.document;
+        const slot = { top: 10, left: 5, width: 400, height: 236 };
+        const open = { action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ', playbackId: 'playing' };
+        await command({ ...open, passive: true, slot });
+        const mount = doc.querySelector<HTMLElement>('.exe-media-inline')!;
+        const player = mount.querySelector('iframe')!;
+        expect(panel.childElementCount).toBe(0);
+        const bar = () => mount.querySelector('.exe-media-panel__bar');
+        const provider = (event: string, info: number) => {
+            const message = { source: player.contentWindow, origin: new URL(player.src).origin, data: { event, info } };
+            listeners.forEach(receive => receive(message));
+        };
+        expect(bar()).toBeNull();
+        provider('onError', 150);
+        expect(bar()?.querySelector('a')?.href).toBe('https://www.youtube.com/watch?v=aqz-KE-bpKQ');
+        provider('onStateChange', 1);
+        expect(bar()).toBeNull();
+        expect(mount.style.top).toBe('10px');
+        const move = { action: 'place', slot: { ...slot, top: -42 } };
+        await command({ ...move, playbackId: 'old' });
+        expect(mount.style.top).toBe('10px');
+        await command({ ...move, playbackId: 'playing' });
+        expect(mount.style.top).toBe('-42px');
+        expect(mount.querySelector('iframe')).toBe(player);
+        await command({ ...open, playbackId: 'next' });
+        expect(doc.querySelector('.exe-media-clip')).toBeNull();
+        expect(panel.querySelector('iframe')).not.toBeNull();
+        host.detach();
+        expect(panel.querySelector('iframe')).toBeNull();
+    });
+
     it('floats the player on the page when it was given no container', async () => {
         attachWith();
         await command({ action: 'open', provider: 'vimeo', videoId: '76979871' });

@@ -299,6 +299,8 @@ function sanitizeFragment(html) {
             FORBID_TAGS: ['script', 'applet', 'base', 'meta', 'link'],
             FORBID_ATTR: ['srcdoc'],
             ALLOW_UNKNOWN_PROTOCOLS: false,
+            // DOMPurify's default protocols plus local eXe assets, resolved by the exporter after filtering.
+            ALLOWED_URI_REGEXP: /^(?:asset:\/\/|(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
             SAFE_FOR_XML: true,
         });
     }
@@ -426,30 +428,17 @@ export const PREVIEW_TRANSPORTS = Object.freeze({
     EMBEDDED_OPAQUE: 'embedded-opaque',
     /** Web/server editor: opaque snapshot via eXe's own capability routes on enable. */
     SELF_HOSTED_OPAQUE: 'self-hosted-opaque',
-    /**
-     * Static/PWA (no backend): the inlined snapshot is loaded through `srcdoc` into
-     * an iframe sandboxed without `allow-same-origin`. No server is involved and no
-     * network is needed, so it also holds offline.
-     */
-    SRCDOC_OPAQUE: 'srcdoc-opaque',
+    /** Browser preview in a sandboxed frame, including embedded and offline editors. */
+    BROWSER_OPAQUE: 'browser-opaque',
 });
 
-/**
- * Resolve the preview transport for the current runtime.
- *
- * Only a runtime that positively declares itself backend-less (`mode ===
- * 'static'`) gets the srcdoc row; an unknown or missing runtime config
- * resolves to the self-hosted opaque transport, whose enable path fails
- * visibly (and stays filtered) when no snapshot routes exist — the
- * fail-closed direction.
- */
+/** Older integrations without a declared runtime keep their existing snapshot contract. */
 export function resolvePreviewTransport(runtimeConfig) {
     if (isElectronPreview()) {
         return hasElectronPreviewScheme() ? PREVIEW_TRANSPORTS.ELECTRON_OPAQUE : PREVIEW_TRANSPORTS.ELECTRON_BLOCKED;
     }
-    if (runtimeConfig?.isEmbedded) return PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE;
-    if (runtimeConfig?.mode === 'static') return PREVIEW_TRANSPORTS.SRCDOC_OPAQUE;
-    return PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE;
+    if (runtimeConfig?.mode === 'server' || runtimeConfig?.mode === 'static') return PREVIEW_TRANSPORTS.BROWSER_OPAQUE;
+    return runtimeConfig?.isEmbedded ? PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE : PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE;
 }
 
 /** Trust states of the enable/disable machine (ADR-9999-01). */
@@ -458,20 +447,12 @@ export const PREVIEW_TRUST_STATES = Object.freeze({
     OPAQUE_ENABLED: 'opaque-enabled',
 });
 
-/**
- * Current trust state for a project under a given runtime. The stored grant
- * is a single bit; what it MEANS is decided by the transport at read time,
- * so a runtime change (e.g. a project reopened in Electron) can only ever
- * tighten the interpretation. Every transport that accepts the grant isolates
- * the unfiltered content in an opaque-origin iframe; before enabling, all of
- * them render the filtered same-origin preview (the `!enabled` guard), which
- * is where whitelisted external videos play inline.
- */
+// The browser isolates every page. Only the legacy and desktop snapshot
+// contracts require an explicit grant.
 export function getActivePreviewTrustState(projectId, runtimeConfig) {
-    if (!isActivePreviewContentEnabled(projectId)) return PREVIEW_TRUST_STATES.FILTERED;
-    // An Electron build without the preview scheme can never hold a grant
-    // (enableActivePreviewContent refuses).
-    if (resolvePreviewTransport(runtimeConfig) === PREVIEW_TRANSPORTS.ELECTRON_BLOCKED) {
+    const transport = resolvePreviewTransport(runtimeConfig);
+    if (transport === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) return PREVIEW_TRUST_STATES.OPAQUE_ENABLED;
+    if (transport === PREVIEW_TRANSPORTS.ELECTRON_BLOCKED || !isActivePreviewContentEnabled(projectId)) {
         return PREVIEW_TRUST_STATES.FILTERED;
     }
     return PREVIEW_TRUST_STATES.OPAQUE_ENABLED;
@@ -487,6 +468,10 @@ export function getActivePreviewTrustState(projectId, runtimeConfig) {
  *  - `null`/`undefined`: untagged `ydoc.transact()` calls;
  *  - the document's own `Y.UndoManager` instance: local undo/redo.
  *
+ * A change to the selected theme or its files always revokes, including
+ * local replacements under the same name. Otherwise we would run new code
+ * under the permission granted to the old theme.
+ *
  * Everything else revokes, fail closed: the y-websocket provider instance
  * (a remote collaborator's update), the IndexedDB persistence instance,
  * string-tagged flows such as `'import'` (project replacement), and any
@@ -498,6 +483,9 @@ export function getActivePreviewTrustState(projectId, runtimeConfig) {
  * ignoring system-originated updates.
  */
 export function shouldRevokeOnYdocUpdate(origin, documentManager, transaction) {
+    const changed = transaction?.changed;
+    if (changed?.has(documentManager?.getThemeFiles?.()) ||
+        changed?.get(documentManager?.getMetadata?.())?.has('theme')) return true;
     if (origin === null || origin === undefined) return false;
     if (documentManager?.undoManager && origin === documentManager.undoManager) return false;
     if (documentManager?.ydoc && origin === documentManager.ydoc.clientID) {
@@ -547,8 +535,9 @@ export function createPreviewContentPolicy() {
  * returned byte-identical (the origin boundary is the control there), while
  * detection still runs so the active-content indicator stays fresh.
  */
-export function createReportingPreviewContentPolicy() {
+export function createReportingPreviewContentPolicy({ allowCustomTheme = false } = {}) {
     return {
+        allowCustomTheme,
         prepare: html => prepareUserHtmlForPreview(html, { allowActiveContent: true }),
         prepareStyle: css => prepareStyleForPreview(css, { allowActiveContent: true }),
     };

@@ -2297,6 +2297,24 @@ describe('PrintPreviewExporter', () => {
                 createMockResourceProvider(),
             ).generatePreview(options);
 
+        it('uses the editor catalog for files and links even when print options name an uploaded theme', async () => {
+            const provider = createMockResourceProvider();
+            const fetch = spyOn(provider, 'fetchTheme');
+            const exporter = new PrintPreviewExporter(
+                createMockDocument(pagesWithIcon(), { theme: 'uploaded' }),
+                provider,
+                null,
+                () => 'base',
+            );
+            const { html } = await exporter.generatePreview({
+                themeUrl: 'https://example.test/other/',
+                themeFromFiles: true,
+            });
+            expect(fetch).toHaveBeenCalledWith('base');
+            expect(html).toContain('/files/perm/themes/base/base/style.css');
+            expect(html).not.toContain('example.test/other');
+        });
+
         it('loads the stylesheet, the script and the icons from where the style is served', async () => {
             const { html } = await preview({ themeUrl: 'https://exe.example.test/v1/site-files/themes/custom/' });
 

@@ -229,6 +229,26 @@ class AssetManager {
     return null;
   }
 
+  // WebKit can reject a single large Blob read, including the implicit read in Cache.put.
+  _largeBlobStream(blob) {
+    const chunk = 32 * 1024 * 1024;
+    if (!(blob.size > chunk)) return null;
+    let offset = 0;
+    return new ReadableStream({
+      async pull(controller) {
+        const part = blob.slice(offset, offset + chunk);
+        controller.enqueue(new Uint8Array(await part.arrayBuffer()));
+        offset += chunk;
+        if (offset >= blob.size) controller.close();
+      }
+    });
+  }
+
+  readBlob(blob) {
+    const stream = this._largeBlobStream(blob);
+    return (stream ? new Response(stream) : blob).arrayBuffer();
+  }
+
   /**
    * Store blob in Cache API for persistence across page reloads.
    * Falls back to IndexedDB when the Cache API is unavailable — e.g. when
@@ -247,7 +267,7 @@ class AssetManager {
 
     try {
       const cache = await cacheStorage.open(this.getCacheName());
-      const response = new Response(blob, {
+      const response = new Response(this._largeBlobStream(blob) || blob, {
         headers: { 'Content-Type': blob.type || 'application/octet-stream' }
       });
       await cache.put(this._getCacheRequestUrl(id), response);
@@ -697,19 +717,19 @@ class AssetManager {
   }
 
   /**
-   * Calculate SHA-256 hash of blob
+   * Calculate SHA-256 from a blob or the bytes already unpacked by the importer
    * Falls back to a simple hash if crypto.subtle is not available
    * (crypto.subtle requires secure context - HTTPS or localhost)
-   * @param {Blob} blob
+   * @param {Blob|Uint8Array} data
    * @returns {Promise<string>} Hex string hash
    */
-  async calculateHash(blob) {
-    const arrayBuffer = await blob.arrayBuffer();
+  async calculateHash(data) {
+    const bytes = data instanceof Uint8Array ? data : await this.readBlob(data);
 
     // crypto.subtle is only available in secure contexts (HTTPS or localhost)
     // In non-secure contexts (HTTP on IP address), use a fallback hash
     if (crypto.subtle?.digest) {
-      const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
       const hashArray = Array.from(new Uint8Array(hashBuffer));
       return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
     }
@@ -721,7 +741,7 @@ class AssetManager {
     // fallback diverged from SHA-256 (different id per context) and a signed-XOR
     // term could emit a '-' that corrupted the UUID — both silently lost images
     // on collaborative/desktop round-trips. See #1941.
-    return this._sha256Hex(new Uint8Array(arrayBuffer));
+    return this._sha256Hex(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
   }
 
   /**
@@ -2759,11 +2779,10 @@ class AssetManager {
     Logger.log(`[AssetManager] Inserting image: ${file.name} (${file.size} bytes, ${file.type})${folderPath ? ` in folder: ${folderPath}` : ''}${forceNewId ? ' (forceNewId)' : ''}`);
     Logger.log(`[AssetManager] Current projectId: ${this.projectId}`);
 
-    // 1. Create blob
-    const blob = new Blob([await file.arrayBuffer()], { type: file.type });
-
-    // 2. Calculate hash
-    const hash = await this.calculateHash(blob);
+    // Read once, using the same bounded reads as ZIP assets.
+    const bytes = new Uint8Array(await this.readBlob(file));
+    const blob = new Blob([bytes], { type: file.type });
+    const hash = await this.calculateHash(bytes);
     Logger.log(`[AssetManager] Hash: ${hash.substring(0, 16)}...`);
 
     // 3. Generate ID - random for duplicates, content-addressable otherwise
@@ -3688,13 +3707,9 @@ class AssetManager {
       }
 
       try {
-        // fileData is already a Uint8Array from fflate
-        const arrayBuffer = fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength);
+        // Hash the ZIP view directly. Reading back a large Blob can fail in WebKit.
+        const hash = await this.calculateHash(fileData);
         const mime = this.getMimeType(path);
-        const blob = new Blob([arrayBuffer], { type: mime });
-
-        // Calculate hash
-        const hash = await this.calculateHash(blob);
 
         // #1951: first occurrence of a hash within this import is content-addressed;
         // a subsequent occurrence of the same hash is forced to a new id so byte-identical
@@ -3746,10 +3761,10 @@ class AssetManager {
         const asset = {
           id: assetId,
           projectId: this.projectId,
-          blob: blob,
+          blob: new Blob([fileData], { type: mime }),
           mime: mime,
           hash: hash,
-          size: blob.size,
+          size: fileData.byteLength,
           uploaded: false,
           createdAt: new Date().toISOString(),
           filename,

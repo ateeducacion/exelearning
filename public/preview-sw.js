@@ -21,7 +21,7 @@ function resolveServiceWorkerVersion(search) {
 }
 
 /** Revision of this script. Bump it whenever preview-sw.js changes. */
-const SW_VERSION = '1.2.1';
+const SW_VERSION = '1.2.2';
 
 /** App version the worker was registered with (?v=), reported by GET_STATUS. */
 const SW_APP_VERSION = resolveServiceWorkerVersion(
@@ -646,20 +646,37 @@ function createNotFoundResponse(filePath) {
 }
 
 /**
- * Create a success response
- * @param {Uint8Array} body - The response body
- * @param {string} mimeType - The content type
- * @returns {Response} 200 OK response
+ * A media element seeks with a single byte range, even when the file is in memory.
+ * Always serve documents whole. Ignore malformed and multiple ranges.
  */
-function createSuccessResponse(body, mimeType) {
-    return new Response(body, {
-        status: 200,
-        headers: {
-            'Content-Type': mimeType,
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'X-Served-By': 'eXeLearning-Preview-SW',
-        },
-    });
+function createSuccessResponse(body, mimeType, range) {
+    const headers = {
+        'Content-Type': mimeType,
+        'Content-Length': String(body.byteLength),
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Served-By': 'eXeLearning-Preview-SW',
+    };
+    if (/^(audio|video)\//.test(mimeType)) {
+        headers['Accept-Ranges'] = 'bytes';
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(range?.trim());
+        if (match && (match[1] || match[2])) {
+            const size = body.byteLength;
+            const [, first, last] = match;
+            const start = first ? Number(first) : Math.max(0, size - Number(last));
+            const end = first && last ? Number(last) : size - 1;
+            if (first && last && end < start) return new Response(body, { headers });
+            if (start >= size) {
+                headers['Content-Range'] = 'bytes */' + size;
+                headers['Content-Length'] = '0';
+                return new Response(null, { status: 416, headers });
+            }
+            const bytes = body.subarray(start, end + 1);
+            headers['Content-Range'] = `bytes ${start}-${start + bytes.byteLength - 1}/${size}`;
+            headers['Content-Length'] = String(bytes.byteLength);
+            return new Response(bytes, { status: 206, headers });
+        }
+    }
+    return new Response(body, { headers });
 }
 
 /**
@@ -1085,7 +1102,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
                 body = injectScripts(body, contentOptions);
             }
 
-            return createSuccessResponse(body, mimeType);
+            return createSuccessResponse(body, mimeType, request.headers.get('Range'));
         }
 
         // File not found

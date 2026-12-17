@@ -28,6 +28,8 @@ import { BaseExporter } from './BaseExporter';
 import { GlobalFontGenerator } from '../utils/GlobalFontGenerator';
 import { PRERENDERED_LATEX_CSS } from '../constants';
 
+type PreviewAssetSink = (id: string, path: string) => Promise<boolean>;
+
 export class Html5Exporter extends BaseExporter {
     protected addAssetReferenceCandidates(assetPath: string, assetIds: Set<string>): void {
         if (!assetPath) return;
@@ -554,7 +556,7 @@ export class Html5Exporter extends BaseExporter {
      * @param themeName - Name of the theme to fetch
      * @returns ThemeData with files, root files list, and favicon info
      */
-    protected async prepareThemeData(themeName: string): Promise<ThemeData> {
+    protected async prepareThemeData(themeName: string, filteredPreview = false): Promise<ThemeData> {
         const themeRootFiles: string[] = [];
         let themeFilesMap: Map<string, Uint8Array> | null = null;
         let faviconInfo: FaviconInfo | null = null;
@@ -573,7 +575,7 @@ export class Html5Exporter extends BaseExporter {
         }
 
         // Configure iDevice renderer with theme files for icon resolution (SVG vs PNG)
-        this.ideviceRenderer.setThemeIconFiles(themeFilesMap);
+        this.ideviceRenderer.setThemeIconFiles(themeFilesMap, filteredPreview);
 
         return { themeFilesMap, themeRootFiles, faviconInfo };
     }
@@ -641,7 +643,10 @@ export class Html5Exporter extends BaseExporter {
      * - Files are the same as what would be in the HTML5 export
      * - No blob:// URLs, no special preview rendering path
      */
-    async generateForPreview(options?: Html5ExportOptions): Promise<Map<string, ArrayBuffer>> {
+    async generateForPreview(
+        options?: Html5ExportOptions,
+        keepNative?: PreviewAssetSink,
+    ): Promise<Map<string, ArrayBuffer>> {
         const files = new Map<string, ArrayBuffer>();
 
         try {
@@ -675,7 +680,7 @@ export class Html5Exporter extends BaseExporter {
                 themeFilesMap,
                 themeRootFiles,
                 faviconInfo: detectedFavicon,
-            } = await this.prepareThemeData(themeName);
+            } = await this.prepareThemeData(themeName, !options?.previewContentPolicy?.allowCustomTheme);
 
             // Override favicon if provided in options
             const faviconInfo = options?.faviconPath
@@ -861,7 +866,7 @@ export class Html5Exporter extends BaseExporter {
             }
 
             // 10. Add project assets
-            await this.addAssetsToPreviewFiles(files, fileList, referencedAssetIds);
+            await this.addAssetsToPreviewFiles(files, fileList, referencedAssetIds, keepNative);
 
             // 11. Generate ELPX manifest file and ensure required libraries if download-source-file is used
             if (needsElpxDownload && fileList) {
@@ -913,6 +918,7 @@ export class Html5Exporter extends BaseExporter {
         files: Map<string, ArrayBuffer>,
         trackingList?: string[] | null,
         referencedAssetIds?: Set<string>,
+        keepNative?: PreviewAssetSink,
     ): Promise<number> {
         let assetsAdded = 0;
 
@@ -936,7 +942,21 @@ export class Html5Exporter extends BaseExporter {
                 assetsAdded++;
             };
 
-            await this.forEachAsset(processAsset);
+            if (keepNative) {
+                for (const [id, path] of exportPathMap) {
+                    if (referencedAssetIds?.size && !referencedAssetIds.has(id)) continue;
+                    const target = 'content/resources/' + path;
+                    if (await keepNative(id, target)) {
+                        trackingList?.push(target);
+                        assetsAdded++;
+                    } else {
+                        const asset = await this.assets.getAsset(id);
+                        if (asset) await processAsset(asset);
+                    }
+                }
+            } else {
+                await this.forEachAsset(processAsset);
+            }
         } catch (e) {
             console.warn('[Html5Exporter] Failed to add assets to preview files:', e);
         }

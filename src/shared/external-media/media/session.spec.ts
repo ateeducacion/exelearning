@@ -81,6 +81,22 @@ beforeEach(() => {
     });
 });
 
+it('only advertises inline placement when enabled on this frame', () => {
+    host.handleWindowMessage(hello('panel'));
+    expect(welcomes()[0].message).toMatchObject({ capabilities: [] });
+    const mounted = createMediaSessionHost({
+        contentWindow,
+        createChannel: () => ({ port1: makePort(), port2: makePort() }),
+        inline: true,
+        onCommand: () => {},
+    });
+    mounted.handleWindowMessage(hello('x'.repeat(129)));
+    expect(mounted.current()).toBeNull();
+    mounted.handleWindowMessage(hello('inline'));
+    expect(welcomes()[1].message).toMatchObject({ capabilities: ['inline-slot-v1'] });
+    mounted.teardown();
+});
+
 describe('pairing', () => {
     it('answers a hello with a welcome carrying the transferred port', () => {
         host.handleWindowMessage(hello('h1'));

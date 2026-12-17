@@ -25,9 +25,20 @@ const PENDING_IMPORT_KEY = 'pending-import';
  * @returns {Promise<void>}
  */
 export async function storePendingImport(file) {
-    const arrayBuffer = await file.arrayBuffer();
-    const record = { name: file.name, bytes: arrayBuffer };
+    // Chromium rejects large serialized values. Store the file directly where supported.
+    if (file.size > 64 * 1024 * 1024) {
+        try {
+            await writePendingImport({ name: file.name, bytes: file });
+            return;
+        } catch (error) {
+            // Some WebKit storage modes accept bytes but reject File records.
+            if (error?.name !== 'UnknownError' && error?.name !== 'DataCloneError') throw error;
+        }
+    }
+    await writePendingImport({ name: file.name, bytes: await file.arrayBuffer() });
+}
 
+function writePendingImport(record) {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(PENDING_IMPORT_DB, 1);
         request.onupgradeneeded = () => {
@@ -39,9 +50,14 @@ export async function storePendingImport(file) {
         request.onsuccess = () => {
             const db = request.result;
             const tx = db.transaction('files', 'readwrite');
-            tx.objectStore('files').put(record, PENDING_IMPORT_KEY);
             tx.oncomplete = () => { db.close(); resolve(); };
-            tx.onerror = () => { db.close(); reject(tx.error); };
+            tx.onerror = tx.onabort = event => { db.close(); reject(tx.error || event?.target?.error); };
+            try {
+                tx.objectStore('files').put(record, PENDING_IMPORT_KEY);
+            } catch (error) {
+                db.close();
+                reject(error);
+            }
         };
         request.onerror = () => reject(request.error);
     });

@@ -68,6 +68,7 @@ interface AssetManagerInterface {
     } | null;
     getBlob?(assetId: string, options?: { restoreToMemory?: boolean }): Promise<Blob | null>;
     getBlobForExport?(assetId: string): Promise<Blob | null>;
+    readBlob?(blob: Blob): Promise<ArrayBuffer>;
     getAsset?(assetId: string): Promise<{ id: string; blob: Blob; mime: string } | null>;
     resolveAssetURL?(assetUrl: string): Promise<string | null>;
 }
@@ -132,7 +133,7 @@ export class BrowserAssetProvider implements AssetProvider {
             if (this.assetManager?.getAsset) {
                 const asset = await this.assetManager.getAsset(assetId);
                 if (asset?.blob) {
-                    const arrayBuffer = await asset.blob.arrayBuffer();
+                    const arrayBuffer = await this.readBlob(asset.blob);
                     const assetFilename = (asset as unknown as { filename?: string }).filename;
                     const filename = !isUnknownFilename(assetFilename)
                         ? assetFilename!
@@ -384,6 +385,10 @@ export class BrowserAssetProvider implements AssetProvider {
         return metadata.find(asset => asset.id === assetId) || null;
     }
 
+    private readBlob(blob: Blob): Promise<ArrayBuffer> {
+        return this.assetManager?.readBlob?.(blob) ?? blob.arrayBuffer();
+    }
+
     /**
      * Read blob data without rehydrating blobCache from Cache API.
      */
@@ -503,7 +508,7 @@ export class BrowserAssetProvider implements AssetProvider {
         originalPath?: string;
         folderPath?: string;
     }): Promise<ExportAsset> {
-        const arrayBuffer = await asset.blob.arrayBuffer();
+        const arrayBuffer = await this.readBlob(asset.blob);
         const assetId = String(asset.id);
         const filename = !isUnknownFilename(asset.filename)
             ? asset.filename!

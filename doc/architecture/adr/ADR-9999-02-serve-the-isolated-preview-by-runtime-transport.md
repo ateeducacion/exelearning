@@ -14,8 +14,8 @@ related:
 supersedes: []
 superseded_by: []
 ai_assistance:
-  tool: "Claude Code"
-  model: "claude-fable-5-2"
+  tool: "Claude Code, Codex"
+  model: "claude-fable-5-2, GPT-6"
 ---
 
 # ADR-9999-02: Serve the isolated preview by the transport each runtime can isolate
@@ -106,13 +106,13 @@ minutes idle, 8 hours at most, two per user, bounded by `MAX_UPLOAD_SIZE` and a 
 No resource directive is sent
 ([ADR-9999-01](ADR-9999-01-filter-the-preview-by-default-and-isolate-enabled-author-content.md)).
 
-**Static bundle and PWA.** With no server, the snapshot page is inlined (styles, scripts,
-images, fonts, local media up to 25 MiB per file) and loaded through `srcdoc` into the same
-sandbox, set before the load. Navigation between pages and opening project files are
-requests to the editor, which accepts them only from its two preview frames by window
-identity and gives a viewable type only to inert files. "Open in a new tab" shows the
-filtered preview: an inlined document has no URL, and an unfiltered editor-origin one must
-not exist.
+**Static bundle and PWA.** Set the sandbox before loading a page through `srcdoc`.
+Inline styles, scripts, iDevice templates and small resources. For media and large assets,
+a one-use port sends the page and its blobs to the verified opaque frame, where the
+browser can create usable object URLs. Only the resources referenced on that page are
+sent. A detached preview uses a trusted static host with its own sandbox and no opener.
+Only the intended frame can request navigation and inert document display. Blocking
+author content closes these tabs. The filtered viewer supports single media byte ranges.
 
 **Electron.** `preview` is registered as a `standard`, `secure` scheme without Service
 Workers or CORS, so `preview://{id}` is an origin distinct from `app://localhost` by scheme
@@ -137,7 +137,7 @@ else the preview tries to open that is not an external link is denied. A preload
 ### Negative
 
 - While enabled, each refresh re-uploads, re-sends over IPC or re-inlines the snapshot.
-- In the inlined transport, PDF embeds become links, larger local media does not play, and
+- In the inlined transport, PDF embeds become links and
   what a script fetches at run time by relative URL (MathJax's components, for example) is
   not there to fetch.
 - The desktop scheme answers a `Range` request with the whole file.
@@ -145,7 +145,7 @@ else the preview tries to open that is not an external link is denied. A preload
 
 ### Neutral
 
-- The default filtered preview is unchanged in every runtime.
+- The default preview stays filtered in every runtime.
 
 ## Risks
 

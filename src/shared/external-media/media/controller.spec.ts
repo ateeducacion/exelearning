@@ -43,6 +43,20 @@ beforeEach(() => {
 });
 
 describe('sending commands', () => {
+    it('stamps slot updates with the current playback id and stops on replacement', () => {
+        const media = factory.create(port, true);
+        const slot = { left: 0, top: 5, width: 400, height: 236 };
+        media.place(slot);
+        media.open({ provider: 'youtube', videoId: 'aqz-KE-bpKQ', passive: true, slot });
+        media.place({ ...slot, top: 10 });
+        factory.create(port);
+        media.place(slot);
+        expect(actions()).toEqual(['open', 'place']);
+        expect(sent()[0].slot).toEqual(slot);
+        expect(sent()[1].playbackId).toBe(sent()[0].playbackId);
+        expect(sent()[1].slot).toEqual({ ...slot, top: 10 });
+    });
+
     it('serialises each neutral call into a versioned, namespaced message', () => {
         const media = factory.create(port);
 

@@ -9,7 +9,7 @@ describe('protocol vocabulary', () => {
         expect(PROTOCOL_VERSION).toBe(1);
     });
 
-    /** Nothing is laid over the content, so there is nothing to hide around a question. */
+    /** The panel for a question remains separate from the activity. */
     it('has no command to hide or show what the host is showing', () => {
         expect(MEDIA_COMMANDS).not.toContain('hide');
         expect(MEDIA_COMMANDS).not.toContain('show');

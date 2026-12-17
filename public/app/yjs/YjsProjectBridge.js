@@ -4045,7 +4045,7 @@ class YjsProjectBridge {
     const isOfflineInstallation = eXeLearning.config?.isOfflineInstallation || false;
     const userStylesEnabled = eXeLearning.config?.userStyles === 1 || eXeLearning.config?.userStyles === true;
 
-    if (!isOfflineInstallation && !userStylesEnabled) {
+    if (eXeLearning.app.themes?.list?.isImportBlocked?.() || (!isOfflineInstallation && !userStylesEnabled)) {
       Logger.log('[YjsProjectBridge] Theme import disabled (ONLINE_THEMES_INSTALL=0), using fallback theme');
       // Pass the requested (uninstalled) theme so selectTheme runs its fallback chain
       // (user defaultTheme preference -> admin default -> base). Save=true persists the
@@ -4143,6 +4143,11 @@ class YjsProjectBridge {
       title: _('Import style'),
       body: text,
       confirmExec: async () => {
+        if (eXeLearning.app.themes.list.isImportBlocked?.()) {
+          this._pendingThemeFile = null;
+          this._pendingThemeZip = null;
+          return;
+        }
         try {
           // Extract theme files from the stored ZIP
           const themeFilesData = this._extractThemeFilesFromZip();
@@ -4509,18 +4514,22 @@ class YjsProjectBridge {
    *
    * @param {string} themeName - Theme name
    * @param {string|Y.Map} themeData - Either base64 compressed ZIP (new) or Y.Map (legacy)
+   * @param {boolean} replace - Apply a live replacement to this project only.
    * @private
    */
-  async _loadUserThemeFromYjs(themeName, themeData) {
+  async _loadUserThemeFromYjs(themeName, themeData, replace = false) {
+    const list = globalThis.eXeLearning?.app?.themes?.list;
+    const installed = list?.installed?.[themeName];
+    if (list?.isImportBlocked?.() || (installed && !installed.isUserTheme)) return;
     try {
       // 1. Check if theme is already loaded in ResourceFetcher (memory)
-      if (this.resourceFetcher?.hasUserTheme(themeName)) {
+      if (!replace && this.resourceFetcher?.hasUserTheme(themeName)) {
         Logger.log(`[YjsProjectBridge] User theme '${themeName}' already loaded in memory`);
         return;
       }
 
       // 2. Check if theme exists in IndexedDB - load from there if available
-      if (this.resourceCache) {
+      if (!replace && this.resourceCache) {
         try {
           const hasInIndexedDB = await this.resourceCache.hasUserTheme(themeName);
           if (hasInIndexedDB) {
@@ -4571,8 +4580,8 @@ class YjsProjectBridge {
         return;
       }
 
-      // 4. Save to IndexedDB for persistence (so we don't need to extract from Yjs again)
-      if (this.resourceCache) {
+      // A collaborator's replacement must not overwrite an installed style in other projects.
+      if (!replace && this.resourceCache) {
         try {
           const compressedFiles = this._compressThemeFiles(files);
           await this.resourceCache.setUserTheme(themeName, compressedFiles, themeConfig);
@@ -4637,13 +4646,12 @@ class YjsProjectBridge {
       const themeFilesMap = this.documentManager.getThemeFiles();
 
       themeFilesMap.observe(async (event) => {
-        // Process added themes
         for (const [themeName, change] of event.changes.keys) {
-          if (change.action === 'add') {
+          if (change.action === 'add' || change.action === 'update') {
             const themeData = themeFilesMap.get(themeName);
             if (themeData) {
-              Logger.log(`[YjsProjectBridge] Collaborator added theme '${themeName}', loading...`);
-              await this._loadUserThemeFromYjs(themeName, themeData);
+              Logger.log(`[YjsProjectBridge] Collaborator changed theme '${themeName}', loading...`);
+              await this._loadUserThemeFromYjs(themeName, themeData, change.action === 'update');
 
               // Refresh NavbarStyles UI so the new theme appears in the "Imported" tab
               if (eXeLearning.app?.menus?.navbar?.styles) {

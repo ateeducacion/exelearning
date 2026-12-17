@@ -15,7 +15,7 @@
  * event stream, and each of those events is forwarded as a `timeupdate`.
  */
 import { type EmbedPolicy, mayShowProvider, resolveEmbedUrl } from '../host/url-policy';
-import { MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
+import { MEDIA_TYPE, PROTOCOL_VERSION, type MediaSlot } from '../protocol/messages';
 import { getProvider, parseExternalMedia } from '../providers/registry';
 import { createMediaPanel, type MediaPanelOptions } from './panel';
 import { mountFrame, mountPlayer, type PlayerAdapter } from './player-adapter';
@@ -41,6 +41,7 @@ export interface MediaHostOptions {
      * in. Without one the panel floats in a corner of the page (see `panel.ts`).
      */
     panel?: MediaPanelOptions['mount'];
+    inlineFrame?: HTMLIFrameElement;
     /** Replaces the panel altogether. For tests; a host has no reason to. */
     createSurface?(options: MediaSurfaceOptions): MediaSurface;
     /**
@@ -67,6 +68,7 @@ export interface MediaSurfaceOptions {
     translate(key: string): string;
     /** The same thing on a page of its own, for the surface to link to. */
     link?: string | null;
+    slot?: MediaSlot;
     /** Said in place of a player. */
     message?: string;
     /** Called once, when the learner dismisses the surface. */
@@ -76,6 +78,8 @@ export interface MediaSurfaceOptions {
 /** What the host needs from wherever the player is shown. */
 export interface MediaSurface {
     body(): unknown;
+    place?(slot: MediaSlot): void;
+    showFallback?(visible: boolean): void;
     close(): void;
     /** Move focus to the surface. Optional. */
     focus?(): void;
@@ -120,6 +124,7 @@ interface OpenCommand {
     autoplay?: boolean;
     passive?: boolean;
     playbackId?: string;
+    slot?: MediaSlot;
 }
 
 /** One opened video: its surface, its player, and the id its events are stamped with. */
@@ -141,7 +146,13 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     const returnFocus = { focus: () => void startTimer(() => frame?.focus?.(), 0) };
     const createSurface =
         options.createSurface ??
-        (surface => createMediaPanel({ ...surface, mount: options.panel, returnFocus }) as MediaSurface);
+        (surface =>
+            createMediaPanel({
+                ...surface,
+                mount: options.panel,
+                inlineFrame: options.inlineFrame,
+                returnFocus,
+            }) as MediaSurface);
     const location = { origin, hostname: hostnameOf(origin) };
     const stopTimer = options.clearTimeout ?? (handle => clearTimeout(handle as never));
     const playGraceMs = options.playGraceMs ?? DEFAULT_PLAY_GRACE_MS;
@@ -155,6 +166,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     const session = createMediaSessionHost({
         contentWindow,
         createChannel,
+        inline: Boolean(options.inlineFrame),
         onCommand: dispatch,
         // A new document in this window gets a fresh port; whatever the previous one was
         // watching must not outlive it.
@@ -226,6 +238,8 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     /** News of the player, or of its end: the wait for a first word from it is over. */
     function report(current: MediaSession, playback: Playback, event: Record<string, unknown>): void {
         heard(playback);
+        if (event.action === 'error') playback.surface.showFallback?.(true);
+        if (event.action === 'ready' || event.action === 'play') playback.surface.showFallback?.(false);
         tell(current, playback, event);
     }
 
@@ -317,6 +331,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
             doc,
             translate,
             link: linkFor(request),
+            slot: request.slot,
             // The learner closing the surface has to reach the iDevice, or its question
             // clock keeps running against a video that is no longer there. Only while this
             // is still the current playback: a surface closed BY a replacement is not news.
@@ -401,6 +416,9 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
         switch (command.action) {
             case 'open':
                 open(current, command as unknown as OpenCommand);
+                return;
+            case 'place':
+                if (active && command.playbackId === active.id) active.surface.place?.(command.slot as MediaSlot);
                 return;
             case 'play':
                 if (!active) return;

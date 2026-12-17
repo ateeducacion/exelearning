@@ -572,6 +572,23 @@ class ResourceFetcher {
   // Theme Resources
   // =========================================================================
 
+  // The build manifest lists bundled styles only. Never consult user or site caches here.
+  builtinThemeName(name) {
+    return typeof name === 'string' && Object.hasOwn(this.bundleManifest?.themes || {}, name) ? name : 'base';
+  }
+
+  async fetchBuiltinTheme(name) {
+    const theme = this.builtinThemeName(name);
+    const key = `builtin:${theme}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const files = this.isStaticMode
+      ? await this.assembleBundleFromLoose(this.getStaticFileList('themes', theme))
+      : await this.fetchBundle(`${this.basePath}/bundles/themes/${theme}.zip`, this.bundleManifest?.themes?.[theme]?.hash);
+    if (!files?.size) throw new Error('Built-in theme unavailable');
+    this.cache.set(key, files);
+    return files;
+  }
+
   /**
    * Fetch all files for a theme
    * Supports:

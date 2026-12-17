@@ -3094,6 +3094,26 @@ describe('Html5Exporter', () => {
     });
 
     describe('generateForPreview with forEachAsset', () => {
+        it('tracks retained media without reading it and still exports the other assets', async () => {
+            const provider = new MockAssetProviderWithForEach();
+            provider.addAsset('clip', 'clip.mp4', 'video/mp4', Buffer.from('video'));
+            provider.addAsset('photo', 'photo.jpg', 'image/jpeg', Buffer.from('image'));
+            const exporter = new Html5Exporter(document, resources, provider, zip);
+            const originals = await provider.getAllAssets();
+            const reads: string[] = [];
+            provider.getAsset = async id => {
+                reads.push(id);
+                return originals.find(asset => asset.id === id) ?? null;
+            };
+
+            const files = await exporter.generateForPreview({}, async (id, path) => {
+                return id === 'clip' && path === 'content/resources/clip.mp4';
+            });
+            expect(files.has('content/resources/clip.mp4')).toBe(false);
+            expect(files.has('content/resources/photo.jpg')).toBe(true);
+            expect(reads).toEqual(['photo']);
+        });
+
         it('should use forEachAsset for memory-efficient asset loading in preview', async () => {
             const forEachAssets = new MockAssetProviderWithForEach();
             forEachAssets.addAsset('uuid-preview-1', 'photo.jpg', 'image/jpeg', Buffer.from('jpeg-data'));

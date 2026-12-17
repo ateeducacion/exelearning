@@ -677,6 +677,15 @@ export async function selectFirstPage(page: Page): Promise<void> {
 // PREVIEW PANEL
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// Hosts predating the runtime mode still use the filtered viewer and opt-in capability URLs.
+export async function useLegacyPreviewRuntime(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        const app = (window as any).eXeLearning.app;
+        const config = app.runtimeConfig;
+        app.runtimeConfig = new config.constructor({ ...config, mode: undefined });
+    });
+}
+
 /**
  * Open the preview panel
  */
@@ -2345,23 +2354,11 @@ export async function openPreviewAndWaitForContent(page: Page, timeout = 30000):
     const iframe = getPreviewFrame(page);
     await iframe.locator('body').waitFor({ state: 'attached', timeout: 10000 });
 
-    // Wait for meaningful content to appear
-    await page.waitForFunction(
-        () => {
-            const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-            if (!iframe) return false;
-            try {
-                const doc = iframe.contentDocument || iframe.contentWindow?.document;
-                if (!doc || !doc.body) return false;
-                const bodyHtml = doc.body.innerHTML || '';
-                return bodyHtml.length > 100 || doc.querySelector('article, .idevice_node, main, nav, .exe-page');
-            } catch {
-                return false;
-            }
-        },
-        undefined,
-        { timeout },
-    );
+    // Use the automation frame rather than reading a sandboxed document from the editor.
+    await iframe
+        .locator('article, .idevice_node, main, nav, .exe-page')
+        .first()
+        .waitFor({ state: 'attached', timeout });
 
     // Additional wait for content to fully render
     await page.waitForTimeout(500);

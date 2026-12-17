@@ -62,6 +62,7 @@
         directly. The sandbox tokens come from a single source of truth shared
         with that header (see src/shared/security/publicViewSandbox.ts).
     -->
+    {% if mediaHost %}<script src="{{ mediaHost | escape }}"></script>{% endif %}
     <iframe id="viewer-iframe"
             src="{{ basePath }}/view/{{ publicViewId }}/_/index.html"
             sandbox="{{ sandboxTokens }}"
@@ -72,6 +73,9 @@
         (function () {
             var iframe = document.getElementById('viewer-iframe');
             var loader = document.getElementById('loader');
+            if (window.exeExternalMediaHost) {
+                window.exeExternalMediaHost.attach(iframe, { inline: true, policy: { strict: true } });
+            }
             iframe.addEventListener('load', function () {
                 loader.style.display = 'none';
                 iframe.style.display = 'block';

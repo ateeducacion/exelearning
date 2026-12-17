@@ -176,6 +176,7 @@ export class PrintPreviewExporter {
         document: ExportDocument,
         resourceProvider: ResourceProvider,
         assetProvider: AssetProvider | null = null,
+        private readonly resolveBuiltinTheme?: (name: string) => string,
     ) {
         this.document = document;
         this.resources = resourceProvider;
@@ -243,13 +244,17 @@ export class PrintPreviewExporter {
             }
 
             // Fetch theme files and configure icon resolution (from main)
-            const themeName = meta.theme || 'base';
+            let themeName = meta.theme || 'base';
+            if (this.resolveBuiltinTheme) {
+                themeName = this.resolveBuiltinTheme(themeName);
+                options = { ...options, themeUrl: undefined, themeFromFiles: false };
+            }
             // The style's root scripts and stylesheets, which an older style calls default.js and
             // content.css. Left empty, the page links style.js and style.css.
             let themeRootFiles: string[] = [];
             try {
                 const themeFilesMap = await this.resources.fetchTheme(themeName);
-                ideviceRenderer.setThemeIconFiles(themeFilesMap);
+                ideviceRenderer.setThemeIconFiles(themeFilesMap, Boolean(this.resolveBuiltinTheme));
                 themeRootFiles = [...themeFilesMap.keys()].filter(
                     path => !path.includes('/') && (path.endsWith('.css') || path.endsWith('.js')),
                 );
@@ -312,7 +317,7 @@ export class PrintPreviewExporter {
             // 2. Patch relative paths (libs/, theme/) to server absolute paths, once the translated
             // strings the export scripts read are in the page itself
             html = await this.inlineTranslatedStrings(html, meta.language || 'en');
-            html = this.patchPathsForServer(html, meta.theme || 'base', usedIdevices, options, themeFiles);
+            html = this.patchPathsForServer(html, themeName, usedIdevices, options, themeFiles);
 
             // 2b. Resolve any remaining content/resources or asset:// URLs to blob URLs.
             // Block header custom icons are generated at render time, so they are not covered

@@ -1,13 +1,18 @@
 # Preview architecture and trust boundary
 
-The editor preview renders two trust levels: the **official** runtime (themes, libraries,
+The editor preview renders two trust levels: the **official** runtime (bundled themes, libraries,
 MathJax, iDevice runtimes) and **author-controlled** content (HTML fields, component
 properties, custom head, footer and CSS, imported `.elp`/`.elpx` projects). The official
 runtime must keep working; author active content must not reach the editor's DOM, storage
 or session.
 
-The preview is therefore **filtered by default** and, when the user explicitly allows
-author scripts, **isolated in an opaque origin**. The decisions are recorded in:
+This browser experiment puts the interactive course in an opaque sandbox on first
+render. The shield describes author scripts. It never grants access to the editor.
+Theme-only projects do not show the shield. Installation of an imported style remains
+a separate decision.
+
+The original opt-in architecture and the shared media contract are documented in
+these records.
 
 - [ADR-9999-01](../architecture/adr/ADR-9999-01-filter-the-preview-by-default-and-isolate-enabled-author-content.md):
   the trust boundary, activation and revocation;
@@ -18,32 +23,23 @@ author scripts, **isolated in an opaque origin**. The decisions are recorded in:
 
 ## Transports
 
-The runtime chooses the transport, never the content, and there is no fallback between
-rows: an isolating transport that cannot be established leaves the preview filtered and
-tells the user. No row runs author code with the editor's origin.
+Only the editor chooses the transport. If the browser cannot prepare the isolated
+document, it shows a preview error. It never retries with author content under the
+editor's origin.
 
-| Runtime | Default | After the user allows author scripts |
+| Runtime | First interactive preview | Permission control |
 |---|---|---|
-| Web / server | Service Worker, filtered | Snapshot on eXe's capability URL (`self-hosted-opaque`) |
-| Embedded in an LMS/CMS | Service Worker, filtered | Snapshot on the **host's** capability routes (`embedded-opaque`) |
-| Static bundle / PWA | Service Worker, filtered | One inlined document loaded through `srcdoc` (`srcdoc-opaque`) |
-| Electron | Service Worker, filtered | Snapshot on `preview://{id}`, served by the main process (`electron-opaque`) |
-| Electron, preload without the bridge | Service Worker, filtered | Refused (`electron-blocked`) |
+| Web, static, PWA or embedded browser editor with a declared server or static mode | Local opaque frame | Information only |
+| Desktop | Filtered Service Worker preview | The preload bridge serves the enabled snapshot on `preview://{id}` |
+| Desktop without a bridge | Filtered Service Worker preview | Unavailable |
+| Older integration without a runtime mode | Filtered Service Worker preview | The server or the LMS serves the enabled snapshot |
 
-`resolvePreviewTransport()` in `public/app/utils/previewContentPolicy.js` is the one place
-that decides. Every enabled transport frames the document with the same sandbox, which
-never includes `allow-same-origin`; `src/shared/security/previewSandbox.ts` owns the token
-list.
+`resolvePreviewTransport()` in `public/app/utils/previewContentPolicy.js` owns this
+choice. Every isolated preview uses the same sandbox without `allow-same-origin`.
+`src/shared/security/previewSandbox.ts` defines its tokens. The browser gives neither
+the author frame nor its detached wrapper the editor's address as a referrer.
 
-The preview frames carry `referrerpolicy="no-referrer"`, and the isolated preview opens in
-a new tab with `noreferrer`: the document is not told the editor's address, where a host
-may keep a secret of its own (Moodle's embedded editor has its session key there).
-
-The choice applies to a refresh already running: a snapshot that finishes publishing after
-the author blocked scripts, or after the grant was revoked, is disposed of without being
-shown, and the preview renders again as filtered.
-
-## States
+## Desktop and legacy permission states
 
 ```mermaid
 stateDiagram-v2
@@ -55,20 +51,35 @@ stateDiagram-v2
 
 The grant belongs to one project in one editor session. It survives the author's own
 edits, undo and redo. A collaborator's update, a file import or any update that cannot be
-identified revokes it, so nobody else can add a script behind an existing grant. Leaving
-`opaque-enabled` disposes the snapshot, or removes the `srcdoc` attribute so the author
-code stops at once.
+identified revokes it and retires the snapshot.
 
 The policy for same-origin surfaces (`createPreviewContentPolicy()`: Service Worker
 preview, inlined fallback, print preview) takes no input and is always filtered. The grant
 switches the transport; it never loosens what a same-origin document is built with.
 
-## What the default filter removes
+## Theme files
+
+Only a bundled theme can style the editor itself. Imported and site themes keep their
+selection and their files, but the editing canvas uses its own defaults. The filtered
+preview and print use the selected built-in theme or fall back to the bundled base style.
+A missing custom icon uses the base information icon where available.
+
+The build manifest names the bundled themes. `ResourceFetcher.fetchBuiltinTheme()`
+reads their ZIP or static file list into a separate memory cache. It never consults
+project files, IndexedDB user themes or the host's uploaded theme registry. Print also
+takes its URL from the built-in catalog. A local installation grants no script permission.
+
+The isolated interactive preview loads the complete theme and course. A remote
+change, import or project replacement retires the old document and its tabs. Browser
+previews rebuild in isolation. Desktop and legacy hosts revoke the previous grant
+when the theme changes. Project files remain intact for export.
+
+## Filtering on trusted surfaces
 
 Only **active** content in author-controlled fields: scripts, inline `on*` handlers,
 `javascript:` and active `data:` URLs, `srcdoc`, `base`, `meta refresh`, HTML imports,
 `form action`, SVG scripts and handlers, and active XML processing instructions. Official
-scripts, themes, MathJax and iDevice runtimes are never filtered.
+scripts, bundled themes, MathJax and iDevice runtimes are never filtered.
 
 `<object>` and `<embed>` are decided per element: a PDF or media resource is kept, one that
 loads a scriptable document (HTML, XHTML, SVG, XML, a dangerous scheme, an active `data:`
@@ -80,7 +91,7 @@ keeps a cross-origin sandbox and plays inline.
 classified is treated as author HTML. No preview path changes the Yjs document, stored
 project data or saved exports.
 
-## Enabling
+## Desktop and legacy activation
 
 ```mermaid
 sequenceDiagram
@@ -99,8 +110,7 @@ sequenceDiagram
 ```
 
 `T` is `EmbeddedPreviewSnapshot` against eXe's own routes or the embedding host's,
-`ElectronPreviewSnapshot` over the preload bridge, or the panel's own inlining for
-`srcdoc`.
+or `ElectronPreviewSnapshot` over the preload bridge.
 
 ## Serving contract (capability route)
 
@@ -110,9 +120,10 @@ is refused) creates or replaces a snapshot from a ZIP and returns
 
 `GET /preview-snapshot/{previewId}/{path}` is authless and cookieless: the unguessable id
 and its lifetime are the whole credential. Embedding hosts implement the same contract on
-their own storage and test it against `test/fixtures/preview-policy/v1.json`. The CSP must
-stay **byte-identical** to `previewSnapshotCspHeader()`, because a different sandbox
-silently changes what author code can do.
+their own storage and test it against `test/fixtures/preview-policy/v1.json`. A host can
+restrict the sandbox further. Moodle omits `allow-presentation` and
+`allow-popups-to-escape-sandbox` and adds resource directives. The browser enforces
+both the iframe restrictions and the response CSP.
 
 Every response, 404s included, carries `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, the preview `Permissions-Policy` and
@@ -147,24 +158,39 @@ process serves one in-memory snapshot per window with the headers above
 answered) and never gives author content a window that carries the preload: "open in a new
 tab" is a sandboxed `preview://` window the main process creates without one.
 
-## Static bundle and PWA
+## Browser preview
 
-With no server, the snapshot page is inlined (styles, scripts, images, fonts, local media)
-and loaded through `srcdoc` into the same sandbox, which is set before the load. The
-document asks the editor to navigate between pages and to open project files by
-`postMessage`; the editor accepts such a message only when `event.source` is one of its
-two preview frames, and gives a viewable type only to inert files. The same inlining
-pipeline serves the same-origin fallback used where a Service Worker cannot register; the
-difference is the sandbox.
+The editor sets the sandbox before navigating to a small `data:` document. Only
+the bootstrap and a new random token travel in the URL. The bootstrap opens a
+one-use `MessagePort` before any course script runs. The editor checks the sending
+window, opaque origin, token and port count. It then sends the page and the file
+handles referenced on it. A refresh, close or new document cancels the previous
+listener. The bootstrap closes the port and creates object URLs in the isolated
+document. Page teardown revokes them.
+
+The browser exporter reuses existing audio and video blobs when available. It still
+resolves other files and converts subtitles through the shared exporter. Large files
+that require a byte buffer are read in 32 MiB slices for WebKit compatibility.
+The browser builds the preview locally, so it avoids a second ZIP upload. Import,
+normal project synchronization and publication still have their own limits.
+
+**Open in a new tab** loads the trusted `app/preview.html` page, included in the PWA
+cache. It has a real address for provider checks. Only the expected same-origin tab can
+claim its snapshot. The author document runs in a separate sandbox inside that tab.
+Its host accepts navigation and file requests only from that frame and only serves
+inert file types for display. Closing the panel leaves the tab usable. Retiring the
+snapshot or replacing the project closes the isolated tabs. Keep the editor open for
+navigation between pages. When the browser is offline the editor mounts the same
+sandbox in a blank tab without fetching a host page or an external player.
 
 ## External video
 
 A provider's player does not work in an opaque document. The snapshot carries the shared
 external-media child (`preview/previewExternalMedia.js`), and the editor page attaches the
-host with its strict policy: only a provider of the shared registry is played, in a panel
-above the preview frame, when the learner presses the box's button. Provider frames are
-set aside before the document loads, so nothing is asked of a provider until then. The
-Interactive Video iDevice drives that same player. See
+host with a strict policy. It requests a registry provider only when the learner presses
+Play. The host aligns the player with the original box and clips it to the preview
+frame. The Interactive Video iDevice drives a separate panel to keep its questions
+visible. See
 [External media in isolated content](external-media-vendoring.md). In the default filtered
 preview these embeds play inline.
 
@@ -180,21 +206,23 @@ preview these embeds play inline.
 
 ## Known limitations
 
-- **External embeds while enabled** play above the preview, not where the author put them,
-  and only for registry providers; any other embed keeps a link. If the two media bundles
+- **External embeds in an isolated frame** play in place for known providers with a usable slot.
+  Other sites keep a link. If the two media bundles
   cannot be loaded (an offline PWA that never fetched them) the isolated preview is shown
   with its embeds as written.
-- **Interactive Video while enabled:** the released iDevice script still requests
+- **Interactive Video** the released iDevice script still requests
   `https://www.youtube.com/iframe_api` once as it starts. A video of a provider other than
   YouTube is offered without its questions.
 - **Electron:** `Range` requests on `preview://` are answered whole, so seeking in a large
   local video downloads it again.
-- **Static bundle / PWA while enabled:** PDF embeds become "open in a new tab" links;
-  local media above 25 MiB per file does not play; "open in a new tab" shows the
-  **filtered** preview, because an inlined document has no URL. Only statically referenced
-  resources are inlined: what a script fetches at run time by relative URL (MathJax's
-  components and fonts, for example) fails, so formulas are not typeset there.
-- **Every refresh while enabled** re-uploads or re-inlines the whole snapshot.
+- **Browser preview** opens embedded PDFs in a separate tab. Only
+  statically referenced resources are included. Relative runtime fetches for other
+  resources, such as MathJax components, can fail. The browser import limits are
+  200 MiB per entry and 500 MiB in total after decompression. Memory use still depends
+  on the size of the snapshot and the device.
+- **Filtered fallback without a Service Worker** still limits inlined media to 25 MiB.
+- **Content refreshes** regenerate the local snapshot or republish a legacy snapshot.
+  Pinning and unpinning reuse the current snapshot.
 - **Already-running contexts:** a stale tab or installed PWA keeps running the code it
   loaded.
 

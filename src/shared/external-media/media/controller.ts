@@ -11,7 +11,7 @@
  * owner, and tells the previous owner it was superseded, because an iDevice that is no
  * longer driving needs to stop reading a clock that will never advance again.
  */
-import { MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
+import { MEDIA_TYPE, PROTOCOL_VERSION, type MediaSlot } from '../protocol/messages';
 import { validateMediaCommand, validateMediaEvent } from '../protocol/schemas';
 
 export interface MediaPortLike {
@@ -31,6 +31,7 @@ export interface ProviderOpenOptions {
      * show a provider it can display but not control.
      */
     passive?: boolean;
+    slot?: MediaSlot;
 }
 
 /** Anything else the author embedded, by URL: the host's policy decides whether to show it. */
@@ -43,6 +44,7 @@ export type OpenOptions = ProviderOpenOptions | UrlOpenOptions;
 export type MediaListener = (payload: unknown) => void;
 
 export interface MediaController {
+    readonly inline: boolean;
     /** The id of this controller's current `open`, or null before the first one. */
     playbackId(): string | null;
     on(event: string, listener: MediaListener): MediaController;
@@ -51,6 +53,7 @@ export interface MediaController {
     play(): void;
     pause(): void;
     seek(seconds: number): void;
+    place(slot: MediaSlot): void;
     close(): void;
     /** True once a newer controller took over the port. */
     isRetired(): boolean;
@@ -58,7 +61,7 @@ export interface MediaController {
 
 export interface ControllerFactory {
     /** Create a controller and make it the page's active one, superseding any previous. */
-    create(port: MediaPortLike): MediaController;
+    create(port: MediaPortLike, inline?: boolean): MediaController;
 }
 
 export interface ControllerFactoryOptions {
@@ -80,7 +83,7 @@ export function createControllerFactory(options: ControllerFactoryOptions = {}):
             return `p${opened}-${Math.random().toString(36).slice(2, 10)}`;
         });
 
-    function build(port: MediaPortLike) {
+    function build(port: MediaPortLike, inline: boolean) {
         const listeners = new Map<string, MediaListener[]>();
         let retired = false;
         /**
@@ -113,6 +116,7 @@ export function createControllerFactory(options: ControllerFactoryOptions = {}):
         }
 
         const controller: MediaController = {
+            inline,
             playbackId: () => playbackId,
             on(event, listener) {
                 listeners.set(event, [...(listeners.get(event) ?? []), listener]);
@@ -139,6 +143,7 @@ export function createControllerFactory(options: ControllerFactoryOptions = {}):
                               start: options.start,
                               autoplay: options.autoplay,
                               passive: options.passive,
+                              slot: inline ? options.slot : undefined,
                               playbackId,
                           },
                 );
@@ -146,6 +151,9 @@ export function createControllerFactory(options: ControllerFactoryOptions = {}):
             play: () => send({ action: 'play' }),
             pause: () => send({ action: 'pause' }),
             seek: seconds => send({ action: 'seek', t: seconds }),
+            place: slot => {
+                if (inline) send({ action: 'place', slot, playbackId });
+            },
             close: () => send({ action: 'close' }),
             isRetired: () => retired,
         };
@@ -173,8 +181,8 @@ export function createControllerFactory(options: ControllerFactoryOptions = {}):
     }
 
     return {
-        create(port) {
-            const built = build(port);
+        create(port, inline = false) {
+            const built = build(port, inline);
 
             if (active && active.controller !== built.controller) active.retire();
             active = built;

@@ -16,9 +16,8 @@ import {
  * Enabled, the preview is a snapshot the main process serves on `preview://{id}`, sandboxed
  * without an origin (preview-scheme.spec.ts). No provider's player works in there, so the
  * snapshot carries the shared external-media child and the editor page (`app://localhost`)
- * is its host: an embed is a box with a button, the Interactive Video iDevice drives the
- * player it asks for, and both are played in the panel above the preview frame. The
- * question stays in the preview and follows the time the host reports.
+ * is its host. The video plays in place for an ordinary embed. The Interactive Video
+ * iDevice uses a separate panel so its questions remain visible in the course.
  *
  * The first test scripts the provider and leaves the machine alone. The second asks YouTube
  * itself, to see that the desktop app's player is not refused where a `file://` or custom
@@ -128,7 +127,7 @@ async function isolateAndStart(): Promise<void> {
     expect(await page.evaluate(() => window.origin)).toBe('app://localhost');
 }
 
-test('an embed and an interactive video are played by the editor page, beside the isolated preview', async () => {
+test('the editor keeps embeds in place and interactive video questions visible', async () => {
     test.skip(LIVE, 'the live run asks the provider instead');
     test.setTimeout(180_000);
     const provider = await installProvider(page);
@@ -162,12 +161,22 @@ test('an embed and an interactive video are played by the editor page, beside th
     await expect(video().locator('.question')).toContainText('1+1');
     await expect.poll(() => commandsOf(player)).toContain('pauseVideo');
 
-    // The pasted embed takes the panel when its button is pressed, and gives it back closed.
     const facade = preview().locator('[data-exe-embed-facade]');
     await facade.locator('button').click();
-    await expect(page.locator(PLAYER)).toHaveAttribute('src', new RegExp(`/embed/${EMBED}\\?`));
-    await page.locator(`${MEDIA} .exe-media-panel__close`).click();
+    const slot = page.locator('#previewsidenav .exe-media-inline');
+    await expect(slot.locator('iframe')).toHaveAttribute('src', new RegExp(`/embed/${EMBED}\\?`));
     await expect(page.locator(PLAYER)).toHaveCount(0);
+    await expect
+        .poll(async () => {
+            const box = await facade.boundingBox();
+            const surface = await slot.boundingBox();
+            if (!box || !surface) return false;
+            return (['x', 'y', 'width', 'height'] as const).every(key => Math.abs(surface[key] - box[key]) < 1.5);
+        })
+        .toBe(true);
+    await expect(slot.locator('.exe-media-panel__bar')).toHaveCount(0);
+    await slot.locator('.exe-media-panel').press('Escape');
+    await expect(slot).toHaveCount(0);
     await expect(facade).toHaveAttribute('data-exe-embed-facade', 'idle');
 });
 

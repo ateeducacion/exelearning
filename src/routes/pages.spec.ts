@@ -3783,6 +3783,10 @@ describe('Pages Routes', () => {
                     data: zipSync({
                         'index.html': strToU8('<h1>public</h1>'),
                         'html/page.html': strToU8('<p>page</p>'),
+                        'html/video.html': strToU8(
+                            '<html><head><script>start()</script></head><body>' +
+                                '<iframe src="https://www.youtube.com/embed/aqz-KE-bpKQ"></iframe></body></html>',
+                        ),
                         'css/style.css': strToU8('body{}'),
                     }),
                 }),
@@ -3791,6 +3795,35 @@ describe('Pages Routes', () => {
 
         afterEach(() => {
             resetPublicViewContent();
+        });
+
+        it('prepares published pages for the player without changing the strict profile or cached export', async () => {
+            const original = process.env.PUBLIC_VIEW_CSP_PROFILE;
+            const originalBase = process.env.BASE_PATH;
+            const load = () => app.handle(new Request('http://localhost/view/pub-1/_/html/video.html'));
+            try {
+                process.env.BASE_PATH = '/campus';
+                process.env.PUBLIC_VIEW_CSP_PROFILE = 'compatible';
+                const content = await load();
+                expect(content.status).toBe(200);
+                const html = await content.text();
+                expect(html).toContain('<head><script src="/campus/app/common/exe_external_media/dist/');
+                expect(html).toContain('exe-external-media-child.min.js"></script><script>start()');
+                expect(html).toContain('data-exe-embed-src="https://www.youtube.com/embed/aqz-KE-bpKQ"');
+                expect(html).not.toContain('exe-external-media-host');
+
+                process.env.PUBLIC_VIEW_CSP_PROFILE = 'strict';
+                const strict = await load();
+                expect(strict.headers.get('Content-Security-Policy')).toContain("frame-src 'self'");
+                const originalPage = await strict.text();
+                expect(originalPage).not.toContain('exe-external-media');
+                expect(originalPage).toContain('<iframe src="https://www.youtube.com/embed/');
+            } finally {
+                if (original === undefined) delete process.env.PUBLIC_VIEW_CSP_PROFILE;
+                else process.env.PUBLIC_VIEW_CSP_PROFILE = original;
+                if (originalBase === undefined) delete process.env.BASE_PATH;
+                else process.env.BASE_PATH = originalBase;
+            }
         });
 
         it('serves index.html in an opaque origin via the response CSP sandbox directive', async () => {

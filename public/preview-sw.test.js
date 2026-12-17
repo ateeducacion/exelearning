@@ -40,7 +40,7 @@ describe('Preview Service Worker', () => {
 
     describe('Constants', () => {
         it('should have SW_VERSION defined', () => {
-            expect(SW_VERSION).toBe('1.2.1');
+            expect(SW_VERSION).toBe('1.2.2');
         });
 
         it('should report the app version as unversioned when no version query is present', () => {
@@ -556,6 +556,32 @@ describe('Preview Service Worker', () => {
     });
 
     describe('createSuccessResponse', () => {
+        it.each([
+            ['bytes=0-1', 206, 'bytes 0-1/4', [1, 2]],
+            ['bytes=1-', 206, 'bytes 1-3/4', [2, 3, 4]],
+            ['bytes=2-99', 206, 'bytes 2-3/4', [3, 4]],
+            ['bytes=-1', 206, 'bytes 3-3/4', [4]],
+            ['bytes=4-', 416, 'bytes */4', []],
+            ['bytes=-0', 416, 'bytes */4', []],
+            ['bytes=-', 200, null, [1, 2, 3, 4]],
+            ['bytes=4-2', 200, null, [1, 2, 3, 4]],
+            ['bytes=0-1,2-3', 200, null, [1, 2, 3, 4]],
+            [null, 200, null, [1, 2, 3, 4]],
+        ])('seeks in local video for %s', async (range, status, contentRange, bytes) => {
+            const response = createSuccessResponse(new Uint8Array([1, 2, 3, 4]), 'video/mp4', range);
+            expect(response.status).toBe(status);
+            expect(response.headers.get('Accept-Ranges')).toBe('bytes');
+            expect(response.headers.get('Content-Range')).toBe(contentRange);
+            expect(response.headers.get('Content-Length')).toBe(String(bytes.length));
+            expect([...new Uint8Array(await response.arrayBuffer())]).toEqual(bytes);
+        });
+
+        it('serves audio ranges but never slices an HTML document', () => {
+            const bytes = new Uint8Array([1, 2, 3]);
+            expect(createSuccessResponse(bytes, 'audio/wav', 'bytes=1-').status).toBe(206);
+            expect(createSuccessResponse(bytes, 'text/html', 'bytes=1-').status).toBe(200);
+        });
+
         it('should return 200 status', async () => {
             const body = new Uint8Array([1, 2, 3]);
             const response = createSuccessResponse(body, 'application/octet-stream');

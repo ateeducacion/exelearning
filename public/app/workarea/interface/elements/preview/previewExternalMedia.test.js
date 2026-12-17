@@ -138,6 +138,18 @@ describe('editor assets', () => {
             expect(append).not.toHaveBeenCalled();
         });
 
+        it('uses the detached document and its host even if the editor already has one', async () => {
+            window.exeExternalMediaHost = { attach: vi.fn() };
+            const tab = { document: document.implementation.createHTMLDocument() };
+            const append = vi.spyOn(tab.document.head, 'appendChild').mockImplementation(node => node);
+            const pending = loadExternalMediaHost(tab);
+            const script = append.mock.calls[0][0];
+            expect(script.getAttribute('src')).toContain('/exe/app/common/exe_external_media/');
+            tab.exeExternalMediaHost = { attach: vi.fn() };
+            script.onload();
+            await expect(pending).resolves.toBe(tab.exeExternalMediaHost);
+        });
+
         it('loads the host bundle as a classic script and resolves with what it published', async () => {
             const append = vi.spyOn(document.head, 'appendChild').mockImplementation(node => node);
             const pending = loadExternalMediaHost();

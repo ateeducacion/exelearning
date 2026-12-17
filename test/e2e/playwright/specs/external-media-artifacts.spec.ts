@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
-import { commandsOf, installProvider, report, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
+import { commandsOf, failWith, installProvider, report, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
 
 /** Kept in step with `scripts/external-media/sources.ts`. */
 const ARTIFACT_NAMES = {
@@ -81,6 +81,9 @@ const PAGES: Record<string, string> = {
     // A top-level page in an opaque origin, the way a platform serves a package in its own tab.
     'content.sandboxed.html': CONTENT,
     'host.html': hostPage({ host: `{ panel: document.getElementById('media') }` }),
+    'host-inline.html': hostPage({
+        host: `{ panel: document.getElementById('media'), inline: true, policy: { strict: true } }`,
+    }),
     'host-strict.html': hostPage({
         host: `{ panel: document.getElementById('media'), policy: { strict: true, allowlist: ['www.youtube-nocookie.com'] } }`,
     }),
@@ -141,6 +144,69 @@ function outside(page: Page): string[] {
     });
     return seen;
 }
+
+test('the trusted player follows the slot and is clipped to the content frame', async ({ page }) => {
+    await installProvider(page);
+    await page.goto(`${base}/host-inline.html`);
+    const host = page.locator('#content');
+    const box = facade(page, 0);
+    const panel = page.locator('.exe-media-inline');
+    await host.evaluate(node => {
+        node.style.height = '320px';
+    });
+    // A site-wide dark background on divs must not cover the course around the video.
+    await page.addStyleTag({ content: '.exe-media-clip { background: #282828 !important }' });
+    const bounds = await host.boundingBox();
+    const corner = { x: bounds!.x + 4, y: bounds!.y + 4, width: 3, height: 3 };
+    const before = await page.screenshot({ clip: corner });
+    await box.locator('button').click();
+    const provider = await scriptedPlayerFrame(page, '.exe-media-inline iframe');
+    await expect(box).toHaveAttribute('data-exe-embed-facade', 'open');
+    await expect(panel.locator('.exe-media-panel__bar')).toHaveCount(0);
+    expect(await page.screenshot({ clip: corner })).toEqual(before);
+    const distance = async () => {
+        const a = await panel.boundingBox();
+        const b = await box.boundingBox();
+        if (!a || !b) return Infinity;
+        return Math.max(
+            Math.abs(a.x - b.x),
+            Math.abs(a.y - b.y),
+            Math.abs(a.width - b.width),
+            Math.abs(a.height - b.height),
+        );
+    };
+    await expect.poll(distance).toBeLessThan(1.5);
+    await failWith(provider, 150);
+    await expect(panel.locator('.exe-media-panel__link')).toHaveAttribute(
+        'href',
+        `https://www.youtube.com/watch?v=${VIDEO}`,
+    );
+    await expect(panel.locator('.exe-media-panel__close')).toBeVisible();
+    await report(provider, { playerState: 1 });
+    await expect(panel.locator('.exe-media-panel__bar')).toHaveCount(0);
+    await box.evaluate(node => node.ownerDocument.defaultView?.scrollTo(0, 100));
+    await expect.poll(distance).toBeLessThan(1.5);
+    await host.evaluate(node => {
+        node.style.width = '350px';
+    });
+    await expect.poll(distance).toBeLessThan(1.5);
+    // Even a very large rectangle cannot take input outside the trusted frame.
+    await box.evaluate(node => {
+        node.style.cssText = 'position:fixed;left:-100px;top:-100px;width:2000px;height:1200px';
+    });
+    await expect.poll(distance).toBeLessThan(1.5);
+    expect(
+        await host.evaluate(node => {
+            const { right, top } = node.getBoundingClientRect();
+            return document.elementFromPoint(right + 5, top + 50)?.closest('.exe-media-clip') === null;
+        }),
+    ).toBe(true);
+    await box.evaluate(node => {
+        node.remove();
+    });
+    await expect(player(page)).toHaveCount(0);
+    await expect(page.locator('.exe-media-clip')).toHaveCount(0);
+});
 
 test('content that is not sandboxed keeps the embeds its author wrote', async ({ page }) => {
     await page.route('https://**', route => route.fulfill({ contentType: 'text/html', body: 'an embed' }));

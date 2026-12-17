@@ -39,18 +39,16 @@ test.describe('Preview Page Updates', () => {
         expect(pageInfo.id).toBeTruthy();
         expect(pageInfo.originalTitle).toBeTruthy();
 
-        // Rename the page via Yjs (simulates what the UI does)
-        const newPageName = 'RENAMED VIA YJS ' + Date.now();
-        await page.evaluate(
-            ({ pageId, newName }) => {
-                const project = (window as any).eXeLearning.app.project;
-                project.renamePageViaYjs(pageId, newName);
-            },
-            { pageId: pageInfo.id, newName: newPageName },
-        );
+        const renamePage = (newName: string) =>
+            page.evaluate(
+                ({ pageId, newName }) => {
+                    (window as any).eXeLearning.app.project.renamePageViaYjs(pageId, newName);
+                },
+                { pageId: pageInfo.id, newName },
+            );
 
-        // Wait for Yjs to process
-        await page.waitForTimeout(500);
+        const newPageName = 'RENAMED VIA YJS ' + Date.now();
+        await renamePage(newPageName);
 
         // Wait for Service Worker to be ready (Firefox takes longer)
         await waitForServiceWorker(page);
@@ -67,14 +65,16 @@ test.describe('Preview Page Updates', () => {
         const previewIframe = page.locator('#preview-iframe');
         await expect(previewIframe).toBeVisible({ timeout: 10000 });
 
-        // Check that the renamed page appears in the preview navigation
-        const iframe = page.frameLocator('#preview-iframe');
-        const navItem = iframe.locator('#siteNav a, nav a').filter({ hasText: newPageName });
+        const links = page.frameLocator('#preview-iframe').locator('#siteNav a, nav a');
+        const navItem = links.filter({ hasText: newPageName });
         await expect(navItem).toBeVisible({ timeout: 10000 });
+        await expect(links.filter({ hasText: pageInfo.originalTitle })).toHaveCount(0);
 
-        // Verify the old name is NOT present
-        const oldNavItem = iframe.locator('#siteNav a, nav a').filter({ hasText: pageInfo.originalTitle });
-        await expect(oldNavItem).toHaveCount(0);
+        // A refresh targets the same viewer URL. It must still render the latest document.
+        const nextName = 'Edited with preview open';
+        await renamePage(nextName);
+        await expect(links.filter({ hasText: nextName })).toBeVisible({ timeout: 10000 });
+        await expect(navItem).toHaveCount(0);
     });
 
     test('should update both title and pageName fields on rename', async ({ authenticatedPage, createProject }) => {

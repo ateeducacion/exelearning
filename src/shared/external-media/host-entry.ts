@@ -20,10 +20,12 @@ import { attachMediaHost, type AttachedMediaHost } from './media/media-host';
 
 export interface AttachOptions {
     /**
-     * A container of the host's own, beside the content frame. The player is mounted there
-     * and stays there. Without one it floats in a corner of the page.
+     * Where to show driven videos, notices and content without a usable inline slot.
+     * Without a container the panel floats in a corner of the page.
      */
     panel?: unknown;
+    /** Keep ordinary provider embeds in their original place within this frame. */
+    inline?: boolean;
     /** Translations for the panel's own strings, keyed by the English source. */
     strings?: Record<string, string>;
     /** What this host shows. Absent: every registry provider, and any unrelated https embed. */
@@ -57,6 +59,7 @@ export function attach(win: HostWindow, iframe: HostFrame, options: AttachOption
         // `load` on the frame is how a document that left without a word is noticed.
         frame: iframe.addEventListener && iframe.removeEventListener ? (iframe as never) : undefined,
         panel: options.panel as never,
+        inlineFrame: options.inline ? (iframe as HTMLIFrameElement) : undefined,
         policy: options.policy,
     });
 }

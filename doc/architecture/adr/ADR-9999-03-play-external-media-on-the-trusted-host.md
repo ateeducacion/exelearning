@@ -50,8 +50,8 @@ eXeLearning and every host that frames its packages?
 - **Give the content frame `allow-same-origin`.** Rejected: it removes the boundary.
 - **Stop the frame requests with a `frame-src` policy.** Rejected as the mechanism: it also
   refuses the frames authors legitimately use (H5P, GeoGebra, maps).
-- **Lay the player over the content.** Rejected: the content would have to report where its
-  embed is, and the host would act on geometry from a document it does not trust.
+- **Let content position an element on the host page.** Rejected. Only the trusted host
+  measures the frame and clips the player to its content box.
 - **A generic "open this URL" message, or a provider SDK on the host.** Rejected: the first
   is an opener for arbitrary addresses, the second runs third-party script with the host's
   origin.
@@ -78,14 +78,21 @@ eXeLearning and every host that frames its packages?
 **Two scripts, split at the privilege boundary.** The *child* runs inside the content and
 acts only in a sandboxed document. It replaces each external `<iframe>` with a box of the
 same size and a button. The *host* runs on the trusted page, attached to the one content
-frame that page names, and plays what the button asks for in a panel beside the content.
-Nothing is laid over the content.
+frame that page names. With `inline: true`, an ordinary provider video plays in its
+original slot. The player is a sibling of the sandboxed document and stays mounted as
+the user scrolls. A host-owned clip, sized from the frame, limits both paint and input.
+Only finite, bounded CSS pixel coordinates inside that clip are applied to the player.
+The package cannot set a host style, choose a host element or place the player over
+the editor toolbar. A driven iDevice needs space for questions and keeps its separate
+panel. Older hosts and packages keep that layout too.
 
 **Protocol v1.** The child announces itself with a `hello`; the host accepts it only from
 the content window it was attached to, by identity, and answers with a private
 `MessageChannel` port. Over it the content sends `open`, `play`, `pause`, `seek` and `close`
 and hears `ready`, `play`, `pause`, `ended`, `timeupdate`, `error` and `closed`. Unknown
-messages are dropped. If no host answers within three seconds the caller is told so.
+messages are dropped. An optional `slot` on a passive provider `open` and subsequent
+`place` messages share its playback ID. Other messages cannot move the player.
+If no host answers within three seconds the caller is told so.
 
 **The provider registry is the policy.** `providers/registry.ts` is the one definition of
 each provider's hosts, id shape, canonical embed URL and watch URL. For a known provider the
@@ -136,7 +143,7 @@ vendor the directory byte for byte and pin the `buildHash`. The family is dual-l
 
 ### Negative
 
-- The video plays beside the content, not where the author placed it.
+- Scrolling or resizing the page requires updating the active player position across a message port.
 - Each host has to add the child to the pages it serves and attach the host.
 
 ### Neutral

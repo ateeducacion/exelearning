@@ -5,10 +5,10 @@
  * intact?" is a hash comparison.
  */
 import { createHash } from 'node:crypto';
-import { PROTOCOL_VERSION } from '../../src/shared/external-media/protocol/messages';
+import { INLINE_SLOT, PROTOCOL_VERSION } from '../../src/shared/external-media/protocol/messages';
 
 /** Bumped when the artifact set or its public API changes. */
-export const LIBRARY_VERSION = '1.0.0';
+export const LIBRARY_VERSION = '1.2.0-pilot.1';
 
 /**
  * The wire protocol the child and host speak. A client whose adapter was written
@@ -32,6 +32,7 @@ export interface ArtifactRecord {
 export interface Manifest {
     libraryVersion: string;
     protocolVersion: number;
+    capabilities: string[];
     buildHash: string;
     files: Record<string, ArtifactRecord>;
 }
@@ -65,5 +66,11 @@ export function buildManifest({ artifacts }: { artifacts: Record<string, Artifac
             .join('\n'),
     );
 
-    return { libraryVersion: LIBRARY_VERSION, protocolVersion: PROTOCOL_VERSION, buildHash, files };
+    return {
+        libraryVersion: LIBRARY_VERSION,
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: [INLINE_SLOT],
+        buildHash,
+        files,
+    };
 }

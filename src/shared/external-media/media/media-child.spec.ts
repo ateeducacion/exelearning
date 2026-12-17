@@ -30,13 +30,13 @@ function makePort() {
 }
 
 const helloId = () => (posted[0]?.message as { helloId: string })?.helloId;
-const welcome = (id = helloId(), source: unknown = parent) => {
+const welcome = (id = helloId(), source: unknown = parent, capabilities?: unknown) => {
     const channel = { port1: makePort(), port2: makePort() };
     ports.push(channel);
     listeners.forEach(fn =>
         fn({
             source,
-            data: { type: 'exe-media', v: 1, action: 'welcome', helloId: id },
+            data: { type: 'exe-media', v: 1, action: 'welcome', helloId: id, capabilities },
             ports: [channel.port2],
         }),
     );
@@ -61,6 +61,27 @@ beforeEach(() => {
         } as never,
         createHelloId: () => `h${(n += 1)}`,
     });
+});
+
+describe('inline placement', () => {
+    const slot = { left: 40, top: 20, width: 400, height: 225 };
+    for (const [label, capabilities, enabled] of [
+        ['a host with slot support', ['inline-slot-v1'], true],
+        ['a legacy host', undefined, false],
+        ['a different feature', ['unrelated'], false],
+        ['a malformed feature list', 'inline-slot-v1', false],
+    ] as const) {
+        it(label, async () => {
+            const opening = bridge.openMedia({ provider: 'youtube', videoId: 'aqz-KE-bpKQ', passive: true, slot });
+            welcome(helloId(), parent, capabilities);
+            const media = await opening;
+            expect(media?.inline).toBe(enabled);
+            media?.place(slot);
+            const sent = hostPort().posted as { slot?: unknown; action: string }[];
+            expect(sent[0].slot).toEqual(enabled ? slot : undefined);
+            expect(sent.map(item => item.action)).toEqual(enabled ? ['open', 'place'] : ['open']);
+        });
+    }
 });
 
 describe('announcing', () => {

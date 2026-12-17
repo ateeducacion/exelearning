@@ -285,7 +285,28 @@ describe('AssetManager', () => {
     });
   });
 
+  it('uses bounded reads for both export and cache writes of large media', async () => {
+    const chunk = 32 * 1024 * 1024;
+    const blob = {
+      type: 'video/mp4',
+      size: chunk + 1,
+      slice: mock(start => new Blob([new Uint8Array([start === 0 ? 1 : 2])])),
+    };
+    expect(new Uint8Array(await assetManager.readBlob(blob))).toEqual(new Uint8Array([1, 2]));
+    await assetManager._putToCache('clip', blob);
+    const cached = await assetManager._getFromCache('clip');
+    expect(new Uint8Array(await cached.arrayBuffer())).toEqual(new Uint8Array([1, 2]));
+    expect(cached.type).toBe('video/mp4');
+    expect(blob.slice).toHaveBeenCalledTimes(4);
+  });
+
   describe('calculateHash', () => {
+    it('hashes only the uncompressed ZIP entry, without reading a Blob back', async () => {
+      const entry = new Uint8Array([0, 1, 2, 3]).subarray(1, 3);
+      await assetManager.calculateHash(entry);
+      expect(mockCrypto.subtle.digest).toHaveBeenCalledWith('SHA-256', entry);
+    });
+
     it('calculates SHA-256 hash of blob', async () => {
       // Mock blob with arrayBuffer method
       const mockBlob = {
@@ -3961,6 +3982,15 @@ describe('extractAssetsFromZip', () => {
   afterEach(() => {
     delete global.Logger;
     global.crypto = savedCryptoForBlock;
+  });
+
+  it('passes the ZIP view directly to hashing and stores just its bytes', async () => {
+    const bytes = new Uint8Array([0, 1, 2, 3]).subarray(1, 3);
+    await assetManager.extractAssetsFromZip({ 'resources/clip.mp4': bytes });
+    expect(assetManager.calculateHash).toHaveBeenCalledWith(bytes);
+    const [asset] = assetManager.putAsset.mock.calls[0];
+    expect(asset.size).toBe(2);
+    expect(asset.blob.size).toBe(2);
   });
 
   it('extracts image assets from resources/ folder', async () => {

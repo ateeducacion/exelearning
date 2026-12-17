@@ -5,17 +5,15 @@
  * player embedded there runs without an origin of its own and does not work. Leaving it in
  * place leaves a broken box. So each such embed is replaced, once, by a FACADE of the same
  * size that says what it stands for and offers one more thing when there is a host to ask:
- * a button that has the host show it beside the content (`media/media-child`).
+ * a button that has the host show it (`media/media-child`).
  *
  * One link is not the content's to offer where there is a host: the one to a provider's own
  * page. A tab opened from a sandbox is sandboxed too, unless the host chose otherwise, and
- * a provider's page does not load in one. The host puts that link beside the player, on a
- * page whose tabs are ordinary ones. The box says whose video it is, and gets the link
- * back only if no host turns out to be there.
+ * a provider's page does not load in one. The host offers a trusted link if playback fails.
+ * The box names the provider and gets the link back only if there is no host.
  *
- * Nothing is requested from any provider until the learner presses that button, and
- * nothing here knows where on the page it is: the host does not lay anything over the
- * content, so the content never has to say where anything is.
+ * Nothing is requested from any provider until the learner presses that button.
+ * Only an ordinary provider embed has a slot. Questions keep their separate player.
  *
  * Three kinds of embed, told apart here and nowhere else in the content:
  *
@@ -27,7 +25,8 @@
  *    player's business.
  */
 import type { MediaController, OpenOptions } from '../media/controller';
-import { DEFERRED_SRC_ATTR } from '../protocol/messages';
+import { DEFERRED_SRC_ATTR, type MediaSlot } from '../protocol/messages';
+import { isMediaSlot } from '../protocol/schemas';
 import { getProvider, parseExternalMedia } from '../providers/registry';
 import { contentBase, isCrossOriginHttps, isExternalEmbed, isPdfUrl, type RuntimeWindow } from './environment';
 
@@ -182,6 +181,45 @@ function createBox(maker: Document, frame: Element, win: FacadeWindow): HTMLElem
     return box;
 }
 
+function measure(box: HTMLElement): MediaSlot | undefined {
+    const { left, top, width, height } = box.getBoundingClientRect();
+    const slot = { left, top, width, height };
+    return isMediaSlot(slot) ? slot : undefined;
+}
+
+/** Follow scroll, responsive layout and content shifts only while this video owns the slot. */
+function followSlot(box: HTMLElement, media: MediaController, previous: MediaSlot): void {
+    const win = box.ownerDocument.defaultView;
+    if (!win?.ResizeObserver) return;
+    const update = () => {
+        const slot = measure(box);
+        if (!slot) return media.close();
+        if (
+            slot.left !== previous.left ||
+            slot.top !== previous.top ||
+            slot.width !== previous.width ||
+            slot.height !== previous.height
+        ) {
+            media.place(slot);
+            previous = slot;
+        }
+    };
+    const resize = new win.ResizeObserver(update);
+    resize.observe(box);
+    resize.observe(win.document.body);
+    win.addEventListener('scroll', update, true);
+    win.addEventListener('resize', update);
+    const stop = () => {
+        resize.disconnect();
+        win.removeEventListener('scroll', update, true);
+        win.removeEventListener('resize', update);
+    };
+    media.on('closed', stop);
+    media.on('error', event => {
+        if ((event as { fatal?: boolean }).fatal) stop();
+    });
+}
+
 export function createFacades({ win, openMedia, legacyDriven }: FacadeOptions): Facades {
     // A browser may dispatch an event SYNCHRONOUSLY from inside a DOM mutation — replacing
     // the last pending iframe completes the document load and fires `load` right there —
@@ -222,6 +260,10 @@ export function createFacades({ win, openMedia, legacyDriven }: FacadeOptions): 
             source.style.margin = '0';
         }
         if (request && openMedia) {
+            // Reserve YouTube's minimum viewport before Play.
+            if (!note && 'provider' in request && request.provider === 'youtube') {
+                box.style.minHeight = '200px';
+            }
             const button = maker.createElement('button');
             button.setAttribute('type', 'button');
             button.textContent = described.button ?? '';
@@ -254,21 +296,20 @@ export function createFacades({ win, openMedia, legacyDriven }: FacadeOptions): 
             button.addEventListener('click', () => {
                 set('opening');
                 status.textContent = '';
-                openMedia(request).then(
+                const slot = !note && 'provider' in request ? measure(box) : undefined;
+                openMedia(slot ? { ...request, slot } : request).then(
                     media => {
                         if (!media) {
                             giveUp(true);
                             return;
                         }
+                        if (slot && media.inline) followSlot(box, media, slot);
                         media.on('ready', () => set('open'));
                         media.on('closed', () => set('idle'));
                         media.on('error', payload => {
                             const error = payload as { code?: string; fatal?: boolean };
                             if (error.fatal) giveUp(false);
-                            // `play_blocked`: the host has a Play button of its own for that,
-                            // beside the video. Anything else: the player is there and says it
-                            // cannot play. It stays, with whatever the provider shows in it,
-                            // and the link is the way out.
+                            // Autoplay refusal still leaves the player's Play button available.
                             else if (error.code !== 'play_blocked')
                                 status.textContent = translated(win, 'cannotShowHere');
                         });

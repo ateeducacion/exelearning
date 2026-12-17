@@ -13,6 +13,7 @@ const BASE = 'https://lms.example/content.php/token/7/index.html';
 type Listener = (payload: unknown) => void;
 
 interface FakeMedia {
+    inline: boolean;
     on(event: string, listener: Listener): FakeMedia;
     emit(event: string, payload?: unknown): void;
 }
@@ -20,6 +21,7 @@ interface FakeMedia {
 function fakeMedia(): FakeMedia {
     const listeners: Record<string, Listener[]> = {};
     const media: FakeMedia = {
+        inline: true,
         on(event, listener) {
             listeners[event] = [...(listeners[event] ?? []), listener];
             return media;
@@ -154,6 +156,63 @@ describe('a video from a provider the registry knows', () => {
         page(
             '<iframe title="The water cycle" src="https://www.youtube.com/embed/aqz-KE-bpKQ?start=42&rel=0"></iframe>',
         );
+    });
+
+    it('follows nested scroll and resize until close or refusal, without repeating a position', async () => {
+        let update = () => {};
+        let stopped = 0;
+        Object.assign(dom.window, {
+            ResizeObserver: class {
+                constructor(callback: () => void) {
+                    update = callback;
+                }
+                observe() {}
+                disconnect() {
+                    stopped++;
+                }
+            },
+        });
+        const moves: unknown[] = [];
+        let closed = false;
+        Object.assign(answer!, {
+            place: (slot: unknown) => moves.push(slot),
+            close: () => {
+                closed = true;
+            },
+        });
+        const rect = { left: 20, top: 80, width: 400, height: 236 };
+        facade().getBoundingClientRect = () => ({ ...rect }) as DOMRect;
+        button()?.click();
+        await settle();
+        expect(requests[0]).toMatchObject({ slot: rect });
+        expect(facade().style.minHeight).toBe('200px');
+        update();
+        expect(moves).toHaveLength(0);
+        rect.top = -5;
+        body().dispatchEvent(new dom.window.Event('scroll'));
+        rect.width = 340;
+        update();
+        expect(moves).toEqual([{ ...rect, width: 400 }, rect]);
+        rect.width = 0;
+        update();
+        expect(closed).toBe(true);
+        answer?.emit('closed');
+        rect.width = 350;
+        dom.window.dispatchEvent(new dom.window.Event('resize'));
+        expect(moves).toHaveLength(2);
+        expect(stopped).toBe(1);
+        answer = fakeMedia();
+        button()?.click();
+        await settle();
+        answer.emit('error', { fatal: true });
+        expect(stopped).toBe(2);
+        // A panel needs no geometry updates or resize observer.
+        answer = fakeMedia();
+        answer.inline = false;
+        button()?.click();
+        await settle();
+        answer.emit('closed');
+        expect(stopped).toBe(2);
     });
 
     it('offers a Play button that says which video it plays', () => {

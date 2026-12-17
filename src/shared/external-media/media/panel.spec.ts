@@ -191,12 +191,16 @@ describe('closing', () => {
     });
 
     it('closes on Escape pressed inside it, and on no other key', () => {
-        const press = (key: string) => section().listeners.keydown.forEach(fn => fn({ key }));
+        let stopped = 0;
+        const press = (key: string) =>
+            section().listeners.keydown.forEach(fn => fn({ key, stopPropagation: () => stopped++ }));
 
         press('Enter');
+        expect(stopped).toBe(0);
         expect(panel.isClosed()).toBe(false);
 
         press('Escape');
+        expect(stopped).toBe(1);
         expect(panel.isClosed()).toBe(true);
         expect(closes).toBe(1);
     });

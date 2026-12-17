@@ -758,6 +758,7 @@ describe('generateServiceWorkerContent', () => {
 
         expect(result).toContain('./index.html');
         expect(result).toContain('./app/app.bundle.js');
+        expect(result).toContain('./app/preview.html');
         expect(result).toContain('./libs/yjs/yjs.min.js');
         expect(result).toContain('./libs/fzstd/fzstd.umd.js');
         expect(result).toContain('./data/bundle.json.zst');

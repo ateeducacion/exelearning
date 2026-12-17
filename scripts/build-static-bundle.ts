@@ -998,6 +998,7 @@ const STATIC_ASSETS = [
     './',
     './index.html',
     './app/app.bundle.js',
+    './app/preview.html',
     './app/yjs/exporters.bundle.js',
     './libs/yjs/yjs.min.js',
     './libs/yjs/y-indexeddb.min.js',

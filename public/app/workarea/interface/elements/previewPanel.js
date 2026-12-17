@@ -22,18 +22,20 @@ import {
     EmbeddedPreviewSnapshot,
     selfHostedPreviewSnapshotConfig,
 } from './preview/EmbeddedPreviewSnapshot.js';
+import { cancelPreviewDocument, loadPreviewDocument } from './preview/previewDocument.js';
 import { ElectronPreviewSnapshot } from './preview/ElectronPreviewSnapshot.js';
 import {
     addExternalMediaChild,
     externalMediaHostStrings,
     fetchExternalMediaChild,
+    isHtmlEntry,
     loadExternalMediaHost,
 } from './preview/previewExternalMedia.js';
 
 // Use global AppLogger for debug-controlled logging
 const Logger = window.AppLogger || console;
 
-// MIME types for resources inlined as data: URIs in the inlined (srcdoc) preview
+// MIME types for the browser preview's data and blob URLs.
 const DATA_URI_MIME_TYPES = {
     png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml',
     webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', bmp: 'image/bmp',
@@ -43,11 +45,12 @@ const DATA_URI_MIME_TYPES = {
     ogg: 'audio/ogg', oga: 'audio/ogg', ogv: 'video/ogg', wav: 'audio/wav', vtt: 'text/vtt',
 };
 
-// Largest local media file inlined as a data: URI. A data: URI holds ~1.33x the bytes as a
-// string and is re-encoded on every refresh, so bigger files are left as they are (and do not
-// play in the inlined preview).
-// ponytail: fixed cap; a streaming transport if large local media in the opaque preview matters.
+// Keep large assets out of Base64 strings. Opaque frames receive native Blobs instead.
 const INLINE_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+
+function isCustomTheme(theme) {
+    return Boolean(theme && (theme.isUserTheme || theme.type !== 'base'));
+}
 
 export default class PreviewPanelManager {
     /** Timeout for Service Worker status check (ms) */
@@ -93,9 +96,10 @@ export default class PreviewPanelManager {
         this._unsubscribeStructure = null;
         this._onYdocUpdate = null;
 
-        // Inlined (srcdoc) preview state: the generated file map the parent navigates and
+        // Inlined preview state: the generated file map the parent navigates and
         // opens documents from, and whether the current inlined document is the OPAQUE
         // snapshot (sandboxed without allow-same-origin) or the same-origin fallback.
+        this._inlinedTabs = new Map();
         this._inlinedFiles = null;
         this._inlinedCurrentPage = null;
         this._inlinedOpaque = false;
@@ -105,6 +109,7 @@ export default class PreviewPanelManager {
         this._popupMonitorTimer = null;
         this._recoveryChannel = null;
         this._activeContentReport = null;
+        this._isolationGeneration = 0;
         this._embeddedPreviewSnapshot = null;
         this._selfHostedPreviewSnapshot = null;
         this._electronPreviewSnapshot = null;
@@ -147,9 +152,7 @@ export default class PreviewPanelManager {
         workarea?.setAttribute('data-preview-pinned', 'false');
         disableActivePreviewContent(this._projectId());
         this._updateActiveContentIndicator(null);
-        this._disposeEmbeddedSnapshot();
-        this._disposeOwnSnapshots();
-        this._clearOpaqueSandbox();
+        this._endOpaquePreview();
     }
 
     /** sessionStorage key used to persist the viewport choice for the session */
@@ -419,11 +422,19 @@ export default class PreviewPanelManager {
             }
         });
 
-        // Listen for postMessage from preview iframe and Service Worker
-        // NOTE: Legacy PDF blob and HTML link handlers removed in Phase 4 cleanup
-        // (Service Worker serves content via HTTP, eliminating blob:// context issues)
-        window.addEventListener('message', async (event) => {
-            const fromPreviewIframe = this._isPreviewIframeSource(event.source);
+        this._previewMessage = async (event, tab) => {
+            if (event.data === 'exe-preview-tab-ready' && event.origin === location.origin) {
+                const files = this._inlinedTabs.get(event.source);
+                if (files) this._mountInlinedTab(event.source, files);
+                return;
+            }
+            const fromPreviewIframe = tab
+                ? event.source && event.origin === 'null' && event.source === tab.frame.contentWindow
+                : this._isPreviewIframeSource(event.source);
+            if (tab && (!fromPreviewIframe || !['exe-blob-navigate', 'exe-blob-open-document'].includes(event.data?.type))) {
+                return;
+            }
+            const files = tab?.files ?? this._inlinedFiles;
 
             // Handle ELPX download requests from preview iframe (download-source-file iDevice)
             if (event.data?.type === 'exe-download-elpx' && fromPreviewIframe) {
@@ -449,7 +460,7 @@ export default class PreviewPanelManager {
             if (
                 event.data?.type === 'exe-blob-open-document' &&
                 fromPreviewIframe &&
-                this._inlinedFiles &&
+                files &&
                 typeof event.data.href === 'string'
             ) {
                 const href = event.data.href;
@@ -460,9 +471,9 @@ export default class PreviewPanelManager {
                 let targetPath = currentDir ? this._resolveRelativePath(currentDir + href) : href;
                 Logger.log(`[PreviewPanel] Inlined preview document open: ${href} → ${targetPath}`);
 
-                const fileContent = this._findFileContent(this._inlinedFiles, targetPath);
+                const fileContent = this._findFileContent(files, targetPath);
                 if (fileContent) {
-                    const bytes = fileContent instanceof ArrayBuffer
+                    const bytes = fileContent instanceof Blob ? fileContent : fileContent instanceof ArrayBuffer
                         ? new Uint8Array(fileContent)
                         : fileContent instanceof Uint8Array
                             ? fileContent
@@ -491,7 +502,7 @@ export default class PreviewPanelManager {
                         zip: 'application/zip', rar: 'application/x-rar-compressed',
                     };
                     const mime = mimeMap[ext] || 'application/octet-stream';
-                    const blob = new Blob([bytes], { type: mime });
+                    const blob = bytes instanceof Blob ? bytes.slice(0, bytes.size, mime) : new Blob([bytes], { type: mime });
                     if (ext === 'pdf') {
                         // PDF: render with PDF.js in a new tab.
                         // Chrome blocks PDFium for ALL SW-served and blob: PDF content.
@@ -607,7 +618,7 @@ export default class PreviewPanelManager {
             if (
                 event.data?.type === 'exe-blob-navigate' &&
                 fromPreviewIframe &&
-                this._inlinedFiles &&
+                files &&
                 typeof event.data.href === 'string'
             ) {
                 const href = event.data.href;
@@ -616,9 +627,9 @@ export default class PreviewPanelManager {
                         ? event.data.currentPage.substring(0, event.data.currentPage.lastIndexOf('/') + 1)
                         : '';
                 // Resolve relative path against current page directory
-                let targetPage = currentDir ? this._resolveRelativePath(currentDir + href) : href;
+                const targetPage = this._resolveRelativePath(currentDir + href.split(/[?#]/, 1)[0]);
                 Logger.log(`[PreviewPanel] Inlined preview navigation: ${href} → ${targetPage}`);
-                this._loadInlinedPage(targetPage);
+                this._loadInlinedPage(targetPage, tab);
                 return;
             }
 
@@ -633,12 +644,13 @@ export default class PreviewPanelManager {
                     }
                     this._contentNeededRefreshTimer = setTimeout(() => {
                         this._contentNeededRefreshTimer = null;
-                        this.refresh();
+                        if (this._isPreviewVisible()) this.refresh();
                     }, 100);
                 }
                 return;
             }
-        });
+        };
+        window.addEventListener('message', this._previewMessage);
     }
 
     /**
@@ -673,9 +685,6 @@ export default class PreviewPanelManager {
         // This is essential for detecting content changes within iDevices
         if (documentManager?.ydoc) {
             this._onYdocUpdate = (update, origin, _doc, transaction) => {
-                // Only refresh if panel is visible
-                if (!this._isPreviewVisible()) return;
-
                 // Skip system-originated updates (initial sync, etc.)
                 if (origin === 'system' || origin === 'initial') return;
 
@@ -684,18 +693,20 @@ export default class PreviewPanelManager {
                 // editing. Anything else (remote collaborator, import, unknown
                 // origin) revokes it, and any live opaque snapshot session is
                 // disposed on the way out.
-                if (
-                    isActivePreviewContentEnabled(this._projectId()) &&
-                    shouldRevokeOnYdocUpdate(origin, documentManager, transaction)
-                ) {
-                    invalidateActivePreviewAuthorization(this._projectId());
-                    this._updateActiveContentIndicator(this._activeContentReport);
-                    this._disposeEmbeddedSnapshot();
-                    this._disposeOwnSnapshots();
-                    this._clearOpaqueSandbox();
+                if (shouldRevokeOnYdocUpdate(origin, documentManager, transaction)) {
+                    if (this._previewTransport() === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) {
+                        this._endOpaquePreview();
+                    } else if (isActivePreviewContentEnabled(this._projectId())) {
+                        invalidateActivePreviewAuthorization(this._projectId());
+                        this._updateActiveContentIndicator(this._activeContentReport);
+                        this._endOpaquePreview();
+                    } else {
+                        // A collaborator may replace the content while the consent dialog is open.
+                        this._isolationGeneration++;
+                    }
                 }
 
-                this.scheduleRefresh();
+                if (this._isPreviewVisible()) this.scheduleRefresh();
             };
             documentManager.ydoc.on('update', this._onYdocUpdate);
             Logger.log('[PreviewPanel] Subscribed to Yjs document updates');
@@ -715,7 +726,7 @@ export default class PreviewPanelManager {
         }
 
         this.refreshDebounceTimer = setTimeout(() => {
-            this.refresh();
+            if (this._isPreviewVisible()) this.refresh();
         }, this.refreshDebounceDelay);
     }
 
@@ -763,8 +774,9 @@ export default class PreviewPanelManager {
         this.isOpen = false;
         this.panel?.classList.remove('active');
         this.overlay?.classList.remove('active');
-        // A video must not play on behind a closed panel; opening refreshes and attaches again.
-        this._detachMediaHost();
+        // Stop the document without invalidating the URL of an extracted tab.
+        this._isolationGeneration++;
+        this._clearOpaqueSandbox();
 
         Logger.log('[PreviewPanel] Panel closed');
     }
@@ -786,8 +798,7 @@ export default class PreviewPanelManager {
         const workarea = document.getElementById('workarea');
         workarea?.setAttribute('data-preview-pinned', 'true');
 
-        // Refresh content in pinned iframe
-        await this.refresh();
+        if (!this._moveOpaquePreview(this.iframe, this.pinnedIframe)) await this.refresh();
 
         Logger.log('[PreviewPanel] Preview pinned to layout');
     }
@@ -808,10 +819,31 @@ export default class PreviewPanelManager {
         this.panel?.classList.add('active');
         this.overlay?.classList.add('active');
 
-        // Refresh content
-        this.refresh();
+        if (!this._moveOpaquePreview(this.pinnedIframe, this.iframe)) this.refresh();
 
         Logger.log('[PreviewPanel] Preview unpinned');
+    }
+
+    // Pinning only changes the frame. Reuse the current snapshot.
+    _moveOpaquePreview(from, to) {
+        if (!from || !to || this.isLoading || !this._stillIsolating()) return false;
+        if (this._inlinedOpaque && this._inlinedFiles) {
+            cancelPreviewDocument(from);
+            from.src = 'about:blank';
+            from.removeAttribute('srcdoc');
+            to.setAttribute('sandbox', EMBEDDED_PREVIEW_SANDBOX);
+            if (window.exeExternalMediaHost) this._attachMediaHost(window.exeExternalMediaHost);
+            this._loadInlinedPage('index.html');
+            return true;
+        }
+        const snapshot = this._embeddedPreviewSnapshot || this._electronPreviewSnapshot || this._selfHostedPreviewSnapshot;
+        if (!snapshot?.previewUrl || from.src !== snapshot.previewUrl) return false;
+        from.src = 'about:blank';
+        snapshot.applySandbox(to);
+        to.removeAttribute('srcdoc');
+        if (window.exeExternalMediaHost) this._attachMediaHost(window.exeExternalMediaHost);
+        to.src = snapshot.previewUrl;
+        return true;
     }
 
     /**
@@ -836,7 +868,11 @@ export default class PreviewPanelManager {
      * Uses Service Worker approach for unified export/preview rendering
      */
     async refresh() {
-        if (this.isLoading) return;
+        if (this.isLoading) {
+            this._refreshRequested = true;
+            return;
+        }
+        this._refreshRequested = false;
 
         // Ensure the Yjs change subscription is live: init() may have run before
         // the project loaded, in which case the ydoc update handler (auto-refresh
@@ -846,24 +882,26 @@ export default class PreviewPanelManager {
         this.isLoading = true;
         this.showLoadingState();
         const trustState = this._previewTrustState();
+        const generation = this._isolationGeneration;
 
         try {
             // Wait for SW to be ready if not immediately available
             const app = eXeLearning?.app;
-            if (!navigator.serviceWorker?.controller && typeof app?.waitForPreviewServiceWorker === 'function') {
+            if (trustState === PREVIEW_TRUST_STATES.FILTERED &&
+                !navigator.serviceWorker?.controller && typeof app?.waitForPreviewServiceWorker === 'function') {
                 try { await app.waitForPreviewServiceWorker(); } catch { /* SW not available */ }
             }
 
             if (this._previewTrustState() === PREVIEW_TRUST_STATES.OPAQUE_ENABLED) {
                 // Active content enabled: isolate the unfiltered snapshot in an
                 // opaque-origin iframe — the host's routes when embedded, eXe's own
-                // routes when self-hosted, a sandboxed srcdoc document where there is
+                // routes when self-hosted, a sandboxed browser document where there is
                 // no server at all. All three fail closed to the filtered preview.
                 const transport = this._previewTransport();
                 if (transport === PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE) {
                     await this._refreshEmbeddedOpaqueOrStayFiltered();
-                } else if (transport === PREVIEW_TRANSPORTS.SRCDOC_OPAQUE) {
-                    await this._refreshSrcdocOpaqueOrStayFiltered();
+                } else if (transport === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) {
+                    await this.refreshWithBrowserSnapshot();
                 } else if (transport === PREVIEW_TRANSPORTS.ELECTRON_OPAQUE) {
                     await this._refreshElectronOpaqueOrStayFiltered();
                 } else {
@@ -877,6 +915,10 @@ export default class PreviewPanelManager {
             }
         } catch (error) {
             Logger.error('[PreviewPanel] Error generating preview:', error);
+            if (this._previewTransport() === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) {
+                this._inlinedFiles = null;
+                this._detachMediaHost();
+            }
             this.showError(error.message);
         } finally {
             this.isLoading = false;
@@ -884,7 +926,9 @@ export default class PreviewPanelManager {
         }
         // The choice about scripts changed while this worked, and the refresh that change
         // asked for was swallowed above: render again, for the choice as it stands.
-        if (this._previewTrustState() !== trustState) await this.refresh();
+        if (!this._isPreviewVisible()) return;
+        if (this._refreshRequested || this._previewTrustState() !== trustState ||
+            (this._stillIsolating() && generation !== this._isolationGeneration)) await this.refresh();
     }
 
     /** False once scripts were blocked, or the grant revoked, under a refresh that isolates. */
@@ -940,10 +984,16 @@ export default class PreviewPanelManager {
             .catch(error => Logger.warn('[PreviewPanel] Electron snapshot cleanup failed:', error));
     }
 
-    /** The snapshots this editor minted itself (eXe's routes, the Electron main process). */
-    _disposeOwnSnapshots() {
+    /** Invalidate pending work before removing the live document and its files. */
+    _endOpaquePreview() {
+        this._isolationGeneration++;
+        for (const tab of this._inlinedTabs.keys()) tab.close();
+        this._inlinedTabs.clear();
+        this._inlinedFiles = null;
+        this._disposeEmbeddedSnapshot();
         this._disposeSelfHostedSnapshot();
         this._disposeElectronSnapshot();
+        this._clearOpaqueSandbox();
     }
 
     /**
@@ -973,10 +1023,15 @@ export default class PreviewPanelManager {
         ];
         for (const [iframe, sandbox] of defaults) {
             if (!iframe) continue;
+            cancelPreviewDocument(iframe);
+            if (this._inlinedOpaque || iframe.getAttribute('sandbox') === EMBEDDED_PREVIEW_SANDBOX) {
+                iframe.src = 'about:blank';
+                iframe.removeAttribute('srcdoc');
+            }
             if (sandbox === null) iframe.removeAttribute('sandbox');
             else iframe.setAttribute('sandbox', sandbox);
-            if (this._inlinedOpaque) iframe.removeAttribute('srcdoc');
         }
+        if (this._inlinedOpaque) this._inlinedFiles = null;
         this._inlinedOpaque = false;
         this._detachMediaHost();
     }
@@ -989,11 +1044,7 @@ export default class PreviewPanelManager {
      * content.
      */
     async _refreshOpaqueOrStayFiltered() {
-        await this._refreshOpaqueOr(
-            () => this.refreshWithOpaqueSnapshot(),
-            () => this._disposeSelfHostedSnapshot(),
-            'Opaque',
-        );
+        await this._refreshOpaqueOr(() => this.refreshWithOpaqueSnapshot(), 'Opaque');
     }
 
     /**
@@ -1001,17 +1052,17 @@ export default class PreviewPanelManager {
      * snapshot they were publishing into, and fall back to the filtered render.
      *
      * @param {() => Promise<void>} refresh The opaque refresh to attempt.
-     * @param {() => void} disposeSnapshot Throws away that transport's snapshot.
      * @param {string} kind Names the transport in the log line.
      */
-    async _refreshOpaqueOr(refresh, disposeSnapshot, kind) {
+    async _refreshOpaqueOr(refresh, kind) {
+        const generation = this._isolationGeneration;
         try {
             await refresh();
         } catch (error) {
+            if (generation !== this._isolationGeneration) return;
             Logger.error(`[PreviewPanel] ${kind} preview failed, staying filtered:`, error);
             disableActivePreviewContent(this._projectId());
-            disposeSnapshot();
-            this._clearOpaqueSandbox();
+            this._endOpaquePreview();
             eXeLearning?.app?.modals?.alert?.show?.({
                 title: _('External scripts unavailable'),
                 body: _(
@@ -1043,11 +1094,7 @@ export default class PreviewPanelManager {
      * content.
      */
     async _refreshEmbeddedOpaqueOrStayFiltered() {
-        await this._refreshOpaqueOr(
-            () => this.refreshWithEmbeddedSnapshot(),
-            () => this._disposeEmbeddedSnapshot(),
-            'Embedded opaque',
-        );
+        await this._refreshOpaqueOr(() => this.refreshWithEmbeddedSnapshot(), 'Embedded opaque');
     }
 
     /**
@@ -1057,49 +1104,26 @@ export default class PreviewPanelManager {
      * and by host. The iframe keeps the same sandbox without `allow-same-origin`.
      */
     async _refreshElectronOpaqueOrStayFiltered() {
-        await this._refreshOpaqueOr(
-            () => this.refreshWithElectronSnapshot(),
-            () => this._disposeElectronSnapshot(),
-            'Electron opaque',
-        );
+        await this._refreshOpaqueOr(() => this.refreshWithElectronSnapshot(), 'Electron opaque');
     }
 
     async refreshWithElectronSnapshot() {
         await this._refreshWithSnapshot(() => this._getElectronPreviewSnapshot(), 'electron');
     }
 
-    /** Same contract for the backend-less transport; its "snapshot" is the inlined file map. */
-    async _refreshSrcdocOpaqueOrStayFiltered() {
-        await this._refreshOpaqueOr(
-            () => this.refreshWithSrcdocSnapshot(),
-            () => {
-                this._inlinedFiles = null;
-            },
-            'Srcdoc opaque',
-        );
-    }
-
-    /**
-     * Backend-less runtimes (static bundle / PWA / PHP-WASM): the unfiltered snapshot is
-     * inlined into self-contained documents and loaded through `srcdoc` into an iframe
-     * sandboxed WITHOUT `allow-same-origin`. The browser gives that document an opaque
-     * origin, so author code reaches neither the editor DOM nor its cookies, storage or
-     * Service Worker — the same boundary the capability-URL transports provide, with no
-     * server and no network, so it holds offline too (ADR-9999-02). Page navigation and
-     * opening project files stay parent-bridged through the postMessage handlers the
-     * same-origin inlined fallback already uses.
-     */
-    async refreshWithSrcdocSnapshot() {
+    /** The sandboxed frame gets a small loader. Its private port receives just the current page. */
+    async refreshWithBrowserSnapshot() {
+        const generation = this._isolationGeneration;
         const result = await this._generatePreviewFiles({ forOpaqueSnapshot: true });
         if (!result.success || !result.files) {
             throw new Error(result.error || 'Failed to generate opaque preview');
         }
         if (!result.files['index.html']) throw new Error('No index.html in generated files');
-        const files = await this._prepareOpaqueMedia(result.files);
-        if (!this._stillIsolating()) return;
+        const files = await this._prepareOpaqueMedia(result.files, generation);
+        if (generation !== this._isolationGeneration || !this._stillIsolating()) return;
         this._inlinedFiles = files;
         this._inlinedOpaque = true;
-        // The sandbox must be in place BEFORE the srcdoc navigation starts: an attribute
+        // The sandbox must be in place BEFORE navigation starts: an attribute
         // set while a document is already loading does not apply to that document.
         this.iframe?.setAttribute('sandbox', EMBEDDED_PREVIEW_SANDBOX);
         this.pinnedIframe?.setAttribute('sandbox', EMBEDDED_PREVIEW_SANDBOX);
@@ -1129,14 +1153,16 @@ export default class PreviewPanelManager {
      * @param {string} kind Names the transport in the errors this throws.
      */
     async _refreshWithSnapshot(getSnapshot, kind) {
+        const generation = this._isolationGeneration;
         const result = await this._generatePreviewFiles({ forOpaqueSnapshot: true });
         if (!result.success || !result.files) {
             throw new Error(result.error || `Failed to generate ${kind} preview`);
         }
-        const files = await this._prepareOpaqueMedia(result.files);
+        const files = await this._prepareOpaqueMedia(result.files, generation);
+        if (generation !== this._isolationGeneration) return;
         const snapshot = getSnapshot();
         const previewUrl = await snapshot.replace(files);
-        if (!this._stillIsolating()) {
+        if (generation !== this._isolationGeneration || !this._stillIsolating()) {
             // Published for a choice since withdrawn: none of it is shown.
             snapshot.dispose().catch(error => Logger.warn('[PreviewPanel] Snapshot cleanup failed:', error));
             return;
@@ -1145,6 +1171,7 @@ export default class PreviewPanelManager {
         snapshot.applySandbox(this.pinnedIframe);
         const targetIframe = this.isPinned ? this.pinnedIframe : this.iframe;
         if (!targetIframe) throw new Error(`The ${kind} preview iframe is unavailable`);
+        targetIframe.removeAttribute('srcdoc');
         targetIframe.src = previewUrl;
     }
 
@@ -1152,8 +1179,8 @@ export default class PreviewPanelManager {
      * External media in the opaque snapshot: an opaque origin fails the providers'
      * embedder checks (YouTube "Error 153"), so the snapshot carries the shared
      * external-media child, which offers each external embed as a box with a
-     * button, and this page attaches the host that plays what the button asks for in a
-     * panel above the frame — as a host such as Moodle does. The host is attached before
+     * button. The host keeps ordinary videos in place and shows a separate panel for
+     * iDevices that ask questions. The host is attached before
      * the frame navigates, so it is listening when the child announces itself.
      *
      * Neither bundle is a reason to refuse the isolated preview: without them (offline in
@@ -1162,11 +1189,12 @@ export default class PreviewPanelManager {
      * @param {Record<string, string|Uint8Array|ArrayBuffer>} generatedFiles
      * @returns {Promise<Record<string, string|Uint8Array|ArrayBuffer>>}
      */
-    async _prepareOpaqueMedia(generatedFiles) {
+    async _prepareOpaqueMedia(generatedFiles, generation) {
         let host;
         try {
             this._mediaChildSource ??= await fetchExternalMediaChild();
             host = await loadExternalMediaHost();
+            if (generation !== this._isolationGeneration) return generatedFiles;
             this._attachMediaHost(host);
         } catch (error) {
             Logger.warn('[PreviewPanel] External media is unavailable in the isolated preview:', error);
@@ -1177,9 +1205,8 @@ export default class PreviewPanelManager {
     }
 
     /**
-     * Have this page answer the opaque document's external media, in a container of its
-     * own above the device frame. One attachment at a time, on the frame the preview is
-     * showing in: the previous one is detached first, and its player goes with it.
+     * Keep ordinary videos in their original slots. Driven players use the panel.
+     * Moving to a different preview frame disposes the previous player.
      *
      * Strict: only a provider the shared registry knows is framed in this page. A project
      * can be someone else's, and must not get to put an arbitrary page inside the editor's
@@ -1198,6 +1225,7 @@ export default class PreviewPanelManager {
         }
         this._mediaHost = host.attach(iframe, {
             panel,
+            inline: true,
             strings: externalMediaHostStrings(),
             policy: { strict: true },
         });
@@ -1237,8 +1265,8 @@ export default class PreviewPanelManager {
             return;
         }
 
-        // Load preview from Service Worker
-        this.loadPreviewFromServiceWorker();
+        // Recovery of a filtered tab must not navigate an approved panel.
+        if (!this._stillIsolating()) this.loadPreviewFromServiceWorker();
 
         Logger.log('[PreviewPanel] Preview loaded via Service Worker');
     }
@@ -1302,14 +1330,9 @@ export default class PreviewPanelManager {
         const selectedTheme = eXeLearning.app?.themes?.selected;
         const theme = selectedTheme?.id || selectedTheme?.name || 'base';
 
-        // The opaque snapshot (self-hosted OR embedded, taken only once active
-        // content is enabled) retains the authored content byte-identical while
-        // keeping DETECTION running (report-only policy) so the indicator stays
-        // fresh. Every same-origin surface — including the DEFAULT embedded
-        // preview — gets the state-aware policy, which sanitizes author active
-        // content but keeps whitelisted external videos playable inline.
+        // Inspect author code without altering it only for isolated documents.
         const previewContentPolicy = forOpaqueSnapshot
-            ? createReportingPreviewContentPolicy()
+            ? createReportingPreviewContentPolicy({ allowCustomTheme: isCustomTheme(selectedTheme) })
             : createPreviewContentPolicy();
 
         const result = await SharedExporters.generatePreviewForSW(
@@ -1319,6 +1342,7 @@ export default class PreviewPanelManager {
             yjsBridge.assetManager || null,
             {
                 theme,
+                nativeMedia: forOpaqueSnapshot && this._previewTransport() === PREVIEW_TRANSPORTS.BROWSER_OPAQUE,
                 previewContentPolicy,
             },
         );
@@ -1332,12 +1356,31 @@ export default class PreviewPanelManager {
 
     _updateActiveContentIndicator(report) {
         this._activeContentReport = report || null;
-        const visible = Boolean(report?.activeContentFound);
+        if (this._previewTransport() === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) {
+            const visible = report?.categories?.some(value =>
+                ['script', 'svg-script', 'javascript-url', 'event-handler', 'svg-event-handler'].includes(value));
+            for (const button of [this.activeContentButton, this.pinnedActiveContentButton]) {
+                if (!button) continue;
+                button.hidden = !visible;
+                button.removeAttribute('aria-pressed');
+                button.setAttribute('aria-label', _('About author scripts in this resource'));
+                button.setAttribute('title', _('About author scripts in this resource'));
+                const label = button.querySelector('.active-content-label');
+                if (label) label.textContent = _('Author scripts');
+            }
+            return;
+        }
+        const customTheme = isCustomTheme(eXeLearning.app?.themes?.selected);
+        const visible = Boolean(report && (report.activeContentFound || customTheme));
         const enabled = visible && isActivePreviewContentEnabled(this._projectId());
-        const label = enabled
+        const label = customTheme
+            ? enabled ? _('Block custom content') : _('Preview custom theme and project code in isolation')
+            : enabled
             ? _('External scripts are active — click to block them again')
             : _('External scripts are disabled in the editor preview');
-        const shortLabel = enabled
+        const shortLabel = customTheme
+            ? enabled ? _('Block custom content') : _('Preview custom theme')
+            : enabled
             ? _('External scripts active')
             : _('Allow external scripts');
 
@@ -1354,11 +1397,22 @@ export default class PreviewPanelManager {
     }
 
     _showActiveContentDialog() {
-        if (!this._activeContentReport?.activeContentFound) return;
+        if (this._previewTransport() === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) {
+            eXeLearning.app.modals.alert.show({
+                title: _('Author scripts'),
+                body: _('This resource contains scripts added by the author. They run in an isolated preview and can send data to other sites.'),
+                contentId: 'info',
+            });
+            return;
+        }
+        const selectedTheme = eXeLearning.app?.themes?.selected;
+        const customTheme = isCustomTheme(selectedTheme);
+        if (!this._activeContentReport || (!this._activeContentReport.activeContentFound && !customTheme)) return;
         const modal = eXeLearning?.app?.modals?.confirm;
         if (!modal) return;
 
         const projectId = this._projectId();
+        const generation = this._isolationGeneration;
         const enabled = isActivePreviewContentEnabled(projectId);
         const transport = this._previewTransport();
         const electronRestricted = transport === PREVIEW_TRANSPORTS.ELECTRON_BLOCKED;
@@ -1401,8 +1455,16 @@ export default class PreviewPanelManager {
             // Every transport that accepts the grant isolates the content; the embedded
             // host explains its own preview.
             if (transport !== PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE) {
-                body += `<p>${_('The preview will reload in an isolated context that cannot access your editor session. External videos (YouTube, Vimeo) will show a Play button and play above the preview while scripts are allowed.')}</p>`;
+                body += `<p>${_('The preview will reload in an isolated context that cannot access your editor session. Press Play to watch an external video in its original position.')}</p>`;
             }
+        }
+
+        if (customTheme && !electronRestricted) {
+            title = enabled ? _('Block custom content') : _('Preview custom theme');
+            body = enabled
+                ? _('Return to the default style and block project and theme scripts?')
+                : _('The editor and print preview use a built-in style. The isolated preview will load the custom theme and run any scripts in the theme and project for this session. They can read preview data and make network requests. Continue only if you trust both.');
+            confirmButtonText = enabled ? _('Block custom content') : _('Preview custom theme');
         }
 
         modal.show({
@@ -1412,11 +1474,11 @@ export default class PreviewPanelManager {
             cancelButtonText: _('Cancel'),
             focusCancelButton: !enabled,
             confirmExec: async () => {
+                if (generation !== this._isolationGeneration || projectId !== this._projectId() ||
+                    selectedTheme !== eXeLearning.app?.themes?.selected) return;
                 if (enabled || electronRestricted) {
                     disableActivePreviewContent(projectId);
-                    this._disposeEmbeddedSnapshot();
-                    this._disposeOwnSnapshots();
-                    this._clearOpaqueSandbox();
+                    this._endOpaquePreview();
                 } else {
                     enableActivePreviewContent(projectId);
                 }
@@ -1429,31 +1491,33 @@ export default class PreviewPanelManager {
     /**
      * Load a specific page of the inlined preview.
      * Resolves the page from the stored files map, inlines resources,
-     * injects the navigation handler, and loads it through `srcdoc`.
+     * injects the navigation handler and loads the page in its frame.
      * @param {string} pagePath - Path to the page (e.g., 'index.html', 'html/page2.html')
      */
-    _loadInlinedPage(pagePath) {
-        if (!this._inlinedFiles) {
+    _loadInlinedPage(pagePath, tab) {
+        const files = tab?.files ?? this._inlinedFiles;
+        if (!files || !Object.hasOwn(files, pagePath) || !isHtmlEntry(pagePath)) {
             Logger.error('[PreviewPanel] No files available for inlined preview navigation');
             return;
         }
 
-        let html = this._decodeFileContent(this._inlinedFiles[pagePath]);
+        let html = this._decodeFileContent(files[pagePath]);
         if (!html) {
             Logger.error(`[PreviewPanel] Page not found in files: ${pagePath}`);
             return;
         }
 
-        this._inlinedCurrentPage = pagePath;
-        html = this._inlineResources(html, this._inlinedFiles);
+        if (!tab) this._inlinedCurrentPage = pagePath;
+        const assets = tab || this._inlinedOpaque ? new Map() : null;
+        html = this._inlineResources(html, files, assets);
         // A blob: URL minted by the editor is unreachable from an opaque origin (the browser
         // refuses the cross-origin blob fetch), so the opaque document gets links the parent
         // turns into a PDF.js tab instead of in-page placeholders.
-        html = this._inlinedOpaque
-            ? this._replacePdfEmbedsWithLinks(html)
-            : this._replacePdfEmbedsForBlob(html, this._inlinedFiles);
+        html = assets
+            ? this._replacePdfEmbedsWithLinks(html, files)
+            : this._replacePdfEmbedsForBlob(html, files);
         html = this._injectInlinedNavigationHandler(html, pagePath);
-        this.injectHtmlToIframe(html);
+        this.injectHtmlToIframe(html, tab?.frame, assets);
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
     }
@@ -1733,19 +1797,32 @@ export default class PreviewPanelManager {
      * Replaces <link rel="stylesheet" href="..."> with <style> blocks
      * and <script src="..."> with inline <script> blocks.
      * Also converts <img src="..."> and url(...) references inside the inlined CSS
-     * to data URIs when the file is available.
+     * to local URLs when the file is available.
      * @param {string} html - The HTML content
      * @param {Object} files - Map of file paths to content
+     * @param {Map} [assets] - Page-local blobs for an opaque document
      * @returns {string} HTML with inlined resources
      */
-    _inlineResources(html, files) {
+    _inlineResources(html, files, assets) {
+        // JSON iDevices accept a literal template. A relative fetch cannot reach it from srcdoc.
+        if (assets) {
+            html = html.replace(
+                /(data-idevice-path="((?:\.\.?\/)*idevices\/[\w-]+\/)"[^>]*?data-idevice-template=")([\w.-]+\.html)"/gi,
+                (match, prefix, dir, file) => {
+                    const template = this._decodeFileContent(this._findFileContent(files, dir + file));
+                    if (!template?.includes('{content}')) return match;
+                    return prefix + this.escapeHtml(template).replace(/"/g, '&quot;') + '"';
+                },
+            );
+        }
+
         // Inline CSS: <link rel="stylesheet" href="path"> (any attribute order)
         html = html.replace(
             /<link\s+(?=[^>]*rel=["']stylesheet["'])(?=[^>]*href=["']([^"']+)["'])[^>]*\/?>/gi,
             (match, href) => {
                 let content = this._decodeFileContent(this._findFileContent(files, href));
                 if (content) {
-                    content = this._inlineCssUrls(content, this._resolveRelativePath(href.split(/[?#]/)[0]), files);
+                    content = this._inlineCssUrls(content, this._resolveRelativePath(href.split(/[?#]/)[0]), files, assets);
                     const escaped = content.replace(/<\/style/gi, '<\\/style');
                     const safeHref = href.replace(/\*\//g, '* /');
                     return `<style>/* ${safeHref} */\n${escaped}</style>`;
@@ -1777,7 +1854,7 @@ export default class PreviewPanelManager {
                 if (src.startsWith('data:') || src.startsWith('blob:')) return match;
                 const content = this._findFileContent(files, src);
                 if (content && (content instanceof ArrayBuffer || content instanceof Uint8Array)) {
-                    return `${prefix}${this._toDataUri(content, src)}${suffix}`;
+                    return `${prefix}${this._inlineUrl(content, src, assets)}${suffix}`;
                 }
                 return match;
             },
@@ -1788,7 +1865,7 @@ export default class PreviewPanelManager {
         // double quotes survive.
         html = html.replace(
             /(\sstyle=")([^"]*url\([^"]*)(")/gi,
-            (_match, prefix, css, suffix) => `${prefix}${this._inlineCssUrls(css, '', files, "'")}${suffix}`,
+            (_match, prefix, css, suffix) => `${prefix}${this._inlineCssUrls(css, '', files, assets, "'")}${suffix}`,
         );
 
         // Inline local media: <video|audio|source|track src="path"> and <video poster="path">.
@@ -1797,9 +1874,9 @@ export default class PreviewPanelManager {
             tag.replace(/(\s(?:src|poster)=["'])([^"']+)(["'])/gi, (match, prefix, src, suffix) => {
                 if (/^(data:|blob:|[a-z][a-z0-9+.-]*:\/\/)/i.test(src)) return match;
                 const content = this._findFileContent(files, src);
-                if (!(content instanceof ArrayBuffer || content instanceof Uint8Array)) return match;
-                if (content.byteLength > INLINE_MEDIA_MAX_BYTES) return match;
-                return `${prefix}${this._toDataUri(content, src)}${suffix}`;
+                if (!(content instanceof ArrayBuffer || content instanceof Uint8Array || content instanceof Blob)) return match;
+                if (!assets && content.byteLength > INLINE_MEDIA_MAX_BYTES) return match;
+                return `${prefix}${this._inlineUrl(content, src, assets)}${suffix}`;
             }),
         );
 
@@ -1815,29 +1892,39 @@ export default class PreviewPanelManager {
      * @param {string} css - Stylesheet content
      * @param {string} cssPath - Stylesheet path inside the export (e.g. 'theme/style.css')
      * @param {Object} files - Map of file paths to content
+     * @param {Map} [assets] - Page-local blobs
      * @param {string} [quote] - Quote character around the data URI (`'` inside a style attribute)
      * @returns {string} CSS with resolvable references replaced by data URIs
      */
-    _inlineCssUrls(css, cssPath, files, quote = '"') {
+    _inlineCssUrls(css, cssPath, files, assets, quote = '"') {
         const baseDir = cssPath.substring(0, cssPath.lastIndexOf('/') + 1);
         return css.replace(/url\(\s*(["']?)([^"')]+?)\1\s*\)/gi, (match, _quote, ref) => {
             if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(ref)) return match;
             const path = this._resolveRelativePath(baseDir + ref.split(/[?#]/)[0]);
             const content = this._findFileContent(files, path);
-            return content ? `url(${quote}${this._toDataUri(content, path)}${quote})` : match;
+            return content ? `url(${quote}${this._inlineUrl(content, path, assets)}${quote})` : match;
         });
     }
 
     /**
-     * Encode file content as a base64 data URI, choosing the MIME type from the path extension.
+     * Small resources use data URLs. Opaque frames mint their own URLs for media and large assets.
      * @param {ArrayBuffer|Uint8Array|string} content - File content
      * @param {string} path - File path or URL used to pick the MIME type
-     * @returns {string} The data URI
+     * @param {Map} [assets] - Page-local blobs keyed by source content
+     * @returns {string} A data URL or a placeholder for an opaque blob URL
      */
-    _toDataUri(content, path) {
+    _inlineUrl(content, path, assets) {
+        if (assets && content instanceof Blob) {
+            if (!assets.has(content)) assets.set(content, { index: assets.size, blob: content });
+            return 'exe-preview-asset:' + assets.get(content).index;
+        }
         const bytes = content instanceof ArrayBuffer ? new Uint8Array(content)
             : content instanceof Uint8Array ? content : new TextEncoder().encode(content);
-        const mime = DATA_URI_MIME_TYPES[path.split('.').pop().toLowerCase()] || 'application/octet-stream';
+        const mime = DATA_URI_MIME_TYPES[path.split(/[?#]/)[0].split('.').pop().toLowerCase()] || 'application/octet-stream';
+        if (assets && (bytes.byteLength > INLINE_MEDIA_MAX_BYTES || /^(audio|video)\//.test(mime))) {
+            if (!assets.has(content)) assets.set(content, { index: assets.size, blob: new Blob([bytes], { type: mime }) });
+            return 'exe-preview-asset:' + assets.get(content).index;
+        }
         const chunks = [];
         const chunkSize = 8192;
         for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -1890,9 +1977,9 @@ export default class PreviewPanelManager {
      * @param {string} html - The HTML content
      * @returns {string}
      */
-    _replacePdfEmbedsWithLinks(html) {
+    _replacePdfEmbedsWithLinks(html, files = this._inlinedFiles) {
         return this._replacePdfEmbeds(html, (src, original) => {
-            if (!this._findFileContent(this._inlinedFiles, src)) return original;
+            if (!this._findFileContent(files, src)) return original;
             const rawName = src.split('/').pop()?.split(/[?#]/)[0] || 'document.pdf';
             let name = rawName;
             try {
@@ -1976,37 +2063,24 @@ export default class PreviewPanelManager {
         // it available. Exported packages get no parameter and stay hidden by default.
         const viewerUrl = `${basePath}/viewer/index.html?exe-teacher=1`;
 
-        // Force reload by clearing src first if it's the same URL
-        if (targetIframe.src.includes('/viewer/index.html')) {
-            targetIframe.src = 'about:blank';
-            // Use setTimeout to ensure the blank page loads first
-            setTimeout(() => {
-                targetIframe.src = viewerUrl;
-            }, 50);
-        } else {
-            targetIframe.src = viewerUrl;
-        }
+        // Reassigning src also reloads the same URL. A delayed second navigation can replace a newer preview.
+        targetIframe.src = viewerUrl;
 
         Logger.log('[PreviewPanel] Preview iframe src set to:', viewerUrl);
     }
 
     /**
      * Extract preview to a new browser tab
-     * Opens the SW-served preview in a new tab
+     * Use the same preview transport as the panel
      */
     async extractToNewTab() {
-        // Opaque-enabled: only the capability URL may carry unfiltered content
-        // (its sandbox-first CSP keeps the new tab opaque too). Embedded uses the
-        // host snapshot, self-hosted its own; never hand unfiltered files to the
-        // same-origin SW here. If the snapshot is not ready, fail quietly — do
-        // NOT throw, or the click handler surfaces an uncaught rejection.
-        // The srcdoc transport has no URL at all, so it falls through to the
-        // filtered viewer below: a new tab never shows unfiltered content there.
-        const transport = this._previewTransport();
-        if (
-            this._previewTrustState() === PREVIEW_TRUST_STATES.OPAQUE_ENABLED &&
-            transport !== PREVIEW_TRANSPORTS.SRCDOC_OPAQUE
-        ) {
+        // Author markup stays inside an isolated frame or behind a sandboxed snapshot URL.
+        if (this._previewTrustState() === PREVIEW_TRUST_STATES.OPAQUE_ENABLED) {
+            const transport = this._previewTransport();
+            if (transport === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) {
+                this._openInlinedTab();
+                return;
+            }
             const snapshot =
                 transport === PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE
                     ? this._embeddedPreviewSnapshot
@@ -2052,6 +2126,7 @@ export default class PreviewPanelManager {
             const newTab = window.open(viewerUrl, '_blank');
 
             if (newTab) {
+                newTab.opener = null;
                 this._popupWindow = newTab;
                 this._setupPopupMonitor();
                 Logger.log('[PreviewPanel] Preview opened in new tab');
@@ -2061,6 +2136,7 @@ export default class PreviewPanelManager {
                 const a = document.createElement('a');
                 a.href = viewerUrl;
                 a.target = '_blank';
+                a.rel = 'noopener noreferrer';
                 a.click();
             }
         } catch (error) {
@@ -2068,33 +2144,69 @@ export default class PreviewPanelManager {
         }
     }
 
-    // NOTE: The following legacy methods have been removed as part of Phase 4 cleanup:
-    // - generateStandalonePreviewHtml(): Replaced by SW-based extractToNewTab()
-    // - resolveHtmlIframeAssetsForStandalone(): No longer needed with SW approach
-    // - injectPdfBlobUrlConverter(): PDF.js workaround for blob:// context - no longer needed with SW
-    // - injectHtmlLinkHandler(): HTML link forwarding - no longer needed with SW
-    // The Service Worker-based preview serves content via HTTP, eliminating blob:// context issues.
+    /** Keep the outer tab trusted. Author markup only enters its sandboxed frame. */
+    _openInlinedTab() {
+        if (!this._inlinedOpaque || !this._inlinedFiles) return;
+        const win = window.open('', '_blank');
+        if (!win) return;
+        if (navigator.onLine === false) {
+            win.opener = null;
+            this._mountInlinedTab(win, this._inlinedFiles);
+            return;
+        }
+        this._inlinedTabs.set(win, this._inlinedFiles);
+        // Firefox passes the tab's incoming referrer to srcdoc. Suppress it on the first navigation.
+        const link = win.document.createElement('a');
+        link.href = (eXeLearning.app.getBasePath?.() || '') + '/app/preview.html';
+        link.referrerPolicy = 'no-referrer';
+        link.click();
+    }
 
-    /**
-     * Load an HTML document into the active iframe through `srcdoc`.
-     *
-     * The document's origin is decided solely by the iframe's `sandbox` attribute at this
-     * point: none, and it shares the editor origin (error page, same-origin inlined
-     * fallback); the opaque token set, and the browser gives it an opaque origin (the
-     * static/PWA opaque snapshot). `srcdoc` takes precedence over `src`, so a stale SW URL
-     * is dropped first.
-     * @param {string} html - HTML content to load
-     */
-    injectHtmlToIframe(html) {
-        const targetIframe = this.isPinned ? this.pinnedIframe : this.iframe;
+    _mountInlinedTab(win, files) {
+        const doc = win.document;
+        const panel = doc.getElementById('preview-media');
+        if (!panel && doc.URL !== 'about:blank') {
+            this._inlinedTabs.delete(win);
+            return;
+        }
+        this._inlinedTabs.set(win, null);
+        doc.documentElement.lang = document.documentElement.lang;
+        doc.title = _('Preview');
+        const frame = doc.createElement('iframe');
+        frame.title = doc.title;
+        frame.style.cssText = panel
+            ? 'border:0;width:100%;flex:1'
+            : 'border:0;width:100%;height:100%;position:fixed;inset:0';
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('sandbox', EMBEDDED_PREVIEW_SANDBOX);
+        doc.body.append(frame);
+
+        const tab = { frame, files };
+        const receive = event => this._previewMessage(event, tab);
+        win.addEventListener('message', receive);
+        let media;
+        win.addEventListener('pagehide', () => {
+            win.removeEventListener('message', receive);
+            this._inlinedTabs.delete(win);
+            cancelPreviewDocument(frame);
+            media?.detach();
+        }, { once: true });
+        this._loadInlinedPage('index.html', tab);
+        if (!panel) return;
+        loadExternalMediaHost(win).then(host => {
+            if (!this._inlinedTabs.has(win)) return;
+            media = host.attach(frame, { panel, inline: true, strings: externalMediaHostStrings(), policy: { strict: true } });
+        }).catch(error => Logger.warn('[PreviewPanel] External media unavailable in preview tab:', error));
+    }
+
+    injectHtmlToIframe(html, targetIframe = this.isPinned ? this.pinnedIframe : this.iframe, assets) {
 
         if (!targetIframe) {
             Logger.error('[PreviewPanel] No iframe available');
             return;
         }
 
-        targetIframe.removeAttribute('src');
-        targetIframe.setAttribute('srcdoc', html);
+        loadPreviewDocument(targetIframe, html, assets);
 
         Logger.log('[PreviewPanel] Preview content loaded via srcdoc');
     }
@@ -2223,6 +2335,7 @@ export default class PreviewPanelManager {
         this._popupWindow = null;
         this._clearPopupMonitor();
 
+        window.removeEventListener('message', this._previewMessage);
         // Close recovery BroadcastChannel
         if (this._recoveryChannel) {
             this._recoveryChannel.close();
@@ -2245,13 +2358,9 @@ export default class PreviewPanelManager {
             this._pdfEmbedBlobUrls = null;
         }
 
-        this._disposeEmbeddedSnapshot();
-
-        this._disposeOwnSnapshots();
+        this._endOpaquePreview();
         this._selfHostedPreviewSnapshot = null;
         this._electronPreviewSnapshot = null;
-
-        this._detachMediaHost();
 
         Logger.log('[PreviewPanel] Destroyed');
     }

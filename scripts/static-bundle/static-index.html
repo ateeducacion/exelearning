@@ -570,7 +570,6 @@
         // Route an incoming file (from PWA file handlers) to the app when ready.
         function routeIncomingStaticFile(file) {
             if (!(file instanceof File)) return;
-            window.__pendingImportFile = file;
 
             // Ensure there is a projectId so app bootstrap can proceed.
             if (!window.eXeLearning.projectId) {
@@ -583,6 +582,8 @@
                 return;
             }
 
+            // A running app already queues the file until its project is ready.
+            window.__pendingImportFile = file;
             if (typeof window.__startExeApp === 'function') {
                 window.__startExeApp();
             }

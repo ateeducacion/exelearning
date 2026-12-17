@@ -22,7 +22,7 @@ import {
  */
 const VIDEO = 'v_rGjOBtvhI';
 
-/** What makes the editor offer the isolated preview: an iDevice's own script is not author code. */
+/** The author marker and the iDevice scripts run in the same isolated document. */
 const AUTHOR_SCRIPT = `<div><script>document.body.setAttribute('data-marker', 'ran');</script><p>Notes</p></div>`;
 
 const MEDIA_CONTAINER = '#previewsidenav .preview-panel-body > .preview-media-panel';
@@ -63,9 +63,7 @@ test.describe('Isolated preview — the Interactive Video iDevice', () => {
         await openPreviewPanel(page);
         const warning = page.locator('#preview-active-content-button');
         await expect(warning).toBeVisible();
-        await warning.click();
-        await page.locator('#modalConfirm').getByRole('button', { name: 'Allow external scripts' }).click();
-        await expect(warning).toHaveAttribute('aria-pressed', 'true');
+        await expect(warning).not.toHaveAttribute('aria-pressed');
         await expect(page.locator('#preview-iframe')).not.toHaveAttribute('sandbox', /allow-same-origin/);
 
         const frame = getPreviewFrame(page);

@@ -564,6 +564,24 @@ describe('ThemeList', () => {
     });
   });
 
+  it('prevents a local theme from shadowing a bundled style', () => {
+    themeList.installed.base = { id: 'base' };
+    expect(themeList.addUserTheme({ name: 'base', dirName: 'base' })).toBeNull();
+    expect(themeList.installed.base.isUserTheme).toBeUndefined();
+  });
+
+  it('respects disabled online imports on startup and selection, preserving offline installation', async () => {
+    window.eXeLearning = { config: { userStyles: 0 } };
+    const cache = { listUserThemes: vi.fn() };
+    await themeList.loadUserThemesFromIndexedDB(cache);
+    expect(cache.listUserThemes).not.toHaveBeenCalled();
+    themeList.installed.custom = { isUserTheme: true };
+    expect(themeList.getThemeInstalled('custom')).toBeNull();
+    window.eXeLearning.config.isOfflineInstallation = true;
+    expect(themeList.isImportBlocked()).toBe(false);
+    expect(themeList.getThemeInstalled('custom')).toBe(themeList.installed.custom);
+  });
+
   describe('themeRegistryOverride blockImportInstall', () => {
     let warnSpy;
 

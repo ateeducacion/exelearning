@@ -270,10 +270,7 @@ test.describe('Text iDevice Advanced Features', () => {
     });
 
     test.describe('Text iDevice Click Interactions', () => {
-        test('should disable inline click handlers in preview by default', async ({
-            authenticatedPage,
-            createProject,
-        }) => {
+        test('runs inline click handlers inside the isolated preview', async ({ authenticatedPage, createProject }) => {
             const page = authenticatedPage;
 
             const projectUuid = await createProject(page, 'Text Click Test');
@@ -311,14 +308,12 @@ test.describe('Text iDevice Advanced Features', () => {
 
             // Click the button in preview iframe
             const button = iframe.locator('#test-btn');
-            if (await button.isVisible({ timeout: 5000 }).catch(() => false)) {
-                const initialText = await button.textContent();
-                await button.click();
-                const afterClickText = await button.textContent();
-
-                expect(afterClickText).toBe(initialText);
-                await expect(page.locator('#preview-active-content-button')).toBeVisible();
-            }
+            await expect(button).toHaveText('Click Me');
+            if (!(await button.isVisible())) await iframe.getByRole('button', { name: 'Show Feedback' }).click();
+            await button.click();
+            await expect(button).toHaveText('Clicked!');
+            expect(await button.evaluate(() => window.origin)).toBe('null');
+            await expect(page.locator('#preview-active-content-button')).toBeVisible();
         });
     });
 

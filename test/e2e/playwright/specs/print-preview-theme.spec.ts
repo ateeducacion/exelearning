@@ -5,14 +5,6 @@ import { strToU8, unzipSync, zipSync } from 'fflate';
 import { test, expect } from '../fixtures/auth.fixture';
 import { gotoWorkarea, waitForAppReady } from '../helpers/workarea-helpers';
 
-/**
- * The print preview loads the project's style from wherever it is: a base style from the
- * application, a style an administrator installed from the site files, and a style the user
- * imported from its own files, kept with the project. The preview is a blob: document, which
- * resolves no relative path, so the stylesheet, the script and the icons blocks are given all
- * have to come from there.
- */
-
 /** Give the project a page with one block showing the given icon from the style. */
 async function addBlockWithStyleIcon(page: Page, icon: string) {
     await page.evaluate(value => {
@@ -79,7 +71,7 @@ test.describe('Print preview: the style', () => {
         await expect.poll(() => iconLoaded(frame), { timeout: 15000 }).toBe(true);
     });
 
-    test('loads a style an administrator installed: its stylesheet and its icons', async ({
+    test('keeps site theme code out of the editor and print preview', async ({
         authenticatedPage: page,
         createProject,
     }, testInfo) => {
@@ -112,16 +104,15 @@ test.describe('Print preview: the style', () => {
 
             const frame = await openPreview(page);
 
-            // The style's own stylesheet applies, and its icon loads from the same place.
-            await expect.poll(() => contentOutline(frame), { timeout: 15000 }).toBe('rgb(1, 2, 3)');
-            await expect.poll(() => iconLoaded(frame), { timeout: 15000 }).toBe(true);
-            await expect(frame.locator('html')).toHaveAttribute('data-print-theme-script', 'loaded');
+            expect(await contentOutline(frame)).not.toBe('rgb(1, 2, 3)');
+            await expect(frame.locator('html')).not.toHaveAttribute('data-print-theme-script');
+            await expect(frame.locator('link[href*="themes/base/base/style.css"]')).toHaveCount(1);
         } finally {
             await page.request.delete(`/api/admin/themes/${style.id}`);
         }
     });
 
-    test('loads a style the user imported: its stylesheet, what the stylesheet refers to, and its icons', async ({
+    test('runs an imported theme only in the isolated interactive preview', async ({
         authenticatedPage: page,
         createProject,
     }) => {
@@ -132,58 +123,33 @@ test.describe('Print preview: the style', () => {
         const name = `print-user-style-${Date.now()}`;
         const zip = styleZip(
             name,
-            '@import "css/extra.css"; @import "css/print.css" print; ' +
-                '.exe-content { outline: 3px solid rgb(4, 5, 6); } ' +
-                '.box-head { background-image: url("img/stripe(1).png"); } ' +
-                '.box:has(.box-icon img[src*="eng_"]) .box-title { color: rgb(65, 130, 17); } ' +
-                '.box-icon img { filter: url("img/filters.svg#identity"); }',
+            ':root { --custom-theme: active; } .exe-content { outline: 3px solid rgb(4, 5, 6); }',
             {
-                'img/stripe(1).png': fixtureIcon(),
                 'icons/eng_info.png': fixtureIcon(),
-                'css/extra.css': strToU8(
-                    '.box-title { font-style: normal; } .box-head { outline: 3px solid rgb(7, 8, 9); }',
-                ),
-                'css/print.css': strToU8('.box-title { font-style: italic; }'),
-                'img/filters.svg': strToU8(
-                    '<svg xmlns="http://www.w3.org/2000/svg"><filter id="identity"><feColorMatrix type="saturate" values="1"/></filter></svg>',
-                ),
             },
         );
         await importUserStyle(page, name, zip);
         await addBlockWithStyleIcon(page, 'eng_info');
 
-        const frame = await openPreview(page);
-
-        // Taken from its own files: the stylesheet applies, what the stylesheet refers to is
-        // handed over with it instead of resolving to nothing, and the icon loads.
-        await expect.poll(() => contentOutline(frame), { timeout: 15000 }).toBe('rgb(4, 5, 6)');
-        await expect(frame.locator('html')).toHaveAttribute('data-print-theme-script', 'loaded');
-        const heading = frame.locator('.box-head').first();
-        await expect(heading).toHaveCSS('outline-color', 'rgb(7, 8, 9)');
-        const title = heading.locator('.box-title');
-        await expect(title).toHaveCSS('color', 'rgb(65, 130, 17)');
-        await expect(title).toHaveCSS('font-style', 'normal');
-        // A computed blob URL alone also passes for a revoked or invalid resource. Decode it
-        // in the iframe that owns it to establish that the image is actually available.
         expect(
-            await heading.evaluate(async el => {
-                const reference = getComputedStyle(el).backgroundImage.match(/^url\("(blob:[^"]+)"\)$/)?.[1];
-                if (!reference) return false;
-                const image = new Image();
-                image.src = reference;
-                await image.decode();
-                return image.naturalWidth > 0;
-            }),
-        ).toBe(true);
-        await expect.poll(() => iconLoaded(frame), { timeout: 15000 }).toBe(true);
-        await expect(frame.locator('.box-icon img')).toHaveCSS('filter', /^url\("blob:[^"]+#identity"\)$/);
-        await page.emulateMedia({ media: 'print' });
-        await expect(title).toHaveCSS('font-style', 'italic');
-        await expect(title).toHaveCSS('color', 'rgb(65, 130, 17)');
-        await page.emulateMedia({ media: null });
+            await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--custom-theme')),
+        ).toBe('');
+        await page.locator('#stylessidenavclose').click();
+        await page.locator('#head-bottom-preview').click();
+        const preview = page.frameLocator('#preview-iframe');
+        const button = page.locator('#preview-active-content-button');
+        await expect(preview.locator('html')).toHaveAttribute('data-print-theme-script', 'loaded');
+        await expect(button).toBeHidden();
+        expect(await preview.locator('html').evaluate(() => window.origin)).toBe('null');
+        expect(await contentOutline(preview)).toBe('rgb(4, 5, 6)');
+        const frame = await openPreview(page);
+        expect(await contentOutline(frame)).not.toBe('rgb(4, 5, 6)');
+        await expect.poll(() => iconLoaded(frame)).toBe(true);
+        await expect(frame.locator('html')).not.toHaveAttribute('data-print-theme-script');
+        await expect(frame.locator('link[href*="themes/base/base/style.css"]')).toHaveCount(1);
     });
 
-    test('loads an older style the user imported, whose files are content.css and default.js', async ({
+    test('also withholds older content.css and default.js from print', async ({
         authenticatedPage: page,
         createProject,
     }) => {
@@ -206,9 +172,9 @@ test.describe('Print preview: the style', () => {
 
         const frame = await openPreview(page);
 
-        // The page links the files the style has, not style.css and style.js it lacks.
-        await expect.poll(() => contentOutline(frame), { timeout: 15000 }).toBe('rgb(10, 11, 12)');
-        await expect(frame.locator('html')).toHaveAttribute('data-print-theme-script', 'older');
+        expect(await contentOutline(frame)).not.toBe('rgb(10, 11, 12)');
+        await expect(frame.locator('html')).not.toHaveAttribute('data-print-theme-script');
+        await expect(frame.locator('script[src*="themes/base/base/style.js"]')).toHaveCount(1);
     });
 });
 

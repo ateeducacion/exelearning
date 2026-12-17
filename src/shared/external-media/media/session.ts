@@ -19,7 +19,7 @@
  *    torn down and its port closed before a fresh one is issued, so an arriving document
  *    never inherits a channel granted to its predecessor.
  */
-import { MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
+import { INLINE_SLOT, MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
 import { validateMediaCommand } from '../protocol/schemas';
 
 export interface MediaPort {
@@ -51,6 +51,7 @@ export interface MediaSessionOptions {
     /** The content document's window; the only sender a `hello` is accepted from. */
     contentWindow: { postMessage(message: unknown, targetOrigin: string, transfer?: unknown[]): void };
     createChannel(): MediaChannel;
+    inline?: boolean;
     /**
      * A validated command arrived on the private port.
      *
@@ -80,7 +81,8 @@ function isHello(data: unknown): data is { helloId: string; loaded?: unknown } {
         message.v === PROTOCOL_VERSION &&
         message.action === 'hello' &&
         typeof message.helloId === 'string' &&
-        message.helloId.length > 0
+        message.helloId.length > 0 &&
+        message.helloId.length <= 128
     );
 }
 
@@ -115,9 +117,12 @@ export function createMediaSessionHost(options: MediaSessionOptions): MediaSessi
 
         // targetOrigin '*' because an opaque document has no stable origin to address; the
         // child authenticates US by window identity, exactly as we do it.
-        contentWindow.postMessage({ type: MEDIA_TYPE, v: PROTOCOL_VERSION, action: 'welcome', helloId }, '*', [
-            channel.port2,
-        ]);
+        const capabilities = options.inline ? [INLINE_SLOT] : [];
+        contentWindow.postMessage(
+            { type: MEDIA_TYPE, v: PROTOCOL_VERSION, action: 'welcome', helloId, capabilities },
+            '*',
+            [channel.port2],
+        );
     }
 
     return {

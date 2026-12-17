@@ -57,6 +57,18 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('verifying a vendored distribution', () => {
+    it('rejects a protocol mismatch before reading either script', () => {
+        writeDist({ mutate: m => { m.protocolVersion = 2; } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('protocol');
+    });
+
+    it('rejects a missing child or a role mapped to another file', () => {
+        writeDist({ mutate: m => { delete m.files.child; } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('host and child');
+        writeDist({ mutate: m => { m.files.host.path = m.files.child.path; } });
+        expect(verifyVendoredArtifacts(dir).join(' ')).toContain('published paths');
+    });
+
     it('accepts an untouched copy', () => {
         writeDist();
         expect(verifyVendoredArtifacts(dir)).toEqual([]);
@@ -194,6 +206,7 @@ describe('the command a plugin runs in CI', () => {
         writeDist();
         const manifest = JSON.parse(readFileSync(join(dir, 'exe-external-media.manifest.json'), 'utf8'));
 
+        expect(run([dir, '--build-hash']).status).toBe(1);
         expect(run([dir, '--build-hash', manifest.buildHash]).status).toBe(0);
 
         const wrong = run([dir, '--build-hash', 'f'.repeat(64)]);

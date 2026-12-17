@@ -1,17 +1,10 @@
 /**
- * The one surface an external player is shown in: non-modal, beside the content.
+ * Non-modal host player. Ordinary embeds can fill their original slot. An iDevice
+ * driving the player keeps a separate panel so its questions remain visible.
  *
- * A dialog over the page is the wrong shape for a video the learner answers questions
- * ABOUT — the question lives in the content, and a modal one makes the content inert. So
- * the host gives a container of its own, next to the content frame, and the player is
- * mounted into it and stays there. A host with no such container gets a small box in a
- * corner of the page instead; same component, same controls. Either way there is no
- * geometry to report, nothing to hide and show around an interaction, and no player to
- * move when the page scrolls.
+ * Inline playback uses the provider's controls. The separate panel owns two controls:
  *
- * It owns two controls, both the trusted page's own:
- *
- *  - a close button, which is the only way the surface goes away on the learner's side;
+ *  - a close button;
  *  - a Play button that appears ONLY when a resume was asked for and did not happen. A
  *    browser may refuse to start media on a script's request alone; a click on this page
  *    is the gesture it wants, and it comes with a visible reason for the pause.
@@ -19,6 +12,9 @@
  * Every visible string is translated by the caller's function. Nothing user-facing is
  * baked in here.
  */
+
+import type { MediaSlot } from '../protocol/messages';
+import { inlinePlayer } from './inline-player';
 
 export interface PanelElement {
     className: string;
@@ -30,13 +26,15 @@ export interface PanelElement {
     addEventListener(type: string, listener: (event?: unknown) => void): void;
     appendChild(node: unknown): void;
     remove?(): void;
-    focus?(): void;
+    focus?(options?: FocusOptions): void;
 }
 
 export interface MediaPanelOptions {
     doc: { createElement(tag: string): PanelElement; body?: PanelElement | null };
     /** The host's own container beside the content frame. Without one, a box floats in a corner. */
     mount?: PanelElement | null;
+    inlineFrame?: HTMLIFrameElement;
+    slot?: MediaSlot;
     /**
      * The same thing on a page of its own. Offered from here because a tab opened from
      * inside the content inherits the content's sandbox, and a provider's page does not
@@ -56,6 +54,8 @@ export interface MediaPanelOptions {
 export interface MediaPanel {
     /** Where the player is mounted. */
     body(): PanelElement;
+    place?(slot: MediaSlot): void;
+    showFallback(visible: boolean): void;
     /** Move focus to the panel, for a learner who asked for something that opened elsewhere. */
     focus(): void;
     /** Dismiss for good. Idempotent; reports at most once. */
@@ -89,14 +89,15 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
     let closed = false;
     let resumeHandler: (() => void) | null = null;
 
+    const inline = options.inlineFrame && options.slot ? inlinePlayer(options.inlineFrame, options.slot) : undefined;
     let float: PanelElement | null = null;
-    if (!options.mount) {
+    if (!inline && !options.mount) {
         float = doc.createElement('div');
         float.className = 'exe-media-float';
         if (float.style) Object.assign(float.style, FLOAT_STYLE);
         doc.body?.appendChild(float);
     }
-    const mount = options.mount ?? (float as PanelElement);
+    const mount = (inline?.mount as unknown as PanelElement) ?? options.mount ?? (float as PanelElement);
 
     const panel = doc.createElement('section');
     panel.className = 'exe-media-panel';
@@ -135,8 +136,10 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
     // In the element that is announced, so it is heard as well as seen.
     if (options.message) status.textContent = options.message;
 
-    bar.appendChild(status);
-    bar.appendChild(playButton);
+    if (!inline) {
+        bar.appendChild(status);
+        bar.appendChild(playButton);
+    }
     if (options.link) {
         const link = doc.createElement('a');
         link.className = 'exe-media-panel__link';
@@ -145,12 +148,27 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
         link.setAttribute('rel', 'noopener noreferrer');
         link.textContent = translate('Open in a new window');
         // The floating box brings its own colours; a host's container has the host's.
-        if (float && link.style) link.style.color = 'inherit';
+        if ((float || inline) && link.style) link.style.color = 'inherit';
         bar.appendChild(link);
     }
     bar.appendChild(closeButton);
-    panel.appendChild(bar);
+    if (!inline) panel.appendChild(bar);
     if (!options.message) panel.appendChild(body);
+
+    if (inline && panel.style && bar.style && body.style) {
+        Object.assign(panel.style, { display: 'flex', flexDirection: 'column', height: '100%' });
+        Object.assign(bar.style, {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: '8px',
+            flex: '0 0 36px',
+            padding: '0 8px',
+            font: '13px/1.3 system-ui, sans-serif',
+        });
+        if (closeButton.style) Object.assign(closeButton.style, { font: 'inherit', cursor: 'pointer' });
+        Object.assign(body.style, { flex: '1 1 0', minHeight: '0', overflow: 'hidden' });
+    }
 
     function withdrawPlay(): void {
         resumeHandler = null;
@@ -165,6 +183,7 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
         panel.remove?.();
         mount.removeAttribute?.(PANEL_OPEN_ATTR);
         float?.remove?.();
+        inline?.remove();
         onClose();
     }
 
@@ -178,7 +197,10 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
     closeButton.addEventListener('click', dismiss);
     // Only a key pressed INSIDE the panel: Escape anywhere else on the page is not about it.
     panel.addEventListener('keydown', event => {
-        if ((event as { key?: string } | undefined)?.key === 'Escape') dismiss();
+        const key = event as KeyboardEvent;
+        if (key.key !== 'Escape') return;
+        key.stopPropagation();
+        dismiss();
     });
     playButton.addEventListener('click', () => {
         const resume = resumeHandler;
@@ -191,11 +213,17 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
 
     return {
         body: () => body,
-        focus: () => panel.focus?.(),
+        place: inline?.place,
+        showFallback(visible) {
+            if (!inline || closed) return;
+            if (visible) panel.appendChild(bar);
+            else bar.remove?.();
+        },
+        focus: () => panel.focus?.({ preventScroll: !!inline }),
         close: requestClose,
         isClosed: () => closed,
         offerPlay(resume) {
-            if (closed) return;
+            if (closed || inline) return;
             resumeHandler = resume;
             status.textContent = translate('The browser paused the video. Press Play to continue.');
             playButton.hidden = false;

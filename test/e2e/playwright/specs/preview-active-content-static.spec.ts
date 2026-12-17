@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/auth.fixture';
+import { installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
 import {
     getPreviewFrame,
     gotoWorkarea,
@@ -8,19 +9,9 @@ import {
 } from '../helpers/workarea-helpers';
 
 /**
- * The static/PWA trust boundary (ADR-9999-02), against the BUILT static distribution.
- *
- * Static builds have no backend, so enabling author active content cannot use a capability
- * URL; the panel inlines the snapshot and loads it through `srcdoc` into an iframe sandboxed
- * WITHOUT `allow-same-origin`. These specs seed adversarial content — a script that tries to
- * read editor-origin sentinels through every sink PR ateeducacion/exelearning#48 named — and
- * assert, from outside the frame, that the script RUNS (the boundary is the origin, not a
- * filter) and that none of the sentinels becomes observable to it.
- *
- * Sentinels are disposable values created by the test in the editor origin; nothing here
- * touches user data.
+ * Verify the static/PWA build with disposable storage markers. The frame must
+ * isolate every page, even offline, and navigation must preserve that boundary.
  */
-
 const SENTINEL = 'capability-sentinel-' + 'x'.repeat(8);
 
 /**
@@ -29,6 +20,7 @@ const SENTINEL = 'capability-sentinel-' + 'x'.repeat(8);
  */
 const PROBE_COMPONENT_HTML = `
 <div id="custom-content">
+<audio id="local-sound" src="asset://9e3237a3-e3eb-47cf-a986-9e076c730471" preload="metadata"></audio>
 <script>
 (async () => {
     const r = {};
@@ -67,8 +59,18 @@ const PROBE_COMPONENT_HTML = `
 
 async function seedProject(page: import('@playwright/test').Page): Promise<void> {
     await page.evaluate(
-        ({ html }) => {
+        async ({ html }) => {
             const bridge = (window as any).eXeLearning.app.project._yjsBridge;
+            // One millisecond of mono PCM exercises the same blob transport as a large video.
+            const samples = atob('UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA==');
+            const blob = new Blob([Uint8Array.from(samples, char => char.charCodeAt(0))], { type: 'audio/wav' });
+            await bridge.assetManager.putAsset({
+                id: '9e3237a3-e3eb-47cf-a986-9e076c730471',
+                filename: 'quiet.wav',
+                mime: blob.type,
+                size: blob.size,
+                blob,
+            });
             const navigation = bridge.documentManager.getNavigation();
             const pageId = navigation.get(0).get('id');
             const blockId = bridge.structureBinding.createBlock(pageId, 'Probe');
@@ -106,23 +108,7 @@ async function plantSentinels(page: import('@playwright/test').Page): Promise<vo
     }, SENTINEL);
 }
 
-async function enableActiveContent(page: import('@playwright/test').Page): Promise<void> {
-    const warning = page.locator('#preview-active-content-button');
-    await expect(warning).toBeVisible();
-    await expect(warning).toHaveAttribute('aria-pressed', 'false');
-    await warning.click();
-    const modal = page.locator('#modalConfirm');
-    await expect(modal).toBeVisible();
-    // The dialog promises isolation, and nothing about running in the editor's origin.
-    await expect(modal).toContainText('isolated context');
-    await expect(modal).not.toContainText('cannot isolate');
-    await modal.getByRole('button', { name: 'Allow external scripts' }).click();
-    await expect(warning).toHaveAttribute('aria-pressed', 'true');
-}
-
-const OPAQUE_SANDBOX_TOKEN = 'allow-scripts';
-
-test.describe('Static preview trust boundary — opaque srcdoc on enable', () => {
+test.describe('Static browser preview isolation', () => {
     test.beforeEach(async ({ authenticatedPage: page, createProject }) => {
         const projectUuid = await createProject(page, 'Static preview isolation');
         await gotoWorkarea(page, projectUuid);
@@ -132,36 +118,38 @@ test.describe('Static preview trust boundary — opaque srcdoc on enable', () =>
         await plantSentinels(page);
     });
 
-    test('filters author active content by default', async ({ authenticatedPage: page }) => {
-        await page.locator('#head-bottom-preview').click();
-        await openPreviewPanel(page);
-        const frame = getPreviewFrame(page);
-        await frame.locator('#custom-content').waitFor({ state: 'attached' });
-
-        expect(await frame.locator('body').getAttribute('data-marker')).toBeNull();
-        expect(await frame.locator('body').getAttribute('data-handler')).toBeNull();
-        await expect(frame.locator('#probe-result')).toHaveCount(0);
-        // The filtered preview is the Service Worker one: a same-origin URL, no sandbox change.
-        const iframe = page.locator('#preview-iframe');
-        expect(await iframe.getAttribute('src')).toContain('/viewer/index.html');
-        expect(await iframe.getAttribute('sandbox')).toContain('allow-same-origin');
-        await expect(page.locator('#preview-active-content-button')).toHaveAttribute('aria-pressed', 'false');
-    });
-
-    test('enabling runs the author script in an opaque srcdoc document that cannot reach the editor', async ({
+    test('the shield describes the author script without changing the document', async ({
         authenticatedPage: page,
     }) => {
         await page.locator('#head-bottom-preview').click();
-        await openPreviewPanel(page);
-        await enableActiveContent(page);
-
-        // Transport: srcdoc, sandboxed without allow-same-origin, no URL at all.
+        const frame = getPreviewFrame(page);
+        await expect(frame.locator('body')).toHaveAttribute('data-marker', 'ran');
+        const warning = page.locator('#preview-active-content-button');
+        await expect(warning).toBeVisible();
+        await expect(warning).not.toHaveAttribute('aria-pressed');
         const iframe = page.locator('#preview-iframe');
-        await expect.poll(async () => Boolean(await iframe.getAttribute('srcdoc'))).toBe(true);
+        const initial = await iframe.getAttribute('src');
+        await warning.click();
+        const dialog = page.locator('#modalAlert');
+        await expect(dialog).toContainText('Author scripts');
+        await expect(dialog).toContainText('other sites');
+        await expect(page.locator('#modalConfirm')).toBeHidden();
+        await dialog.getByRole('button').last().click();
+        await expect(dialog).toBeHidden();
+        expect(await iframe.getAttribute('src')).toBe(initial);
+        expect(await frame.locator('body').evaluate(() => window.origin)).toBe('null');
+    });
+
+    test('runs scripts in an opaque document in the editor and an offline tab', async ({ authenticatedPage: page }) => {
+        await page.locator('#head-bottom-preview').click();
+        await openPreviewPanel(page);
+        const iframe = page.locator('#preview-iframe');
+        await expect(iframe).toHaveAttribute('src', /^data:text\/html/);
+        expect((await iframe.getAttribute('src'))?.length).toBeLessThan(2048);
         const sandbox = (await iframe.getAttribute('sandbox')) ?? '';
-        expect(sandbox).toContain(OPAQUE_SANDBOX_TOKEN);
+        expect(sandbox).toContain('allow-scripts');
         expect(sandbox).not.toContain('allow-same-origin');
-        expect(await iframe.evaluate(el => el.hasAttribute('src'))).toBe(false);
+        expect(await iframe.getAttribute('srcdoc')).toBeNull();
 
         // The author's code RUNS — script and inline handler alike. This is the point: the
         // boundary is the origin, not a filter.
@@ -190,6 +178,10 @@ test.describe('Static preview trust boundary — opaque srcdoc on enable', () =>
         // The provider embed is offered as a box with a button (the opaque origin
         // fails YouTube's embedder check); the raw iframe is gone. The child that does it
         // was inlined with the document: nothing is fetched from inside the frame.
+        await expect(frame.locator('#local-sound')).toHaveAttribute('src', /^blob:null\//);
+        await expect
+            .poll(() => frame.locator('#local-sound').evaluate((el: HTMLAudioElement) => el.duration))
+            .toBeGreaterThan(0);
         await expect(frame.locator('[data-exe-embed-facade]')).toHaveCount(1);
         await expect(frame.locator('#custom-youtube')).toHaveCount(0);
 
@@ -200,7 +192,23 @@ test.describe('Static preview trust boundary — opaque srcdoc on enable', () =>
             await frame.locator('#siteNav a', { hasText: 'Second page' }).click();
             await expect(frame.locator('#page-two-marker')).toBeVisible();
             expect((await iframe.getAttribute('sandbox')) ?? '').not.toContain('allow-same-origin');
-            expect(await iframe.evaluate(el => el.hasAttribute('srcdoc'))).toBe(true);
+            expect(await iframe.getAttribute('srcdoc')).toBeNull();
+
+            await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+            const opened = page.waitForEvent('popup');
+            await page.locator('#preview-extract-button').click();
+            const offlineTab = await opened;
+            const offlineFrame = offlineTab.frameLocator('iframe[sandbox]');
+            await expect(offlineFrame.locator('body')).toHaveAttribute('data-marker', 'ran');
+            expect(await offlineTab.evaluate(() => window.opener === null)).toBe(true);
+            expect(await offlineFrame.locator('html').evaluate(() => [window.origin, document.referrer])).toEqual([
+                'null',
+                '',
+            ]);
+            await expect
+                .poll(() => offlineFrame.locator('#local-sound').evaluate((el: HTMLAudioElement) => el.duration))
+                .toBeGreaterThan(0);
+            await offlineTab.close();
         } finally {
             await page.context().setOffline(false);
         }
@@ -208,31 +216,41 @@ test.describe('Static preview trust boundary — opaque srcdoc on enable', () =>
         // Pinned mode uses the same transport on the pinned frame.
         await page.locator('#preview-pin-button').click();
         const pinned = page.locator('#preview-pinned-iframe');
-        await expect.poll(async () => Boolean(await pinned.getAttribute('srcdoc'))).toBe(true);
+        await expect(pinned).toHaveAttribute('src', /^data:text\/html/);
+        await expect(page.frameLocator('#preview-pinned-iframe').locator('body')).toHaveAttribute('data-marker', 'ran');
         expect((await pinned.getAttribute('sandbox')) ?? '').not.toContain('allow-same-origin');
+        await expect(iframe).not.toHaveAttribute('src', /^data:text\/html/);
         await page.locator('#preview-unpin-button').click();
         await expect(page.locator('#previewsidenav')).toHaveClass(/active/);
 
-        // "Open in a new tab" never carries the unfiltered document: a srcdoc has no URL, so
-        // the tab shows the filtered Service Worker preview.
+        // The tab itself is trusted. Only its sandbox may contain the approved author document.
         const popupPromise = page.waitForEvent('popup');
         await page.locator('#preview-extract-button').click();
         const popup = await popupPromise;
-        await popup.waitForLoadState();
-        expect(popup.url()).toContain('/viewer/index.html');
-        await popup.locator('#custom-content').waitFor({ state: 'attached' });
-        expect(await popup.locator('body').getAttribute('data-marker')).toBeNull();
-        await popup.close();
+        const detached = popup.frameLocator('body > iframe[sandbox]');
+        await expect(detached.locator('body')).toHaveAttribute('data-marker', 'ran');
+        expect(await popup.evaluate(() => window.opener === null)).toBe(true);
+        expect(await popup.evaluate(() => document.referrer)).toBe('');
+        expect(await detached.locator('html').evaluate(() => document.referrer)).toBe('');
+        await expect(popup.locator('#custom-content')).toHaveCount(0);
+        expect(await detached.locator('html').evaluate(() => window.origin)).toBe('null');
+        expect(new URL(popup.url()).pathname).toMatch(/\/app\/preview(?:\.html)?$/);
+        await expect
+            .poll(() => detached.locator('#local-sound').evaluate((el: HTMLAudioElement) => el.duration))
+            .toBeGreaterThan(0);
+        await installProvider(popup);
+        await detached.locator('[data-exe-embed-facade] button').click();
+        await scriptedPlayerFrame(popup, '.exe-media-inline iframe');
+        await expect(popup.locator('.exe-media-panel__bar')).toHaveCount(0);
 
-        // Disabling returns to the Service Worker preview with the author code stripped.
-        const warning = page.locator('#preview-active-content-button');
-        await warning.click();
-        await page.locator('#modalConfirm').getByRole('button', { name: 'Block external scripts' }).click();
-        await expect(warning).toHaveAttribute('aria-pressed', 'false');
-        await expect.poll(async () => (await iframe.getAttribute('sandbox')) ?? '').toContain('allow-same-origin');
-        await expect.poll(async () => (await iframe.getAttribute('src')) ?? '').toContain('/viewer/index.html');
-        expect(await iframe.evaluate(el => el.hasAttribute('srcdoc'))).toBe(false);
-        await expect.poll(() => frame.locator('body').getAttribute('data-marker')).toBeNull();
+        await detached.locator('#siteNav a', { hasText: 'Second page' }).click();
+        await expect(detached.locator('#page-two-marker')).toBeVisible();
+        await expect(popup.locator('.exe-media-clip')).toHaveCount(0);
+        await expect(frame.locator('body')).toHaveAttribute('data-marker', 'ran');
+
+        await page.locator('#previewsidenavclose').click();
+        await expect(detached.locator('#page-two-marker')).toBeVisible();
+        await popup.close();
 
         // The stored project was never touched by any of this.
         const stored = await page.evaluate(() => {
@@ -249,24 +267,19 @@ test.describe('Static preview trust boundary — opaque srcdoc on enable', () =>
         expect(stored).toBe(PROBE_COMPONENT_HTML);
     });
 
-    test('an update not identified as local revokes the grant and unloads the opaque document', async ({
+    test('a remote update retires the previous snapshot and keeps the new one isolated', async ({
         authenticatedPage: page,
     }) => {
         await page.locator('#head-bottom-preview').click();
-        await openPreviewPanel(page);
-        await enableActiveContent(page);
         const iframe = page.locator('#preview-iframe');
-        await expect.poll(async () => Boolean(await iframe.getAttribute('srcdoc'))).toBe(true);
+        const body = getPreviewFrame(page).locator('body');
+        await expect(body).toHaveAttribute('data-marker', 'ran');
+        const before = await iframe.getAttribute('src');
+        const opened = page.waitForEvent('popup');
+        await page.locator('#preview-extract-button').click();
+        const tab = await opened;
+        await expect(tab.frameLocator('iframe[sandbox]').locator('body')).toHaveAttribute('data-marker', 'ran');
 
-        // A local (untagged) edit keeps the grant.
-        await page.evaluate(() => {
-            const bridge = (window as any).eXeLearning.app.project._yjsBridge;
-            bridge.documentManager.getMetadata().set('subtitle', 'local edit');
-        });
-        await expect(page.locator('#preview-active-content-button')).toHaveAttribute('aria-pressed', 'true');
-
-        // An update with a foreign origin (what an import or a remote provider would carry)
-        // revokes it, and the opaque document is dropped immediately — not at the next load.
         await page.evaluate(() => {
             const Y = (window as any).Y;
             const ydoc = (window as any).eXeLearning.app.project._yjsBridge.documentManager.ydoc;
@@ -274,8 +287,10 @@ test.describe('Static preview trust boundary — opaque srcdoc on enable', () =>
             scratch.getMap('metadata').set('injected', 'remote');
             Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(scratch), { remoteProviderStub: true });
         });
-        await expect(page.locator('#preview-active-content-button')).toHaveAttribute('aria-pressed', 'false');
-        await expect.poll(() => iframe.evaluate(el => el.hasAttribute('srcdoc'))).toBe(false);
-        await expect.poll(async () => (await iframe.getAttribute('sandbox')) ?? '').toContain('allow-same-origin');
+        await expect.poll(() => tab.isClosed()).toBe(true);
+        await expect.poll(() => iframe.getAttribute('src')).not.toBe(before);
+        await expect(body).toHaveAttribute('data-marker', 'ran');
+        expect(await body.evaluate(() => window.origin)).toBe('null');
+        await expect(iframe).not.toHaveAttribute('sandbox', /allow-same-origin/);
     });
 });

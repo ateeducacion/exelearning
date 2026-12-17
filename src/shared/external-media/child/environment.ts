@@ -21,11 +21,12 @@ export interface RuntimeWindow {
  *
  * Narrower than "the origin is opaque" on purpose: `file://` is opaque as well, and there
  * the embeds load fine, so treating it as sandboxed would replace working players with
- * links in a package opened from a folder. Two signals identify a sandbox:
+ * links in a package opened from a folder. The runtime checks for:
  *
  * - cookie access throws, which only a sandboxed document does;
  * - the origin is opaque although the document came over http(s), which no unsandboxed
- *   document can be.
+ *   document can be;
+ * - an opaque preview document. WebKit can return an empty cookie string there.
  */
 export function isSandboxedOpaque(win: RuntimeWindow): boolean {
     try {
@@ -35,8 +36,13 @@ export function isSandboxedOpaque(win: RuntimeWindow): boolean {
     }
     if (win.origin !== 'null') return false;
     try {
-        const protocol = new URL(win.location?.href ?? '').protocol;
-        return protocol === 'https:' || protocol === 'http:';
+        const url = new URL(win.location?.href ?? '');
+        return (
+            url.protocol === 'https:' ||
+            url.protocol === 'http:' ||
+            url.href === 'about:srcdoc' ||
+            url.protocol === 'data:'
+        );
     } catch {
         return false;
     }

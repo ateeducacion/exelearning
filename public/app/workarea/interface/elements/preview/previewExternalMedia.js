@@ -8,7 +8,7 @@
  *  - the CHILD goes into the snapshot, with one script tag in every HTML entry. There it
  *    turns each external embed into a box with a button;
  *  - the HOST is loaded into the editor page, which frames the snapshot, and shows what
- *    the button asks for in a panel beside the preview.
+ *    the button asks for within the preview frame’s bounds.
  *
  * The tag is the first thing in an entry's head: the child also gives a sandboxed document
  * the web storage it lacks, and the scripts that follow read storage as they load.
@@ -55,17 +55,17 @@ export async function fetchExternalMediaChild() {
  * The host, loaded into the editor page the first time an isolated preview needs it.
  * The bundle is a classic script that publishes `window.exeExternalMediaHost`.
  */
-export function loadExternalMediaHost() {
-    if (window.exeExternalMediaHost) return Promise.resolve(window.exeExternalMediaHost);
+export function loadExternalMediaHost(owner = window) {
+    if (owner.exeExternalMediaHost) return Promise.resolve(owner.exeExternalMediaHost);
     return new Promise((resolve, reject) => {
-        const script = document.createElement('script');
+        const script = owner.document.createElement('script');
         script.src = assetUrl(HOST_FILE);
-        script.onload = () => resolve(window.exeExternalMediaHost);
+        script.onload = () => resolve(owner.exeExternalMediaHost);
         script.onerror = () => {
             script.remove();
             reject(new Error('External media host is unavailable'));
         };
-        document.head.appendChild(script);
+        owner.document.head.appendChild(script);
     });
 }
 

@@ -13,7 +13,7 @@
  * (`event.source`), never by `event.origin` — an opaque origin is the string "null".
  */
 import { getProvider } from '../providers/registry';
-import { MEDIA_TYPE, PROTOCOL_VERSION, isMediaCommand, isMediaEvent } from './messages';
+import { MEDIA_TYPE, PROTOCOL_VERSION, isMediaCommand, isMediaEvent, type MediaSlot } from './messages';
 
 /** Upper bound on any time value, in seconds: ~277 hours. Rejects Infinity and NaN. */
 const MAX_TIME_SECONDS = 1_000_000;
@@ -59,13 +59,33 @@ function hasEnvelope(data: unknown, type: string): data is Record<string, unknow
     return isRecord(data) && data.type === type;
 }
 
+export function isMediaSlot(value: unknown): value is MediaSlot {
+    return (
+        isRecord(value) &&
+        isFiniteInRange(value.left, -65536, 65536) &&
+        isFiniteInRange(value.top, -65536, 65536) &&
+        isFiniteInRange(value.width, 1, 8192) &&
+        isFiniteInRange(value.height, 1, 8192)
+    );
+}
+
 /** Validate a content → host media command. */
 export function validateMediaCommand(data: unknown): boolean {
     if (!hasEnvelope(data, MEDIA_TYPE)) return false;
     if (data.v !== PROTOCOL_VERSION) return false;
     if (!isMediaCommand(data.action)) return false;
     switch (data.action) {
+        case 'place':
+            return isPlaybackId(data.playbackId) && isMediaSlot(data.slot);
         case 'open': {
+            if (
+                data.slot !== undefined &&
+                (data.passive !== true ||
+                    data.url !== undefined ||
+                    !isPlaybackId(data.playbackId) ||
+                    !isMediaSlot(data.slot))
+            )
+                return false;
             if (!(data.start === undefined || data.start === null || isTime(data.start))) return false;
             if (!hasValidPlaybackId(data)) return false;
             if (!(data.passive === undefined || typeof data.passive === 'boolean')) return false;

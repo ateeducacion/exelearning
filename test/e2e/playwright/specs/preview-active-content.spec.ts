@@ -6,6 +6,7 @@ import {
     openPreviewPanel,
     selectFirstPage,
     waitForAppReady,
+    useLegacyPreviewRuntime,
 } from '../helpers/workarea-helpers';
 
 const componentHtml = `
@@ -41,7 +42,70 @@ async function seedActiveContent(page: import('@playwright/test').Page): Promise
     );
 }
 
-test.describe('Preview trust boundary — default filtered state', () => {
+async function expectProjectPreserved(page: import('@playwright/test').Page): Promise<void> {
+    const integrity = await page.evaluate(
+        async ({ expectedHtml }) => {
+            const bridge = (window as any).eXeLearning.app.project._yjsBridge;
+            const navigation = bridge.documentManager.getNavigation();
+            const component = navigation.get(0).get('blocks').get(0).get('components').get(0);
+            const storedHtml = String(component.get('htmlContent'));
+            const exported = await (window as any).SharedExporters.quickExport(
+                'html5',
+                bridge.documentManager,
+                bridge.assetCache || null,
+                bridge.resourceFetcher || null,
+                {},
+                bridge.assetManager || null,
+            );
+            const files = (window as any).fflate.unzipSync(new Uint8Array(exported.data));
+            const indexHtml = new TextDecoder().decode(files['index.html']);
+            return {
+                storedUnchanged: storedHtml === expectedHtml,
+                exportHasComponentScript: indexHtml.includes('window.__customScriptExecuted = true'),
+                exportHasHeaderScript: indexHtml.includes('window.__customHeaderExecuted=true'),
+                exportHasFooterScript: indexHtml.includes('window.__customFooterExecuted=true'),
+            };
+        },
+        { expectedHtml: componentHtml },
+    );
+    expect(integrity).toEqual({
+        storedUnchanged: true,
+        exportHasComponentScript: true,
+        exportHasHeaderScript: true,
+        exportHasFooterScript: true,
+    });
+}
+
+test('browser preview isolates author content from the first paint without uploading a snapshot', async ({
+    authenticatedPage: page,
+    createProject,
+}) => {
+    await gotoWorkarea(page, await createProject(page, 'Browser preview'));
+    await waitForAppReady(page);
+    await selectFirstPage(page);
+    await seedActiveContent(page);
+
+    const uploads: string[] = [];
+    page.on('request', request => {
+        if (request.method() === 'POST' && request.url().includes('preview-snapshot')) uploads.push(request.url());
+    });
+    await page.locator('#head-bottom-preview').click();
+    const frame = getPreviewFrame(page);
+    await expect(frame.locator('body')).toHaveAttribute('data-marker', 'ran');
+    const iframe = page.locator('#preview-iframe');
+    await expect(iframe).toHaveAttribute('src', /^data:text\/html/);
+    await expect(iframe).toHaveAttribute('sandbox', /allow-scripts/);
+    await expect(iframe).not.toHaveAttribute('sandbox', /allow-same-origin/);
+    expect(await iframe.getAttribute('srcdoc')).toBeNull();
+    expect(await iframe.evaluate(element => (element as HTMLIFrameElement).contentDocument === null)).toBe(true);
+    expect(await frame.locator('body').evaluate(() => [window.origin, document.referrer])).toEqual(['null', '']);
+    await expect(page.locator('#preview-active-content-button')).toHaveAccessibleName(/about author scripts/i);
+    await expect(page.locator('#modalConfirm')).toBeHidden();
+    await expectProjectPreserved(page);
+    expect(uploads).toEqual([]);
+});
+
+test.describe('Legacy host without a runtime mode — default filtered state', () => {
     test('blocks author active content by default and never mutates project/export data', async ({
         authenticatedPage,
         createProject,
@@ -51,6 +115,7 @@ test.describe('Preview trust boundary — default filtered state', () => {
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
         await selectFirstPage(page);
+        await useLegacyPreviewRuntime(page);
         await seedActiveContent(page);
 
         await page.locator('#head-bottom-preview').click();
@@ -84,38 +149,7 @@ test.describe('Preview trust boundary — default filtered state', () => {
         await expect(warning).toHaveAttribute('aria-pressed', 'false');
         await expect(warning).toHaveAccessibleName(/disabled in the editor preview/i);
 
-        // Neither the stored Yjs doc nor a real export is touched by preview filtering.
-        const integrity = await page.evaluate(
-            async ({ expectedHtml }) => {
-                const bridge = (window as any).eXeLearning.app.project._yjsBridge;
-                const navigation = bridge.documentManager.getNavigation();
-                const component = navigation.get(0).get('blocks').get(0).get('components').get(0);
-                const storedHtml = String(component.get('htmlContent'));
-                const exported = await (window as any).SharedExporters.quickExport(
-                    'html5',
-                    bridge.documentManager,
-                    bridge.assetCache || null,
-                    bridge.resourceFetcher || null,
-                    {},
-                    bridge.assetManager || null,
-                );
-                const files = (window as any).fflate.unzipSync(new Uint8Array(exported.data));
-                const indexHtml = new TextDecoder().decode(files['index.html']);
-                return {
-                    storedUnchanged: storedHtml === expectedHtml,
-                    exportHasComponentScript: indexHtml.includes('window.__customScriptExecuted = true'),
-                    exportHasHeaderScript: indexHtml.includes('window.__customHeaderExecuted=true'),
-                    exportHasFooterScript: indexHtml.includes('window.__customFooterExecuted=true'),
-                };
-            },
-            { expectedHtml: componentHtml },
-        );
-        expect(integrity).toEqual({
-            storedUnchanged: true,
-            exportHasComponentScript: true,
-            exportHasHeaderScript: true,
-            exportHasFooterScript: true,
-        });
+        await expectProjectPreserved(page);
     });
 
     test('the enable dialog defaults to the safe action (social-engineering resistance)', async ({
@@ -127,6 +161,7 @@ test.describe('Preview trust boundary — default filtered state', () => {
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
         await selectFirstPage(page);
+        await useLegacyPreviewRuntime(page);
         // Content shaped like a social-engineering lure: instructions to click enable.
         await page.evaluate(() => {
             const bridge = (window as any).eXeLearning.app.project._yjsBridge;
@@ -163,7 +198,7 @@ test.describe('Preview trust boundary — default filtered state', () => {
     });
 });
 
-test.describe('Preview trust boundary — opaque-on-enable (web/server)', () => {
+test.describe('Legacy host without a runtime mode — opaque capability URLs', () => {
     test.beforeEach(async ({}, testInfo) => {
         skipInStaticMode(test, testInfo, 'Opaque snapshot needs the server capability routes');
     });
@@ -177,6 +212,7 @@ test.describe('Preview trust boundary — opaque-on-enable (web/server)', () => 
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
         await selectFirstPage(page);
+        await useLegacyPreviewRuntime(page);
         await seedActiveContent(page);
 
         await page.locator('#head-bottom-preview').click();
@@ -237,6 +273,9 @@ test.describe('Preview trust boundary — opaque-on-enable (web/server)', () => 
         await expect(facade).toHaveCount(1);
         await expect(facade).toContainText('www.youtube.com');
         await expect(frame.locator('#custom-youtube')).toHaveCount(0);
+
+        await page.locator('#previewsidenavclose').click();
+        await expect(iframe).toHaveAttribute('src', 'about:blank');
     });
 
     test('disabling returns to the filtered SW preview and revokes the capability URL', async ({
@@ -248,6 +287,7 @@ test.describe('Preview trust boundary — opaque-on-enable (web/server)', () => 
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
         await selectFirstPage(page);
+        await useLegacyPreviewRuntime(page);
         await seedActiveContent(page);
 
         await page.locator('#head-bottom-preview').click();
@@ -288,6 +328,7 @@ test.describe('Preview trust boundary — opaque-on-enable (web/server)', () => 
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
         await selectFirstPage(page);
+        await useLegacyPreviewRuntime(page);
         await seedActiveContent(page);
 
         await page.locator('#head-bottom-preview').click();
@@ -353,6 +394,7 @@ test.describe('Preview trust boundary — opaque-on-enable (web/server)', () => 
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
         await selectFirstPage(page);
+        await useLegacyPreviewRuntime(page);
         await seedActiveContent(page);
 
         await page.locator('#head-bottom-preview').click();

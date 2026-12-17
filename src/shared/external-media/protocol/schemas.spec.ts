@@ -10,6 +10,31 @@ describe('media commands', () => {
         expect(validateMediaCommand(media({ action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ' }))).toBe(true);
     });
 
+    it('accepts finite viewport slots only for identified passive providers', () => {
+        const slot = { left: -12, top: 0.5, width: 400, height: 236 };
+        const open = {
+            action: 'open',
+            passive: true,
+            playbackId: 'v1',
+            provider: 'youtube',
+            videoId: 'aqz-KE-bpKQ',
+            slot,
+        };
+        const move = { action: 'place', playbackId: 'v1', slot };
+        expect(validateMediaCommand(media(open))).toBe(true);
+        expect(validateMediaCommand(media(move))).toBe(true);
+        expect(validateMediaCommand(media({ ...open, passive: false }))).toBe(false);
+        expect(validateMediaCommand(media({ ...open, playbackId: undefined }))).toBe(false);
+        expect(validateMediaCommand(media({ ...move, playbackId: undefined }))).toBe(false);
+        expect(
+            validateMediaCommand(media({ ...move, action: 'open', passive: true, url: 'https://example.org/' })),
+        ).toBe(false);
+        for (const bad of [{ left: '50%' }, { top: Infinity }, { width: 0 }, { height: NaN }, { height: 9000 }]) {
+            expect(validateMediaCommand(media({ ...move, slot: { ...slot, ...bad } }))).toBe(false);
+            expect(validateMediaCommand(media({ ...open, slot: { ...slot, ...bad } }))).toBe(false);
+        }
+    });
+
     it('rejects a wrong protocol version', () => {
         expect(validateMediaCommand({ type: 'exe-media', v: 2, action: 'play' })).toBe(false);
     });

@@ -29,7 +29,7 @@ const ARTIFACT_NAMES = {
  * here leaves the machine.
  */
 const VIDEO = 'aqz-KE-bpKQ';
-const SANDBOX = 'allow-scripts allow-popups allow-forms';
+const SANDBOX = 'allow-scripts allow-forms allow-downloads';
 
 /**
  * What an author pastes: a provider's embed, one no provider of ours covers, and Canva's
@@ -76,6 +76,7 @@ ${
 
 const PAGES: Record<string, string> = {
     'content.html': CONTENT,
+    'reference.html': '<p>External reference</p>',
     // The same page as a host serves it to its frame: see the server below.
     'content.framed.html': CONTENT,
     // A top-level page in an opaque origin, the way a platform serves a package in its own tab.
@@ -144,6 +145,37 @@ function outside(page: Page): string[] {
     });
     return seen;
 }
+
+test('a package cannot open windows, but a reader can follow a web link', async ({ page, context }) => {
+    await page.goto(`${base}/host-inline.html`);
+    const body = content(page).locator('body');
+    await body.evaluate(node => {
+        const link = document.createElement('a');
+        link.id = 'external-link';
+        link.target = '_blank';
+        link.href = './reference.html';
+        link.textContent = 'Read more';
+        node.prepend(link);
+    });
+    const blocked = await body.evaluate(() => {
+        try {
+            return window.open('about:blank') === null;
+        } catch (error) {
+            // Firefox raises InvalidAccessError for a sandboxed window.open.
+            return error instanceof DOMException && ['InvalidAccessError', 'SecurityError'].includes(error.name);
+        }
+    });
+    expect(blocked).toBe(true);
+    const link = content(page).locator('#external-link');
+    await link.evaluate(node => (node as HTMLAnchorElement).click());
+    const opened = context.waitForEvent('page');
+    await link.click();
+    const tab = await opened;
+    await expect(tab).toHaveURL(`${base}/reference.html`);
+    expect(await tab.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
+    await tab.close();
+    expect(context.pages()).toEqual([page]);
+});
 
 test('the trusted player follows the slot and is clipped to the content frame', async ({ page }) => {
     await installProvider(page);

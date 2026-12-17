@@ -121,9 +121,12 @@ is refused) creates or replaces a snapshot from a ZIP and returns
 `GET /preview-snapshot/{previewId}/{path}` is authless and cookieless: the unguessable id
 and its lifetime are the whole credential. Embedding hosts implement the same contract on
 their own storage and test it against `test/fixtures/preview-policy/v1.json`. A host can
-restrict the sandbox further. Moodle omits `allow-presentation` and
-`allow-popups-to-escape-sandbox` and adds resource directives. The browser enforces
-both the iframe restrictions and the response CSP.
+restrict the sandbox further. Moodle omits `allow-presentation` and adds resource
+directives. The browser enforces both the iframe restrictions and the response CSP.
+
+Neither layer permits popups. In a viewer with the shared media host, a reader can
+still follow a web link in a new tab. The [link checks](external-media-vendoring.md#loading-them)
+run in the host. A directly opened package URL has no such host.
 
 Every response, 404s included, carries `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, the preview `Permissions-Policy` and

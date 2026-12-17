@@ -37,14 +37,14 @@ describe('previewSandbox', () => {
         expect(PREVIEW_SNAPSHOT_SANDBOX).not.toContain('allow-same-origin');
     });
 
-    it('grants scripts, forms and popups (content must stay functional)', () => {
-        for (const token of ['allow-scripts', 'allow-forms', 'allow-popups'] as const) {
+    it('grants scripts, forms and downloads for the package', () => {
+        for (const token of ['allow-scripts', 'allow-forms', 'allow-downloads'] as const) {
             expect(PREVIEW_SNAPSHOT_SANDBOX_TOKENS).toContain(token);
         }
     });
 
-    it('includes allow-popups-to-escape-sandbox, so a link opens an ordinary tab', () => {
-        expect(PREVIEW_SNAPSHOT_SANDBOX_TOKENS).toContain('allow-popups-to-escape-sandbox');
+    it('leaves new windows to the trusted viewer', () => {
+        expect(PREVIEW_SNAPSHOT_SANDBOX).not.toContain('allow-popups');
     });
 
     it('matches the client iframe sandbox attribute exactly (no drift)', () => {

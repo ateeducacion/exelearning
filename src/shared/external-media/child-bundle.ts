@@ -22,12 +22,14 @@
  */
 import { installMemoryStorage } from './child/storage';
 import { bootWhenReady, publishChild, startChild } from './child-entry';
+import { receiveLinkPort } from './links';
 
 declare const window: Record<string, unknown> & { document: unknown };
 
 if (typeof window !== 'undefined') {
     // Now, not when the document is ready: the scripts after this one read it as they load.
     installMemoryStorage(window);
+    if (window.origin === 'null' && window.parent !== window) receiveLinkPort(window as unknown as Window);
     const media = publishChild(window as never);
     bootWhenReady(window.document as never, () => startChild(window as never, media));
 }

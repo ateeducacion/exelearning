@@ -84,13 +84,13 @@ that decides. The runtime decides, never the content, and there is no fallback b
 rows.
 
 **The sandbox.** Every enabled preview is an iframe with `allow-scripts allow-forms
-allow-popups allow-downloads allow-presentation allow-popups-to-escape-sandbox` and never
+allow-downloads allow-presentation` and never
 `allow-same-origin`. `src/shared/security/previewSandbox.ts` owns the list; the client
 constant, the Electron module and the fixture host plugins copy
 (`test/fixtures/preview-policy/v1.json`) are each asserted equal to it, because the
 effective sandbox is the intersection of attribute and header.
-`allow-popups-to-escape-sandbox` lets a link the author wrote open an ordinary tab; that tab
-holds no editor credentials and is nothing the user could not open by hand.
+The sandbox blocks package popups. The trusted viewer handles HTTP(S) link requests
+only from the focused frame during user activation and opens a tab without an opener.
 
 **Capability snapshot (web/server; embedded hosts implement the same contract).**
 `POST /api/preview-snapshot` (authenticated, cross-site requests refused) creates or

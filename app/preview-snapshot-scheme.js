@@ -33,10 +33,8 @@ const SCHEME = 'preview';
 const SANDBOX_TOKENS = Object.freeze([
     'allow-scripts',
     'allow-forms',
-    'allow-popups',
     'allow-downloads',
     'allow-presentation',
-    'allow-popups-to-escape-sandbox',
 ]);
 
 /** Document types a browser executes script from; they carry the sandbox CSP (same set as the TS owner). */

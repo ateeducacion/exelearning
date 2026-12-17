@@ -28,21 +28,13 @@
  * present: its absence is what gives the document an opaque origin and severs
  * all access to the editor session, cookies, storage and the parent window.
  *
- * `allow-popups-to-escape-sandbox` is a deliberate addition (ADR-9999-02):
- * a link in the previewed content that opens a new tab must open an ordinary
- * one, or the page it leads to would inherit the sandbox and break. The tab is
- * a clean top-level context that holds no reference to the editor, and a
- * snapshot URL opened in it is sandboxed again by its own response header —
- * the escape grants nothing the user could not get by pasting the URL into a
- * new tab themselves.
+ * A package cannot open windows. The trusted viewer handles explicit link clicks.
  */
 export const PREVIEW_SNAPSHOT_SANDBOX_TOKENS = [
     'allow-scripts',
     'allow-forms',
-    'allow-popups',
     'allow-downloads',
     'allow-presentation',
-    'allow-popups-to-escape-sandbox',
 ] as const;
 
 /** The tokens joined for direct use in `sandbox` attributes and CSP. */

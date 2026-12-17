@@ -15,6 +15,7 @@
  * event stream, and each of those events is forwarded as a `timeupdate`.
  */
 import { type EmbedPolicy, mayShowProvider, resolveEmbedUrl } from '../host/url-policy';
+import { offerLinkPort } from '../links';
 import { MEDIA_TYPE, PROTOCOL_VERSION, type MediaSlot } from '../protocol/messages';
 import { getProvider, parseExternalMedia } from '../providers/registry';
 import { createMediaPanel, type MediaPanelOptions } from './panel';
@@ -162,6 +163,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     /** A panel that says what is not shown, and where else it is. Never a playback. */
     let notice: MediaSurface | null = null;
     let detached = false;
+    let links = offerLinkPort(options.inlineFrame);
 
     const session = createMediaSessionHost({
         contentWindow,
@@ -455,8 +457,11 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
      * page ever asks for a video of its own.
      */
     function onFrameLoad(): void {
+        if (detached) return;
+        links?.close();
+        links = offerLinkPort(options.inlineFrame);
         const current = session.current();
-        if (detached || !current) return;
+        if (!current) return;
         if (!current.loaded) {
             current.loaded = true;
             return;
@@ -471,6 +476,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
         detach() {
             if (detached) return;
             detached = true;
+            links?.close();
             win.removeEventListener('message', onWindowMessage);
             frame?.removeEventListener('load', onFrameLoad);
             discardPlayback();

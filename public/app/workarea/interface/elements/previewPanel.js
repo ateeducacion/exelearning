@@ -40,7 +40,8 @@ const DATA_URI_MIME_TYPES = {
     png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml',
     webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', bmp: 'image/bmp',
     woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
-    eot: 'application/vnd.ms-fontobject', css: 'text/css',
+    eot: 'application/vnd.ms-fontobject', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript',
+    html: 'text/html', htm: 'text/html', glb: 'model/gltf-binary', stl: 'model/stl',
     mp3: 'audio/mpeg', mp4: 'video/mp4', m4v: 'video/mp4', m4a: 'audio/mp4', webm: 'video/webm',
     ogg: 'audio/ogg', oga: 'audio/ogg', ogv: 'video/ogg', wav: 'audio/wav', vtt: 'text/vtt',
 };
@@ -1818,11 +1819,15 @@ export default class PreviewPanelManager {
     _inlineResources(html, files, assets) {
         // A relative fetch cannot reach a JSON iDevice template from the opaque page.
         if (assets) {
-            // Games and galleries keep media in hidden links and HTML-escaped JSON.
-            html = html.replace(/(\shref=["']|&quot;)((?:\.\.?\/)*content\/resources\/[^"'&<>]+)/gi,
+            // Some iDevices also store URLs in data attributes and escaped JSON.
+            html = html.replace(/(\s(?:href|src|data|data-model-src|data-magnifysrc)=["']|&quot;)((?:\.\.?\/)*content\/resources\/[^"'&<>]+)/gi,
                 (match, prefix, path) => {
                     // JSON iDevices can offer any packaged file for download. Ordinary document links open in the viewer.
-                    if (prefix !== '&quot;' && !/^(image|audio|video)\//.test(this._inlineMime(path))) return match;
+                    if (prefix !== '&quot;') {
+                        const mime = this._inlineMime(path);
+                        const embedded = !/^\shref/i.test(prefix);
+                        if (!/^(image|audio|video)\//.test(mime) && !(embedded && /^(text\/html|model\/)/.test(mime))) return match;
+                    }
                     const file = this._findFileContent(files, path);
                     return file ? prefix + this._inlineUrl(file, path, assets) : match;
                 },
@@ -1873,10 +1878,19 @@ export default class PreviewPanelManager {
                     if (assets && /^(?:\.\.?\/)*libs\/common\.js$/i.test(src)) {
                         content = 'window.MATHJAX_BASE_PATH=' + JSON.stringify(installedResource('app/common/exe_math')) + ';\n' + content;
                     }
+                    // Relative imports have no directory in a data document. Resolve packaged module siblings.
+                    const module = /\stype=["']module["']/i.test(match);
+                    if (module && assets) {
+                        const dir = src.slice(0, src.lastIndexOf('/') + 1);
+                        content = content.replace(/(\bfrom\s*["'])\.\/([\w.-]+\.m?js)(["'])/g, (original, prefix, name, suffix) => {
+                            const file = this._findFileContent(files, dir + name);
+                            return file ? prefix + this._inlineUrl(file, name, assets) + suffix : original;
+                        });
+                    }
                     // Escape </script> inside JS to prevent premature tag closing
                     const escaped = content.replace(/<\/script/gi, '<\\/script');
                     const safeSrc = src.replace(/\*\//g, '* /');
-                    return `<script>/* ${safeSrc} */\n${escaped}</script>`;
+                    return `<script${module ? ' type="module"' : ''}>/* ${safeSrc} */\n${escaped}</script>`;
                 }
                 return match;
             },

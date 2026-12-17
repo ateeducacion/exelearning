@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { INLINE_SLOT, PROTOCOL_VERSION } from '../../src/shared/external-media/protocol/messages';
 
 /** Bumped when the artifact set or its public API changes. */
-export const LIBRARY_VERSION = '1.2.0-pilot.1';
+export const LIBRARY_VERSION = '1.2.0-rc.1';
 
 /**
  * The wire protocol the child and host speak. A client whose adapter was written

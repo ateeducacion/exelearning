@@ -3183,7 +3183,7 @@ describe('PreviewPanelManager', () => {
   describe('opaque browser preview (web, embedded and static)', () => {
     const STATIC_RUNTIME = { mode: 'static', isEmbedded: false };
     const OPAQUE_SANDBOX =
-      'allow-scripts allow-forms allow-popups allow-downloads allow-presentation allow-popups-to-escape-sandbox';
+      'allow-scripts allow-forms allow-downloads allow-presentation';
     const snapshotFiles = () => ({
       'index.html': new TextEncoder().encode(
         '<html><head><link rel="stylesheet" href="theme/style.css"></head>' +
@@ -3601,6 +3601,41 @@ describe('PreviewPanelManager', () => {
       expect(result).toBe('<a href="exe-preview-asset:0" class="js-hidden">0</a><img src="exe-preview-asset:0">' + other);
       expect(assets.get(image).blob.type).toBe('image/png');
       expect(assets.size).toBe(1);
+    });
+
+    it('resolves active package subdocuments only in the opaque frame and keeps PDF handling separate', () => {
+      const assets = new Map();
+      const svg = new Uint8Array([0]);
+      const files = {
+        'content/resources/card.html': '<p>card</p>',
+        'content/resources/icon.svg': svg,
+        'content/resources/scene.glb': new Uint8Array([1]),
+        'content/resources/page.pdf': new Uint8Array([2]),
+      };
+      const original = '<iframe src="../content/resources/card.html"></iframe><object data="content/resources/icon.svg"></object>' +
+        '<span data-magnifysrc="content/resources/icon.svg" data-model-src="./content/resources/scene.glb"></span>' +
+        '<iframe src="content/resources/page.pdf"></iframe><a href="content/resources/card.html">Page</a>';
+      const html = manager._inlineResources(original, files, assets);
+      expect(html).toContain('<iframe src="exe-preview-asset:0">');
+      expect(html).toContain('data="exe-preview-asset:1"');
+      expect(html).toContain('data-magnifysrc="exe-preview-asset:1" data-model-src="exe-preview-asset:2"');
+      expect(html).toContain('<iframe src="content/resources/page.pdf">');
+      expect(html).toContain('<a href="content/resources/card.html">');
+      expect(Array.from(assets.values(), item => item.blob.type)).toEqual(['text/html', 'image/svg+xml', 'model/gltf-binary']);
+      expect(manager._inlineResources(original, files)).toBe(original);
+    });
+
+    it('keeps module scripts and resolves imports from the same package directory', () => {
+      const assets = new Map();
+      const files = {
+        'idevices/model/controller.js': "import { x } from './lib.js'; export {x} from './missing.js';",
+        'idevices/model/lib.js': 'export const x = 1;',
+      };
+      const html = manager._inlineResources('<script type="module" src="../idevices/model/controller.js"></script>', files, assets);
+      expect(html).toContain('<script type="module">');
+      expect(html).toContain("from 'exe-preview-asset:0'");
+      expect(html).toContain("from './missing.js'");
+      expect(assets.get(files['idevices/model/lib.js']).blob.type).toBe('text/javascript');
     });
 
     it('reuses the original object for repeated audio and video references', () => {

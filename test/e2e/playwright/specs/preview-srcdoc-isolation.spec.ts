@@ -92,8 +92,7 @@ navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.re
 });
 </script></body></html>`;
 
-const OPAQUE_SANDBOX =
-    'allow-scripts allow-forms allow-popups allow-downloads allow-presentation allow-popups-to-escape-sandbox';
+const OPAQUE_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-presentation';
 
 let server: Server;
 let base: string;

@@ -3,11 +3,9 @@
 // the effective sandbox of a framed document is the INTERSECTION of the CSP
 // directive and this attribute, so any divergence silently drops capabilities.
 // A drift test in previewSandbox.spec.ts enforces the equality.
-// `allow-popups-to-escape-sandbox` is deliberate (ADR-9999-02): a link in the
-// previewed content must open an ordinary tab, or the page it leads to would
-// inherit the sandbox.
+// Only the trusted host opens external links after a user action.
 const EMBEDDED_PREVIEW_SANDBOX =
-    'allow-scripts allow-forms allow-popups allow-downloads allow-presentation allow-popups-to-escape-sandbox';
+    'allow-scripts allow-forms allow-downloads allow-presentation';
 
 function sameOriginUrl(value, baseUrl = window.location.href) {
     if (typeof value !== 'string' || !value.trim()) throw new Error('Embedded preview URL is missing');

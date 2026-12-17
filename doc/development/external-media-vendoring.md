@@ -15,7 +15,10 @@ sandbox reaches every frame the package creates. Two scripts cooperate instead:
 - The **child** runs inside the package and acts only in a sandboxed document. It replaces
   each external `<iframe>` with a box of the same size and a button. It also gives the
   document an in-memory `localStorage` and `sessionStorage` where reading the real ones
-  throws.
+  throws. Each document gets a fresh store. A probe that tests only whether a write
+  succeeds (including the corpus `script-isolation` case) may report exposure. Check
+  that a value from the editor cannot be read in the course, and that writes never
+  reach the editor, a new tab or the next page.
 - The **host** runs on the trusted page. When the learner presses the button, the child
   asks over a private `MessageChannel`. The host checks its policy, builds the address
   from the provider registry and mounts a single player. It can put ordinary videos in
@@ -100,7 +103,7 @@ The host does **not** start itself. Attach it to the package frame before the fr
 
 ```html
 <div id="media"></div>
-<iframe id="package" sandbox="allow-scripts allow-popups allow-forms" src="…"></iframe>
+<iframe id="package" sandbox="allow-scripts allow-forms" src="…"></iframe>
 <script src=".../exe-external-media-host.min.js"></script>
 <script>
   const attached = window.exeExternalMediaHost.attach(document.getElementById('package'), {
@@ -112,6 +115,13 @@ The host does **not** start itself. Attach it to the package frame before the fr
   // attached.detach() when the frame goes away.
 </script>
 ```
+
+For an opaque frame without popup permission, the host also offers a port for
+web links. The child forwards a trusted click on `target="_blank"` or a Ctrl/Command
+click. Treat every message as untrusted. The host checks frame focus and transient
+user activation and accepts only HTTP(S) URLs without credentials. It opens them with
+`noopener,noreferrer`. Activation indicates a recent gesture, not approval of a
+particular URL. A package cannot call `window.open` directly.
 
 | Option | Meaning |
 |---|---|

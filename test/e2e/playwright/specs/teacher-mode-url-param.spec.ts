@@ -29,7 +29,7 @@ test.describe('Teacher Mode toggle (preview/export runtime)', () => {
         await gotoWorkarea(page, await createProject(page, 'Teacher Mode in the isolated preview'));
         await waitForAppReady(page);
         await page.locator('#head-bottom-preview').click();
-        const root = page.frameLocator('#preview-iframe').locator('html');
+        const root = page.frameLocator('#preview-iframe').locator('html#exe-index');
         await expect.poll(() => root.evaluate(() => (window as any).$exeExport?.teacherMode?._showToggler)).toBe(true);
         expect(await root.evaluate(() => window.origin)).toBe('null');
         await expect(root).not.toHaveClass(/mode-teacher/);

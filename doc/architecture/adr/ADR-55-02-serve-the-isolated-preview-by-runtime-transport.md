@@ -105,11 +105,11 @@ minutes idle, 8 hours at most, two per user, bounded by `MAX_UPLOAD_SIZE` and a 
 No resource directive is sent
 ([ADR-55-01](ADR-55-01-isolate-author-and-theme-scripts-in-browser-previews.md)).
 
-**Browser, including embedded editors and PWA.** Set the sandbox before loading a page through `srcdoc`.
-Inline styles, scripts, iDevice templates and small resources. For media and large assets,
-a one-use port sends the page and its blobs to the verified opaque frame, where the
-browser can create usable object URLs. Only the resources referenced on that page are
-sent. A detached preview uses a trusted static host with its own sandbox and no opener.
+**Browser, including embedded editors and PWA.** Set the sandbox before loading a small
+`data:` bootstrap with a fresh token. Inline styles, scripts, iDevice templates and small
+resources. The editor checks the sending window, opaque origin, token and port count.
+A one-use port sends the page and its referenced blobs to the frame, where the
+browser can create usable object URLs. A detached preview uses a trusted static host with its own sandbox and no opener.
 The host validates the requesting window, origin and message. A detached tab can keep
 using its snapshot after the side panel closes. The filtered viewer supports single media byte ranges.
 

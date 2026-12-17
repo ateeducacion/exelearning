@@ -19,16 +19,13 @@ async function getIframeUrl(page: import('@playwright/test').Page): Promise<stri
 }
 
 async function waitForIframeNavigation(page: import('@playwright/test').Page, previous: string): Promise<void> {
-    const html = page.frameLocator('#preview-iframe').locator('html');
-    await expect
-        .poll(
-            () =>
-                html.evaluate((root, before) => {
-                    return root.ownerDocument.location.href !== before && root.ownerDocument.readyState === 'complete';
-                }, previous),
-            { timeout: 15000 },
-        )
-        .toBe(true);
+    // Navigation can replace the execution context during the read. The bootstrap has no site menu.
+    const menu = page.frameLocator('#preview-iframe').locator('#siteNav a').first();
+    await expect(async () => {
+        const [url, state] = await menu.evaluate(() => [location.href, document.readyState]);
+        expect(url).not.toBe(previous);
+        expect(state).toBe('complete');
+    }).toPass({ timeout: 15000 });
 }
 
 test.describe('Search in preview - subpage navigation', () => {

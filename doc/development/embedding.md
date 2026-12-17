@@ -389,7 +389,7 @@ web/server user enables custom active content. One client, two servers. A host
 integration only needs to implement the create/replace/serve/delete lifecycle;
 `selfHostedPreviewSnapshotConfig()` shows the eXe-side shape. See
 [preview-architecture.md](preview-architecture.md) and
-[ADR-9999-02](../architecture/adr/ADR-9999-02-serve-the-isolated-preview-by-runtime-transport.md).
+[ADR-55-02](../architecture/adr/ADR-55-02-serve-the-isolated-preview-by-runtime-transport.md).
 
 ## YouTube "Error 153" and `referrerpolicy`
 

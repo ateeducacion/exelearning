@@ -701,7 +701,7 @@ export default class PreviewPanelManager {
                 // Skip system-originated updates (initial sync, etc.)
                 if (origin === 'system' || origin === 'initial') return;
 
-                // Revocation (ADR-9999-01): a positively identified LOCAL edit keeps the
+                // Revocation (ADR-55-01): a positively identified LOCAL edit keeps the
                 // active-content grant — the person who enabled is the one
                 // editing. Anything else (remote collaborator, import, unknown
                 // origin) revokes it, and any live opaque snapshot session is

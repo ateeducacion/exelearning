@@ -1,16 +1,16 @@
 ---
-id: ADR-9999-02
+id: ADR-55-02
 title: "Serve the isolated preview by the transport each runtime can isolate"
 status: Proposed
 date: 2026-12-14
-tracking_issue: 9999
+tracking_issue: 55
 deciders:
   - "@erseco"
 reviewers: []
 related:
-  prs: [2199, 2620]
-  changes: []
-  adrs: [ADR-9999-01, ADR-9999-03]
+  prs: [55, 2199, 2620]
+  changes: [55-browser-preview-isolation]
+  adrs: [ADR-55-01, ADR-55-03]
 supersedes: []
 superseded_by: []
 ai_assistance:
@@ -18,14 +18,14 @@ ai_assistance:
   model: "claude-fable-5-2, GPT-6"
 ---
 
-# ADR-9999-02: Serve the isolated preview by the transport each runtime can isolate
+# ADR-55-02: Serve the isolated preview by the transport each runtime can isolate
 
 ## Context
 
-Once a user enables author active content, the unfiltered snapshot has to run in an origin
+The interactive snapshot, including any imported theme, has to run in an origin
 that cannot reach the editor
-([ADR-9999-01](ADR-9999-01-filter-the-preview-by-default-and-isolate-enabled-author-content.md)).
-The default transport cannot deliver that: a frame sandboxed without `allow-same-origin` is
+([ADR-55-01](ADR-55-01-isolate-author-and-theme-scripts-in-browser-previews.md)).
+A frame sandboxed without `allow-same-origin` is
 never controlled by a Service Worker. eXeLearning runs in four shapes with different means:
 a web server, an editor embedded in an LMS or CMS, a static bundle or PWA with no backend,
 and the Electron desktop app, whose editor window holds a preload bridge to the main
@@ -71,13 +71,12 @@ preview, and what do the transports share so that they cannot drift apart?
 
 ## Decision
 
-| Runtime | Default | Enabled (`PREVIEW_TRANSPORTS`) |
+| Runtime | First preview | Interactive transport |
 |---|---|---|
-| Web / server | Service Worker, filtered | `self-hosted-opaque`: snapshot on eXe's capability URL |
-| Embedded in an LMS/CMS | Service Worker, filtered | `embedded-opaque`: snapshot on the host's capability routes |
-| Static bundle / PWA | Service Worker, filtered | `srcdoc-opaque`: one inlined document, no server |
-| Electron | Service Worker, filtered | `electron-opaque`: snapshot on `preview://{id}`, served by the main process |
-| Electron, preload without the bridge | Service Worker, filtered | `electron-blocked`: enabling is refused |
+| Browser with a declared server or static mode, including PWA and embedded editors | Opaque | `browser-opaque` loads a local document and referenced assets |
+| Legacy host without a mode | Filtered | `embedded-opaque` or `self-hosted-opaque` serves an authorized snapshot |
+| Electron with the bridge | Filtered | `electron-opaque` serves `preview://{id}` from the main process |
+| Electron without the bridge | Filtered | `electron-blocked` refuses activation |
 
 `resolvePreviewTransport()` in `public/app/utils/previewContentPolicy.js` is the only place
 that decides. The runtime decides, never the content, and there is no fallback between
@@ -92,7 +91,7 @@ effective sandbox is the intersection of attribute and header.
 The sandbox blocks package popups. The trusted viewer handles HTTP(S) link requests
 only from the focused frame during user activation and opens a tab without an opener.
 
-**Capability snapshot (web/server; embedded hosts implement the same contract).**
+**Legacy capability snapshot for servers and embedded hosts.**
 `POST /api/preview-snapshot` (authenticated, cross-site requests refused) creates or
 replaces a ZIP snapshot and returns `{ previewId, previewUrl }`; `DELETE` removes it; only
 its owner may do either. `GET /preview-snapshot/{id}/*` is authless and cookieless: the
@@ -104,15 +103,15 @@ so a snapshot URL opened on its own stays opaque; other files revalidate with an
 that includes a publish counter and accept single byte ranges. Snapshots live in memory: 30
 minutes idle, 8 hours at most, two per user, bounded by `MAX_UPLOAD_SIZE` and a file count.
 No resource directive is sent
-([ADR-9999-01](ADR-9999-01-filter-the-preview-by-default-and-isolate-enabled-author-content.md)).
+([ADR-55-01](ADR-55-01-isolate-author-and-theme-scripts-in-browser-previews.md)).
 
-**Static bundle and PWA.** Set the sandbox before loading a page through `srcdoc`.
+**Browser, including embedded editors and PWA.** Set the sandbox before loading a page through `srcdoc`.
 Inline styles, scripts, iDevice templates and small resources. For media and large assets,
 a one-use port sends the page and its blobs to the verified opaque frame, where the
 browser can create usable object URLs. Only the resources referenced on that page are
 sent. A detached preview uses a trusted static host with its own sandbox and no opener.
-Only the intended frame can request navigation and inert document display. Blocking
-author content closes these tabs. The filtered viewer supports single media byte ranges.
+The host validates the requesting window, origin and message. A detached tab can keep
+using its snapshot after the side panel closes. The filtered viewer supports single media byte ranges.
 
 **Electron.** `preview` is registered as a `standard`, `secure` scheme without Service
 Workers or CORS, so `preview://{id}` is an origin distinct from `app://localhost` by scheme
@@ -145,7 +144,7 @@ else the preview tries to open that is not an external link is denied. A preload
 
 ### Neutral
 
-- The default preview stays filtered in every runtime.
+- Desktop and legacy integrations retain filtered preview on first use.
 
 ## Risks
 

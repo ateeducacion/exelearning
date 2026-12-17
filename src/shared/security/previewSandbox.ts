@@ -15,7 +15,7 @@
  * `public/app/workarea/interface/elements/preview/EmbeddedPreviewSnapshot.js`)
  * so the two can never drift. It must stay free of node imports.
  *
- * The policy is the `sandbox` directive, on every scriptable type (ADR-9999-02).
+ * The policy is the `sandbox` directive, on every scriptable type (ADR-55-02).
  * It carries no resource directives: the boundary protects the editor from
  * author code and leaves the requests made from inside the opaque frame out of
  * scope: restricting `frame-src`/`connect-src` would break legitimate

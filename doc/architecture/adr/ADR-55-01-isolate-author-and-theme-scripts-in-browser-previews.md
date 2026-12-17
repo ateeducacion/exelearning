@@ -1,24 +1,24 @@
 ---
-id: ADR-9999-01
-title: "Filter the preview by default and run enabled author content in an opaque origin"
+id: ADR-55-01
+title: "Isolate author and theme scripts in browser previews"
 status: Proposed
 date: 2026-12-14
-tracking_issue: 9999
+tracking_issue: 55
 deciders:
   - "@erseco"
 reviewers: []
 related:
-  prs: [2199, 2620]
-  changes: []
-  adrs: [ADR-9999-02, ADR-9999-03]
+  prs: [55, 2199, 2620]
+  changes: [55-browser-preview-isolation]
+  adrs: [ADR-55-02, ADR-55-03]
 supersedes: []
 superseded_by: []
 ai_assistance:
-  tool: "Claude Code"
-  model: "claude-fable-5-2"
+  tool: "Claude Code and Codex"
+  model: "claude-fable-5-2 and GPT-6"
 ---
 
-# ADR-9999-01: Filter the preview by default and run enabled author content in an opaque origin
+# ADR-55-01: Isolate author and theme scripts in browser previews
 
 ## Context
 
@@ -33,20 +33,16 @@ bridge.
 
 ## Problem
 
-How does the preview keep author-controlled active content away from the editor so that
-the default stays as fast as it was, a user who chooses to run that content does not
-thereby expose the editor's origin in any runtime, and a runtime that cannot isolate says
-so instead of pretending to?
+How can a teacher run an interactive project, including its imported theme, without
+giving project code the editor's privileges?
 
 ## Decision drivers
 
-- The default preview stays on the Service Worker: no server round trip, no network.
-- No author JavaScript with the editor's origin, in any runtime, even after enabling.
-  Consent is a trust decision, not an origin boundary.
-- Fail closed: an isolating transport that cannot be established leaves the preview
-  filtered and says so. Never a silent same-origin fallback.
-- The policy applies to generated preview files only. Yjs data and saved exports are never
-  changed.
+- Keep interactive browser previews local so refreshing them requires no upload.
+- Treat author markup and project-provided theme files as untrusted across runtimes.
+- If isolation fails, the browser shows an error. A desktop or legacy integration can
+  keep displaying its filtered preview.
+- Preserve the original project and exported files.
 
 ## Options considered
 
@@ -55,14 +51,15 @@ so instead of pretending to?
 - **Filter by default, run same-origin after a confirmation.** Rejected: "to see this
   content, click enable" is the social-engineering path, and a dialog does not change what
   the code can reach once it runs.
-- **Isolate every refresh in every runtime.** Rejected for the default: every refresh
-  becomes an upload or a full inlining, paid by projects that carry no author script.
+- **Upload the whole project on each refresh.** Rejected for browser previews because
+  the editor already has local blobs and static deployments have no application server.
 - **Restrict the preview with resource directives (`script-src`, `frame-src`,
   `connect-src`).** Rejected: a script policy cannot separate official from author scripts
   in generated pages, and a frame or connect policy refuses the embeds authors legitimately
   use (H5P, maps, GeoGebra) while protecting nothing in scope. The editor is protected by
   the origin boundary, not by what the isolated document may fetch.
-- **Filter author content at its source, isolate by origin on request.** Chosen.
+- **Isolate the interactive browser preview from first render.** Chosen. Filter content
+  on trusted surfaces and retain explicit activation in desktop and legacy integrations.
 
 ## Evidence
 
@@ -80,9 +77,18 @@ so instead of pretending to?
 
 ## Decision
 
-### Default: author content is filtered at its source
+### Interactive browser preview
 
-The default preview keeps the Service Worker transport. Before generation, a parser-based
+The web, static and embedded browser editors declare a server or static runtime mode.
+They render scripts in an opaque document from the first preview. The shield reports
+author scripts. A theme script alone does not display the shield. Installation of an
+imported theme is a separate choice. Only a built-in theme can style the editing canvas.
+The isolated preview uses the selected theme, including project files. Each refresh
+retires the previous document and its message ports.
+
+### Trusted surfaces and filtered preview
+
+Print and the filtered preview use a built-in theme. Before generation, a parser-based
 policy removes **active** content from author-controlled fields only: scripts, inline `on*`
 handlers, `javascript:` and active `data:` URLs, `srcdoc`, `base`, `meta refresh`, HTML
 imports, `form action`, SVG scripts and handlers, active XML processing instructions and a
@@ -94,19 +100,19 @@ Every same-origin surface (Service Worker preview, the inlined fallback, print p
 built with this policy in every state: `createPreviewContentPolicy()` takes no runtime or
 project input, so nothing can loosen it.
 
-### Explicit activation switches the transport, never the policy
+### Desktop and legacy integrations without a browser mode
 
 When the filter removed something, the preview shows an indicator. Its dialog names the
 risk, focuses Cancel, and on confirmation records a grant for the current project in the
 current editor session. There are two trust states, `filtered` and `opaque-enabled`. In the
 second, the unfiltered snapshot is generated with a report-only policy and shown in a
 browser-enforced opaque origin by the transport the runtime can offer
-([ADR-9999-02](ADR-9999-02-serve-the-isolated-preview-by-runtime-transport.md)). If that
+([ADR-55-02](ADR-55-02-serve-the-isolated-preview-by-runtime-transport.md)). If that
 transport cannot be established the grant is dropped, the user is told, and the filtered
 preview stays. External video inside the isolated document is played by the editor page
-([ADR-9999-03](ADR-9999-03-play-external-media-on-the-trusted-host.md)).
+([ADR-55-03](ADR-55-03-play-external-media-on-the-trusted-host.md)).
 
-### The grant does not survive someone else's change
+### Revocation in transports that use a grant
 
 `shouldRevokeOnYdocUpdate(origin, documentManager, transaction)` keeps the grant only for
 an update positively identified as the author's own edit: the document's client id, an
@@ -134,14 +140,14 @@ model of published exports.
 
 ### Positive
 
-- The default preview costs what it did; isolation is opt-in and temporary.
+- Authors can test scripts and themes in the browser without approving each project.
 - No runtime runs author code with the editor's origin.
 
 ### Negative
 
-- The default's safety rests on a complete inventory of author-controlled fields plus the
-  filter. It is a sanitizer boundary; only the enabled path is an origin boundary.
-- While enabled, each refresh uploads or inlines the whole snapshot.
+- Trusted surfaces still depend on the filter covering every author-controlled field.
+- Refreshing creates a new snapshot. The browser sends the current page and its referenced
+  assets to the frame. Legacy transports can upload a complete snapshot.
 
 ### Neutral
 
@@ -160,9 +166,9 @@ model of published exports.
 
 - `public/app/utils/previewContentPolicy.test.js`, `PreviewDocumentAdapter.spec.ts`,
   `public/app/workarea/interface/elements/previewPanel.test.js`.
-- `test/e2e/playwright/specs/preview-active-content.spec.ts`: filtered default without
-  mutation, a dialog that defaults to the safe action, isolation on enable, revocation by a
-  remote-origin update.
+- `preview-active-content.spec.ts` checks first-render isolation in web mode and the
+  grant and revocation path for older hosts.
+- `preview-active-content-static.spec.ts` covers the shield, detached tabs and remote updates.
 
 ## Follow-up work
 

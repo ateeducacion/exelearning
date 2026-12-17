@@ -1,30 +1,30 @@
 ---
-id: ADR-9999-03
+id: ADR-55-03
 title: "Play external media on the trusted host of an isolated document"
 status: Proposed
 date: 2026-12-14
-tracking_issue: 9999
+tracking_issue: 55
 deciders:
   - "@erseco"
 reviewers: []
 related:
-  prs: [2199, 2620]
-  changes: []
-  adrs: [ADR-9999-01, ADR-9999-02]
+  prs: [55, 2199, 2620]
+  changes: [55-browser-preview-isolation]
+  adrs: [ADR-55-01, ADR-55-02]
 supersedes: []
 superseded_by: []
 ai_assistance:
-  tool: "Claude Code"
-  model: "claude-fable-5-2"
+  tool: "Claude Code and Codex"
+  model: "claude-fable-5-2 and GPT-6"
 ---
 
-# ADR-9999-03: Play external media on the trusted host of an isolated document
+# ADR-55-03: Play external media on the trusted host of an isolated document
 
 ## Context
 
 Author content that is not trusted is framed sandboxed and without `allow-same-origin`: in
 the editor's isolated preview
-([ADR-9999-02](ADR-9999-02-serve-the-isolated-preview-by-runtime-transport.md)) and by the
+([ADR-55-02](ADR-55-02-serve-the-isolated-preview-by-runtime-transport.md)) and by the
 host plugins that publish packages. A sandbox reaches into every frame nested in the
 document, so a provider's player embedded there has no origin of its own and does not play.
 A tab opened from the document is sandboxed as well unless the host allows otherwise, and a
@@ -111,9 +111,11 @@ dialects, which exist for YouTube and Vimeo; other providers are shown and not d
 moves from `src` to `data-exe-embed-src`, which no browser requests and the child reads.
 Every other frame (H5P, GeoGebra, maps, the package's own pages) is untouched.
 
-**The provider's page is the host's link.** The panel links to the canonical watch URL the
-registry builds. The box in the content names the provider instead, and shows the link
-itself only when no host answers. There is no message that opens an address.
+**Player controls and links.** Inline playback uses the provider's controls without an
+extra link or close bar. The separate panel can include its own controls. An independent
+link channel in `src/shared/external-media/links.ts` lets the host handle ordinary web
+links. The host checks frame focus and transient user activation and accepts only HTTP(S)
+URLs without credentials. A new tab has no opener. Activation alone cannot prove intent.
 
 **The released Interactive Video iDevice, unchanged.** On a sandboxed page whose
 interactive video is a YouTube one, `child/legacy-youtube.ts` stands in for YouTube's API

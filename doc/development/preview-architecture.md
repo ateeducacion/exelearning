@@ -11,14 +11,13 @@ render. The shield describes author scripts. It never grants access to the edito
 Theme-only projects do not show the shield. Installation of an imported style remains
 a separate decision.
 
-The original opt-in architecture and the shared media contract are documented in
-these records.
+The following decisions describe the browser preview, legacy transports and media player.
 
-- [ADR-9999-01](../architecture/adr/ADR-9999-01-filter-the-preview-by-default-and-isolate-enabled-author-content.md):
+- [ADR-55-01](../architecture/adr/ADR-55-01-isolate-author-and-theme-scripts-in-browser-previews.md):
   the trust boundary, activation and revocation;
-- [ADR-9999-02](../architecture/adr/ADR-9999-02-serve-the-isolated-preview-by-runtime-transport.md):
+- [ADR-55-02](../architecture/adr/ADR-55-02-serve-the-isolated-preview-by-runtime-transport.md):
   the transport each runtime uses;
-- [ADR-9999-03](../architecture/adr/ADR-9999-03-play-external-media-on-the-trusted-host.md):
+- [ADR-55-03](../architecture/adr/ADR-55-03-play-external-media-on-the-trusted-host.md):
   external video in an isolated document.
 
 ## Transports

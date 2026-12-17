@@ -409,7 +409,7 @@ export function canEnableActivePreviewContent() {
 }
 
 /**
- * Preview transports — one per row of the transport table (ADR-9999-02).
+ * Preview transports — one per row of the transport table (ADR-55-02).
  * The transport is decided by the runtime,
  * never by content, and there is no fallback between rows: a transport that
  * cannot deliver fails visibly. Every transport that can carry enabled author
@@ -441,7 +441,7 @@ export function resolvePreviewTransport(runtimeConfig) {
     return runtimeConfig?.isEmbedded ? PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE : PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE;
 }
 
-/** Trust states of the enable/disable machine (ADR-9999-01). */
+/** Trust states of the enable/disable machine (ADR-55-01). */
 export const PREVIEW_TRUST_STATES = Object.freeze({
     FILTERED: 'filtered',
     OPAQUE_ENABLED: 'opaque-enabled',
@@ -459,7 +459,7 @@ export function getActivePreviewTrustState(projectId, runtimeConfig) {
 }
 
 /**
- * Revocation rule under collaboration (ADR-9999-01).
+ * Revocation rule under collaboration (ADR-55-01).
  *
  * The grant survives only updates whose origin is POSITIVELY identified as a
  * local user action:

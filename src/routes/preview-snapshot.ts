@@ -1,5 +1,5 @@
 /**
- * Opaque preview snapshot routes (editor trust boundary — ADR-9999-02).
+ * Opaque preview snapshot routes (editor trust boundary — ADR-55-02).
  *
  * Two deliberately separate plugins:
  *

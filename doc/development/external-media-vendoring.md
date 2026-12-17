@@ -4,7 +4,7 @@ How a page that does not trust an eXeLearning package still shows the external v
 package embeds, and how a host plugin uses the code that does it without carrying a copy of
 its source. It applies to anything that frames a package without an origin: the host
 plugins, and eXeLearning's own isolated preview. The decision is
-[ADR-9999-03](../architecture/adr/ADR-9999-03-play-external-media-on-the-trusted-host.md).
+[ADR-55-03](../architecture/adr/ADR-55-03-play-external-media-on-the-trusted-host.md).
 
 ## How it works
 

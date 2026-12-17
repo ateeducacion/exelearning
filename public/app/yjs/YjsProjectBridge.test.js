@@ -8014,6 +8014,7 @@ describe('YjsProjectBridge', () => {
 
     beforeEach(() => {
       mockMetadata = {
+        doc: { transact: fn => fn() },
         get: mock(() => undefined),
         set: mock(() => undefined),
         observe: mock(() => undefined),
@@ -8150,6 +8151,51 @@ describe('YjsProjectBridge', () => {
       await bridge.generateScreenshotFromFirstPage();
 
       expect(mockMetadata.set).toHaveBeenCalledWith('screenshot', 'data:image/png;base64,fakeScreenshot');
+    });
+
+    it('stores the thumbnail as a system update without clearing edits made during capture', async () => {
+      const doc = new window.Y.Doc();
+      const metadata = doc.getMap('metadata');
+      const origins = [];
+      doc.on('update', (_update, origin) => origins.push(origin));
+      bridge.documentManager = { getMetadata: () => metadata, markClean: vi.fn() };
+      window.SharedExporters = {
+        generatePreviewForSW: async () => ({
+          success: true,
+          files: { 'index.html': new TextEncoder().encode('<html><body>sample</body></html>') },
+        }),
+      };
+      bridge._captureHtmlAsScreenshot = async () => {
+        metadata.set('title', 'Still unsaved');
+        return 'data:image/png;base64,thumbnail';
+      };
+
+      try {
+        await bridge.generateScreenshotFromFirstPage();
+        expect(metadata.get('screenshot')).toBe('data:image/png;base64,thumbnail');
+        expect(origins).toEqual([null, 'system']);
+        expect(bridge.documentManager.markClean).not.toHaveBeenCalled();
+      } finally {
+        doc.destroy();
+      }
+    });
+
+    it('keeps a custom screenshot selected during automatic capture', async () => {
+      bridge.documentManager = { getMetadata: () => mockMetadata };
+      window.SharedExporters = {
+        generatePreviewForSW: async () => ({
+          success: true,
+          files: { 'index.html': new TextEncoder().encode('<html><body>sample</body></html>') },
+        }),
+      };
+      bridge._captureHtmlAsScreenshot = async () => {
+        mockMetadata.get = () => 'data:image/png;base64,custom';
+        return 'data:image/png;base64,thumbnail';
+      };
+
+      await bridge.generateScreenshotFromFirstPage();
+
+      expect(mockMetadata.set).not.toHaveBeenCalled();
     });
 
     it('inlines CSS link tags as style tags in the HTML passed to capture', async () => {

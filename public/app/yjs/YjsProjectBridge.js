@@ -3386,13 +3386,9 @@ class YjsProjectBridge {
 
       // Capture screenshot using html2canvas in a hidden iframe
       const dataUrl = await this._captureHtmlAsScreenshot(htmlString);
-      if (dataUrl) {
-        metadata.set('screenshot', dataUrl);
-        // Re-mark as clean: screenshot is auto-generated metadata, not a user edit,
-        // so it should not trigger "unsaved changes" guards on navigation
-        if (this.documentManager?.markClean) {
-          this.documentManager.markClean();
-        }
+      if (dataUrl && this.documentManager?.getMetadata() === metadata && !metadata.get('screenshot')) {
+        // Completing a thumbnail must not reload the preview or clear intervening edits.
+        metadata.doc.transact(() => metadata.set('screenshot', dataUrl), 'system');
         Logger.log('[YjsProjectBridge] Auto-generated screenshot from first page');
       }
     } catch (error) {

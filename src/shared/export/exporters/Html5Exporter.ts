@@ -614,9 +614,7 @@ export class Html5Exporter extends BaseExporter {
      * Add the re-editable ODE `content.xml` to the package, unless
      * `shipsEditableSource` says this export omits it.
      *
-     * Single source of truth shared by the HTML5 ZIP export and the Service
-     * Worker preview so both decide identically whether the output stays
-     * re-importable. During preview the file is registered through `addFile`,
+     * The HTML5 ZIP and preview share this decision. Preview registers the file through `addFile`,
      * so it is automatically listed in `libs/elpx-manifest.js` when a
      * download-source-file iDevice is present.
      */
@@ -637,6 +635,7 @@ export class Html5Exporter extends BaseExporter {
     async generateForPreview(
         options?: Html5ExportOptions,
         keepNative?: PreviewAssetSink,
+        pagePaths?: Map<string, string>,
     ): Promise<Map<string, ArrayBuffer>> {
         const files = new Map<string, ArrayBuffer>();
 
@@ -733,6 +732,7 @@ export class Html5Exporter extends BaseExporter {
                 // Use unique filenames from the map (handles collisions)
                 const uniqueFilename = pageFilenameMap.get(page.id) || 'page.html';
                 const filename = i === 0 ? 'index.html' : `html/${uniqueFilename}`;
+                pagePaths?.set(page.id, filename);
                 pageEntries.push({ filename, html, page, index: i });
             }
 

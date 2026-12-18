@@ -72,6 +72,12 @@ page. Only embedded websites retain a page port. Their child documents can
 request known HTML entries under the initial site directory. No request can
 select a host URL or open a filesystem path. Close ports on replacement.
 
+Open at the first page. Preserve the reader's page and fragment when
+moving the panel or opening an independent tab. On refresh use the
+exporter's page IDs to follow renames and moves. A new editor selection
+takes precedence. Fall back to the first page if the old page is gone.
+Replacing the project retires all of its views.
+
 Keep `app://`, normal file operations and navigation policy in Electron.
 Open `app://localhost/app/preview.html` without the editor preload. Only
 the editor entry point in its own main frame can use guarded IPC. Keep Node

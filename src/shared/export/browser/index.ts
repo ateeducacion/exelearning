@@ -809,6 +809,7 @@ export function createPrintPreviewExporter(
 export interface PreviewFilesResult {
     success: boolean;
     files?: Record<string, ArrayBuffer | Blob>;
+    pagePaths?: Map<string, string>;
     error?: string;
     activeContentReport?: PreviewContentReport;
 }
@@ -883,6 +884,7 @@ export async function generatePreviewFiles(
         const media: Record<string, Blob> = {};
         const getBlob =
             (options?.nativeMedia || options?.nativeImages) && assetManager?.getBlobForExport?.bind(assetManager);
+        const pagePaths = new Map<string, string>();
         const filesMap = await exporter.generateForPreview(
             exportOptions,
             getBlob
@@ -899,6 +901,7 @@ export async function generatePreviewFiles(
                       return true;
                   }
                 : undefined,
+            pagePaths,
         );
         const files = Object.assign(Object.fromEntries(filesMap), media);
 
@@ -907,6 +910,7 @@ export async function generatePreviewFiles(
         return {
             success: true,
             files,
+            pagePaths,
             activeContentReport: activeContentReportOf(document),
         };
     } catch (error) {

@@ -199,7 +199,10 @@ test.describe('Static browser preview isolation', () => {
             await page.locator('#preview-extract-button').click();
             const offlineTab = await opened;
             const offlineFrame = offlineTab.frameLocator('iframe[sandbox]');
+            await expect(offlineFrame.locator('#page-two-marker')).toBeVisible();
+            await offlineFrame.locator('#siteNav a').first().click();
             await expect(offlineFrame.locator('body')).toHaveAttribute('data-marker', 'ran');
+            await expect(frame.locator('#page-two-marker')).toBeVisible();
             expect(await offlineTab.evaluate(() => window.opener === null)).toBe(true);
             expect(await offlineFrame.locator('html').evaluate(() => [window.origin, document.referrer])).toEqual([
                 'null',
@@ -217,13 +220,17 @@ test.describe('Static browser preview isolation', () => {
         await page.locator('#preview-pin-button').click();
         const pinned = page.locator('#preview-pinned-iframe');
         await expect(pinned).toHaveAttribute('src', /^data:text\/html/);
-        await expect(page.frameLocator('#preview-pinned-iframe').locator('body')).toHaveAttribute('data-marker', 'ran');
+        await expect(page.frameLocator('#preview-pinned-iframe').locator('#page-two-marker')).toBeVisible();
         expect((await pinned.getAttribute('sandbox')) ?? '').not.toContain('allow-same-origin');
         await expect(iframe).not.toHaveAttribute('src', /^data:text\/html/);
         await page.locator('#preview-unpin-button').click();
         await expect(page.locator('#previewsidenav')).toHaveClass(/active/);
 
-        // The tab itself is trusted. Only its sandbox may contain the approved author document.
+        await expect(frame.locator('#page-two-marker')).toBeVisible();
+        await frame.locator('#siteNav a').first().click();
+        await expect(frame.locator('body')).toHaveAttribute('data-marker', 'ran');
+
+        // The tab itself is trusted. Only its sandbox may contain the author document.
         const popupPromise = page.waitForEvent('popup');
         await page.locator('#preview-extract-button').click();
         const popup = await popupPromise;

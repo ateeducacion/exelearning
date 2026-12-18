@@ -39,6 +39,22 @@ function isCustomTheme(theme) {
     return Boolean(theme && (theme.isUserTheme || theme.type !== 'base'));
 }
 
+// A filename can change or be reused when the author moves, renames or deletes a page.
+function refreshedPage(previous, selection, pagePaths) {
+    if (!previous?.page) return;
+    if (selection !== previous.selection && pagePaths.has(selection)) {
+        return { path: pagePaths.get(selection) };
+    }
+    const { page } = previous;
+    for (const [id, path] of previous.pagePaths) {
+        if (path === page.path) {
+            const next = pagePaths.get(id);
+            return next && { ...page, path: next };
+        }
+    }
+    return page;
+}
+
 export default class PreviewPanelManager {
     constructor() {
         // DOM Elements - Slide-out panel
@@ -69,14 +85,10 @@ export default class PreviewPanelManager {
         this.refreshDebounceTimer = null;
         this.refreshDebounceDelay = 500; // 500ms debounce for responsive updates
 
-        // Store unsubscribe function for Yjs observers
         this._unsubscribeStructure = null;
         this._onYdocUpdate = null;
-
-        // Detached tabs keep their own immutable file maps when the panel closes.
+        this._preview = null;
         this._inlinedTabs = new Map();
-        this._inlinedFiles = null;
-        this._inlinedCurrentPage = null;
         this._isolationGeneration = 0;
 
         // External media in the opaque preview: the child bundle's source, read once, and
@@ -91,8 +103,8 @@ export default class PreviewPanelManager {
     init() {
         this.bindEvents();
         this.applyViewport();
-        this.subscribeToChanges();
         this.resetToDefaultState();
+        this.subscribeToChanges();
         Logger.log('[PreviewPanel] Initialized');
     }
 
@@ -108,6 +120,7 @@ export default class PreviewPanelManager {
 
         const workarea = document.getElementById('workarea');
         workarea?.setAttribute('data-preview-pinned', 'false');
+        this._unsubscribeChanges();
         this._endOpaquePreview();
     }
 
@@ -215,18 +228,19 @@ export default class PreviewPanelManager {
         this._previewMessage = async (event, tab) => {
             if (event.data === 'exe-preview-tab-ready' && event.origin === location.origin) {
                 const pending = this._inlinedTabs.get(event.source);
-                if (pending) {
+                if (pending && !pending.frame && !event.source.closed) {
                     clearTimeout(pending.timeout);
-                    this._mountInlinedTab(event.source, pending.files);
+                    this._mountInlinedTab(event.source, pending);
                 }
                 return;
             }
             const frame = tab?.frame ?? (this.isPinned ? this.pinnedIframe : this.iframe);
             if (!event.source || event.source !== frame?.contentWindow || event.origin !== 'null') return;
             const host = frame.ownerDocument.defaultView;
-            if (tab && !this._inlinedTabs.has(host)) return;
-            const files = tab?.files ?? this._inlinedFiles;
-            if (!files) return;
+            if (tab && this._inlinedTabs.get(host) !== tab) return;
+            const viewer = tab ?? this._preview;
+            if (!viewer) return;
+            const { files, page } = viewer;
             const opensFile = event.data?.type === 'exe-blob-open-document' || event.data?.type === 'exe-download-elpx';
             if (opensFile && !host.navigator.userActivation?.isActive) return;
 
@@ -250,7 +264,7 @@ export default class PreviewPanelManager {
 
             // Handle document open requests from the inlined preview iframe
             if (event.data?.type === 'exe-blob-open-document' && typeof event.data.href === 'string') {
-                const targetPath = this._packageEntry(event.data.href, tab?.page ?? this._inlinedCurrentPage)?.path;
+                const targetPath = this._packageEntry(event.data.href, page?.path)?.path;
                 const fileContent = targetPath && Object.hasOwn(files, targetPath) && files[targetPath];
                 if (fileContent) {
                     // Browsers require activation on the opening tab. Desktop delegates local windows to the editor.
@@ -396,33 +410,35 @@ export default class PreviewPanelManager {
             }
 
             if (event.data?.type === 'exe-blob-navigate' && typeof event.data.href === 'string') {
-                const entry = this._packageEntry(event.data.href, tab?.page ?? this._inlinedCurrentPage);
-                if (entry) this._loadInlinedPage(entry.path, tab, entry.url);
+                const { href } = event.data;
+                if (href.startsWith('#')) {
+                    // A native anchor changes the isolated location without replacing the document.
+                    viewer.page = { ...page, url: new URL(href, page.url ?? 'https://preview.invalid/') };
+                    return;
+                }
+                const entry = this._packageEntry(href, page?.path);
+                if (entry) this._loadInlinedPage(entry, viewer);
             }
         };
         window.addEventListener('message', this._previewMessage, { signal });
     }
 
-    /**
-     * Subscribe to Yjs changes for auto-refresh
-     * Uses both structure changes and ydoc.on('update') to capture ALL changes
-     * including text edits in iDevices, titles, and collaborative updates
-     */
+    _unsubscribeChanges() {
+        this._unsubscribeStructure?.();
+        this._observedDoc?.off('update', this._onYdocUpdate);
+        this._unsubscribeStructure = null;
+        this._observedDoc = null;
+        this._onYdocUpdate = null;
+    }
+
     subscribeToChanges() {
-        // Idempotent: init() calls this before a project may be loaded (the
-        // interface is built before the Yjs bridge is ready), so it returns
-        // early then. open()/refresh() call it again once the project exists.
-        // Guard against double-subscription on those later calls.
-        if (this._onYdocUpdate) return;
-
         const project = eXeLearning?.app?.project;
-        if (!project?._yjsEnabled || !project._yjsBridge) {
-            Logger.log('[PreviewPanel] Yjs not enabled, auto-refresh disabled');
-            return;
-        }
-
-        const bridge = project._yjsBridge;
+        const bridge = project?._yjsBridge;
+        if (!project?._yjsEnabled || !bridge) return;
         const documentManager = bridge.documentManager;
+        if (this._observedDoc && this._observedDoc === documentManager?.ydoc) return;
+        if (this._observedDoc) this._endOpaquePreview();
+        this._unsubscribeChanges();
 
         // 1. Subscribe to structure changes (pages, blocks, components add/remove)
         this._unsubscribeStructure = bridge.onStructureChange(() => {
@@ -565,9 +581,9 @@ export default class PreviewPanelManager {
             this.showLoadingState();
             return true;
         }
-        if (!this._inlinedFiles) return false;
+        if (!this._preview) return false;
         if (window.exeExternalMediaHost) this._attachMediaHost(window.exeExternalMediaHost);
-        this._loadInlinedPage('index.html');
+        this._loadInlinedPage(this._preview.page);
         return true;
     }
 
@@ -584,8 +600,9 @@ export default class PreviewPanelManager {
         this._isolationGeneration++;
         clearTimeout(this.refreshDebounceTimer);
         this._refreshRequested = false;
-        this._inlinedFiles = null;
-        this._inlinedCurrentPage = null;
+        this.isLoading = false;
+        this.hideLoadingState();
+        this._preview = null;
         this._detachMediaHost();
         this._updateActiveContentIndicator(null);
         for (const frame of [this.iframe, this.pinnedIframe]) {
@@ -597,12 +614,12 @@ export default class PreviewPanelManager {
     }
 
     async refresh() {
+        this.subscribeToChanges();
         if (this.isLoading) {
             this._refreshRequested = true;
             return;
         }
 
-        this.subscribeToChanges();
         this.isLoading = true;
         this.showLoadingState();
         const generation = this._isolationGeneration;
@@ -614,20 +631,25 @@ export default class PreviewPanelManager {
             }
             const files = await this._prepareOpaqueMedia(result.files, generation);
             if (generation !== this._isolationGeneration) return;
-            this._inlinedFiles = files;
+            const { pagePaths = new Map() } = result;
+            const selection = eXeLearning.app.project.structure?.getSelectNodeNavId?.();
+            const page = refreshedPage(this._preview, selection, pagePaths);
+            this._preview = { files, pagePaths, selection };
             this._updateActiveContentIndicator(result.activeContentReport);
-            this._loadInlinedPage('index.html');
+            this._loadInlinedPage(page && Object.hasOwn(files, page.path) ? page : undefined);
         } catch (error) {
             if (generation !== this._isolationGeneration) return;
             Logger.error('[PreviewPanel] Error generating preview:', error);
             this._clearPanel();
             this.showError(error.message);
         } finally {
-            this.isLoading = false;
-            this.hideLoadingState();
-            if (this._refreshRequested && this._isPreviewVisible()) {
-                this._refreshRequested = false;
-                await this.refresh();
+            if (generation === this._isolationGeneration) {
+                this.isLoading = false;
+                this.hideLoadingState();
+                if (this._refreshRequested && this._isPreviewVisible()) {
+                    this._refreshRequested = false;
+                    await this.refresh();
+                }
             }
         }
     }
@@ -635,11 +657,14 @@ export default class PreviewPanelManager {
     async _prepareOpaqueMedia(generatedFiles, generation) {
         let host;
         try {
-            this._mediaChildSource ??= await fetchExternalMediaChild();
+            const child = this._mediaChildSource ?? await fetchExternalMediaChild();
+            if (generation !== this._isolationGeneration) return generatedFiles;
             host = await loadExternalMediaHost();
             if (generation !== this._isolationGeneration) return generatedFiles;
+            this._mediaChildSource = child;
             this._attachMediaHost(host);
         } catch (error) {
+            if (generation !== this._isolationGeneration) return generatedFiles;
             Logger.warn('[PreviewPanel] External media is unavailable in the isolated preview:', error);
             this._detachMediaHost();
             return generatedFiles;
@@ -723,14 +748,9 @@ export default class PreviewPanelManager {
         });
     }
 
-    /**
-     * Load a specific page of the inlined preview.
-     * Resolves the page from the stored files map, inlines resources,
-     * injects the navigation handler and loads the page in its frame.
-     * @param {string} pagePath - Path to the page (e.g., 'index.html', 'html/page2.html')
-     */
-    _loadInlinedPage(pagePath, tab, url) {
-        const files = tab?.files ?? this._inlinedFiles;
+    _loadInlinedPage(position = { path: 'index.html' }, viewer = this._preview) {
+        const { path: pagePath, url } = position;
+        const files = viewer?.files;
         if (!files || !Object.hasOwn(files, pagePath) || !isHtmlEntry(pagePath)) {
             Logger.error('[PreviewPanel] No files available for inlined preview navigation');
             return;
@@ -742,8 +762,7 @@ export default class PreviewPanelManager {
             return;
         }
 
-        if (tab) tab.page = pagePath;
-        else this._inlinedCurrentPage = pagePath;
+        viewer.page = position;
         const assets = new Map();
         html = this._inlineResources(html, files, assets, pagePath);
         html = this._replacePdfEmbedsWithLinks(html, files, pagePath);
@@ -754,7 +773,7 @@ export default class PreviewPanelManager {
             this._inlineUrl(files[name], name, assets);
             images.push([name, assets.get(files[name]).index]);
         }
-        this.injectHtmlToIframe(html, tab?.frame, assets, { page: pagePath, images, url });
+        this.injectHtmlToIframe(html, viewer.frame, assets, { page: pagePath, images, url });
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
     }
@@ -769,6 +788,9 @@ export default class PreviewPanelManager {
     _injectInlinedNavigationHandler(html) {
         const script = `<script>
 (function() {
+    window.addEventListener('hashchange', function() {
+        window.parent.postMessage({ type: 'exe-blob-navigate', href: location.hash || '#' }, '*');
+    });
     document.addEventListener('click', function(e) {
         var link = e.target.closest('a[href]');
         if (!link) return;
@@ -1021,7 +1043,7 @@ export default class PreviewPanelManager {
     }
 
     // PDF.js runs in its own trusted tab. Only rewrite PDFs present in this export.
-    _replacePdfEmbedsWithLinks(html, files = this._inlinedFiles, page) {
+    _replacePdfEmbedsWithLinks(html, files, page) {
         const replace = (original, _pre, _q, src) => {
             if (!this._findFileContent(files, src, page)) return original;
             const rawName = src.split('/').pop()?.split(/[?#]/)[0] || 'document.pdf';
@@ -1053,18 +1075,20 @@ export default class PreviewPanelManager {
 
     /** The outer window is trusted. Only its sandboxed frame receives author markup. */
     extractToNewTab() {
-        if (!this._inlinedFiles) return;
+        if (!this._preview) return;
         const desktop = location.protocol === 'app:';
         const win = window.open(desktop ? '/app/preview.html' : '', '_blank');
         if (!win) return;
+        // Capture at the click, not when the detached shell eventually signals readiness.
+        const tab = { files: this._preview.files, page: this._preview.page };
+        this._inlinedTabs.set(win, tab);
         if (!desktop && navigator.onLine === false) {
             win.opener = null;
-            this._mountInlinedTab(win, this._inlinedFiles);
+            this._mountInlinedTab(win, tab);
             return;
         }
         // A missing shell or a tab closed before it responds must not retain an entire export.
-        const timeout = setTimeout(() => this._inlinedTabs.delete(win), 30000);
-        this._inlinedTabs.set(win, { files: this._inlinedFiles, timeout });
+        tab.timeout = setTimeout(() => this._inlinedTabs.delete(win), 30000);
         if (desktop) return;
         // Suppress the incoming referrer on the first navigation.
         const link = win.document.createElement('a');
@@ -1073,14 +1097,14 @@ export default class PreviewPanelManager {
         link.click();
     }
 
-    _mountInlinedTab(win, files) {
+    _mountInlinedTab(win, tab) {
         const doc = win.document;
         const panel = doc.getElementById('preview-media');
         if (!panel && doc.URL !== 'about:blank') {
             this._inlinedTabs.delete(win);
             return;
         }
-        this._inlinedTabs.set(win, null);
+
         doc.documentElement.lang = document.documentElement.lang;
         doc.title = _('Preview');
         const frame = doc.createElement('iframe');
@@ -1093,20 +1117,20 @@ export default class PreviewPanelManager {
         doc.body.append(frame);
         if (doc.activeElement === doc.body) frame.focus({ preventScroll: true });
 
-        const tab = { frame, files };
+        tab.frame = frame;
         const receive = event => this._previewMessage(event, tab);
         win.addEventListener('message', receive);
         let media;
         win.addEventListener('pagehide', () => {
             win.removeEventListener('message', receive);
-            this._inlinedTabs.delete(win);
+            if (this._inlinedTabs.get(win) === tab) this._inlinedTabs.delete(win);
             cancelPreviewDocument(frame);
             media?.detach();
         }, { once: true });
-        this._loadInlinedPage('index.html', tab);
+        this._loadInlinedPage(tab.page, tab);
         if (!panel) return;
         loadExternalMediaHost(win).then(host => {
-            if (!this._inlinedTabs.has(win)) return;
+            if (win.closed || this._inlinedTabs.get(win) !== tab) return;
             media = host.attach(frame, { panel, inline: true, strings: externalMediaHostStrings(), policy: { strict: true } });
         }).catch(error => Logger.warn('[PreviewPanel] External media unavailable in preview tab:', error));
     }
@@ -1195,18 +1219,7 @@ export default class PreviewPanelManager {
      * Cleanup resources
      */
     destroy() {
-        // Unsubscribe from structure changes
-        if (this._unsubscribeStructure) {
-            this._unsubscribeStructure();
-            this._unsubscribeStructure = null;
-        }
-
-        // Unsubscribe from ydoc updates
-        if (this._onYdocUpdate) {
-            this._observedDoc?.off('update', this._onYdocUpdate);
-            this._observedDoc = null;
-            this._onYdocUpdate = null;
-        }
+        this._unsubscribeChanges();
 
         this._events?.abort();
         this._endOpaquePreview();

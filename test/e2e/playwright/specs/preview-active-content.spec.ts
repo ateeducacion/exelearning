@@ -169,3 +169,75 @@ test('a failed export clears the previous document and can retry locally', async
     await page.evaluate(() => (window as any).eXeLearning.app.interface.previewButton.getPanel().refresh());
     await expect(frame.locator('body')).toHaveAttribute('data-marker', 'ran');
 });
+
+test('keeps a nested page and its anchor across edits while detached readers navigate independently', async ({
+    authenticatedPage: page,
+    createProject,
+}) => {
+    await gotoWorkarea(page, await createProject(page, 'Preview navigation'));
+    await waitForAppReady(page);
+    await selectFirstPage(page);
+    const lesson = await page.evaluate(() => {
+        const bridge = (window as any).eXeLearning.app.project._yjsBridge;
+        const binding = bridge.structureBinding;
+        const home = bridge.documentManager.getNavigation().get(0).get('id');
+        const section = binding.addPage('Section', home).id;
+        const lesson = binding.addPage('Lesson', section).id;
+        const text = (id: string, htmlContent: string) =>
+            binding.createComponent(id, binding.createBlock(id, 'Text'), 'text', { htmlContent });
+        text(home, '<a id="lesson-link" href="html/lesson.html?nav=true#intro">Lesson</a>');
+        text(lesson, '<a id="intro" href="#answer">Answer</a><p id="answer">Forty-two</p>');
+        return lesson;
+    });
+
+    await page.locator('#head-bottom-preview').click();
+    const frame = getPreviewFrame(page);
+    await frame.locator('#lesson-link').click();
+    await frame.locator('#intro').click();
+    await expect.poll(() => frame.locator('#answer').evaluate(() => location.hash)).toBe('#answer');
+
+    const detach = async () => {
+        const popup = page.waitForEvent('popup');
+        await page.locator('#preview-extract-button').click();
+        const tab = await popup;
+        const reader = tab.frameLocator('body > iframe[sandbox]');
+        await expect(reader.locator('#answer')).toBeVisible();
+        expect(
+            await reader
+                .locator('#answer')
+                .evaluate(() => [window.origin, location.hash, new URLSearchParams(location.search).get('nav')]),
+        ).toEqual(['null', '#answer', 'true']);
+        return { tab, reader };
+    };
+    const first = await detach();
+    await first.reader.locator('#siteNav a').first().click();
+    await expect(first.reader.locator('#lesson-link')).toBeVisible();
+    const second = await detach();
+
+    await page.evaluate(id => {
+        const project = (window as any).eXeLearning.app.project;
+        const binding = project._yjsBridge.structureBinding;
+        project.renamePageViaYjs(id, 'Renamed');
+        binding.createComponent(id, binding.createBlock(id, 'Edit'), 'text', {
+            htmlContent: '<p id="edit">Unsaved</p>',
+        });
+    }, lesson);
+    await expect(frame.locator('#edit')).toHaveText('Unsaved');
+    await expect(frame.locator('#siteNav a', { hasText: 'Renamed' })).toHaveCount(1);
+    expect(await frame.locator('#answer').evaluate(() => location.hash)).toBe('#answer');
+    await expect(second.reader.locator('#edit')).toHaveCount(0);
+
+    await page.evaluate(
+        id => (window as any).eXeLearning.app.project._yjsBridge.structureBinding.deletePage(id),
+        lesson,
+    );
+    await expect(frame.locator('#lesson-link')).toBeVisible();
+    expect(await frame.locator('#lesson-link').evaluate(() => location.hash)).toBe('');
+    await page.locator('#previewsidenavclose').click();
+    await expect(first.reader.locator('#lesson-link')).toBeVisible();
+    await expect(second.reader.locator('#answer')).toBeVisible();
+    await first.reader.locator('#lesson-link').click();
+    await expect(first.reader.locator('#intro')).toBeVisible();
+    await first.tab.close();
+    await second.tab.close();
+});

@@ -2019,6 +2019,24 @@ describe('Html5Exporter', () => {
     });
 
     describe('generateForPreview', () => {
+        it('records the actual preview paths of nested pages with duplicate titles', async () => {
+            const pages = [
+                samplePages[0],
+                { ...samplePages[1], title: 'Sound' },
+                { ...samplePages[1], title: 'Sound', id: 'nested', parentId: samplePages[1].id, order: 2 },
+            ];
+            exporter = new Html5Exporter(new MockDocument({}, pages), resources, assets, zip);
+            const paths = new Map<string, string>();
+            const files = await exporter.generateForPreview(undefined, undefined, paths);
+
+            expect([...paths]).toEqual([
+                [pages[0].id, 'index.html'],
+                [pages[1].id, 'html/sound.html'],
+                ['nested', 'html/sound-2.html'],
+            ]);
+            for (const [id, path] of paths) expect(decodePreviewFile(files.get(path))).toContain(`<main id="${id}"`);
+        });
+
         it('should generate preview files as a Map', async () => {
             const files = await exporter.generateForPreview();
 

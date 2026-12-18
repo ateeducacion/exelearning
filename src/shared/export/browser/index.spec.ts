@@ -141,6 +141,7 @@ it('resolves preview math from the editor bundle and shares its renderer with pr
         expect(loaded).toEqual(['/school/app/common/LatexPreRenderer.js']);
         const preview = await generatePreviewFiles(project, null, null, assets);
         expect(preview.files?.['index.html']).toBeInstanceOf(ArrayBuffer);
+        expect(preview.pagePaths?.get('home')).toBe('index.html');
         expect(loaded.slice(1)).toEqual([
             '/school/app/common/LatexPreRenderer.js',
             '/school/app/common/exe_math/tex-mml-svg.js',

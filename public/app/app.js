@@ -193,12 +193,15 @@ export default class App {
         await this.runCustomJavaScriptCode();
     }
 
-    // Older builds stored preview files in a worker at the editor root or under viewer/ (#2429).
+    // Keep while supported upgrades can come directly from builds that registered preview-sw.js (#2429).
     async retirePreviewWorker() {
         try {
             if (!navigator.serviceWorker?.getRegistrations) return;
-            const base = new URL(this.runtimeConfig?.embeddingConfig?.basePath || '.', location.href);
-            const root = base.pathname.replace(/\/+$/, '') + '/';
+            // Legacy registrations resolved explicit paths, even '.', from the origin.
+            const configured = this.runtimeConfig?.embeddingConfig?.basePath;
+            const base = configured ? new URL(configured, location.origin) : new URL('.', location.href);
+            if (base.origin !== location.origin) return;
+            const root = (base.pathname + '/').replace(/\/{2,}/g, '/');
             for (const registration of await navigator.serviceWorker.getRegistrations()) {
                 const scope = new URL(registration.scope);
                 if (scope.origin !== location.origin || ![root, root + 'viewer/', '/'].includes(scope.pathname)) continue;

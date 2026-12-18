@@ -1650,6 +1650,24 @@ describe('App utility methods', () => {
 
     afterEach(() => vi.unstubAllGlobals());
 
+    it.each([
+      ['assets/static', ['/assets/static/']],
+      ['.', ['/']],
+      [undefined, ['/course/editor/']],
+      [origin + '/assets//static///', ['/assets/static/']],
+      ['https://other.invalid/assets/static', []],
+    ])('targets only the legacy installation for basePath %s on a nested page', async (basePath, expected) => {
+      vi.stubGlobal('location', new URL('/course/editor/index.php', origin));
+      appInstance.runtimeConfig = { embeddingConfig: { basePath } };
+      const roots = ['/', '/assets/static/', '/course/editor/', '/course/editor/assets/static/'];
+      const registrations = roots.map(root => registration(root + 'viewer/', root + 'preview-sw.js'));
+      vi.stubGlobal('navigator', { serviceWorker: { getRegistrations: async () => registrations } });
+
+      await appInstance.retirePreviewWorker();
+
+      expect(roots.filter((_, i) => registrations[i].unregister.mock.calls.length)).toEqual(expected);
+    });
+
     it('retires old preview workers without touching the offline worker or another installation', async () => {
       const current = '/editor/preview-sw.js?v=4.0.6';
       const registrations = [
@@ -1659,12 +1677,13 @@ describe('App utility methods', () => {
         registration('/editor/', '/editor/service-worker.js'),
         registration('/other/viewer/', '/other/preview-sw.js'),
         registration('/editor/', current, worker('/editor/service-worker.js')),
+        { ...registration('/editor/', current), installing: worker('/editor/service-worker.js') },
         registration('/editor/misc/', current),
       ];
       appInstance.runtimeConfig = { embeddingConfig: { basePath: '/editor' } };
       vi.stubGlobal('navigator', { serviceWorker: { getRegistrations: async () => registrations } });
       await appInstance.retirePreviewWorker();
-      expect(registrations.map(r => r.unregister.mock.calls.length)).toEqual([1, 1, 1, 0, 0, 0, 0]);
+      expect(registrations.map(r => r.unregister.mock.calls.length)).toEqual([1, 1, 1, 0, 0, 0, 0, 0]);
     });
 
     it('does not depend on service worker access or permission to list registrations', async () => {

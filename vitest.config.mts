@@ -46,7 +46,6 @@ export default defineConfig({
             'public/app/**/*.test.js',
             'public/libs/**/*.test.js',
             'public/files/perm/idevices/**/*.test.js',
-            'public/preview-sw.test.js',
         ],
 
         // Exclude legacy code

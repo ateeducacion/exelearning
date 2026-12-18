@@ -78,10 +78,15 @@ the editor entry point in its own main frame can use guarded IPC. Keep Node
 integration off, context isolation and renderer sandboxing on.
 
 Retire the preview worker and the HTTP and Electron preview protocols.
-The narrow upgrade check in `public/app/app.js` unregisters an old editor
-preview worker. The separate installed PWA worker remains. Published courses
-still need HTTP responses with a sandbox policy, a host access decision and
-efficient delivery of large files.
+The upgrade check in `public/app/app.js` uses the original registration
+rules. An explicit editor base is relative to the origin. Otherwise the
+page directory is the base. Retire only registrations whose scope and
+workers all belong to this editor's old preview. Keep the migration until
+every supported direct upgrade path, including dormant installations,
+has passed through a release containing it. The PWA worker remains.
+
+Published courses still need HTTP responses with a sandbox policy, a host
+access decision and efficient delivery of large files.
 
 ## Consequences
 

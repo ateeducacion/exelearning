@@ -9,7 +9,7 @@ export function cancelPreviewDocument(frame) {
     pending.get(frame)?.();
 }
 
-export function loadPreviewDocument(frame, html, assets, page, images) {
+export function loadPreviewDocument(frame, html, assets, { page, images, url } = {}) {
     cancelPreviewDocument(frame);
     const sandbox = frame.getAttribute('sandbox');
     if (!assets || !sandbox || sandbox.split(/\s+/).some(token => !PREVIEW_SANDBOX.split(' ').includes(token))) {
@@ -61,7 +61,11 @@ export function loadPreviewDocument(frame, html, assets, page, images) {
     };
     pending.set(frame, cancel);
     owner.addEventListener('message', respond);
-    // The exported runtime reads location.search. A data URL also renders its query as text.
+    // Only forward reader state. The nested loader owns frame/page and the preview owns teacher mode.
+    const params = new URLSearchParams({ 'exe-teacher': '1' });
+    for (const key of ['q', 'nav', 'exe-presentation']) {
+        if (url?.searchParams.has(key)) params.set(key, url.searchParams.get(key));
+    }
     frame.src = 'data:text/html;charset=utf-8,' + encodeURIComponent(String.raw`<!doctype html><body hidden><script>
     (() => {
         if (window.origin !== 'null' || parent === window) return;
@@ -74,11 +78,12 @@ export function loadPreviewDocument(frame, html, assets, page, images) {
             script.textContent = data.render;
             document.body.appendChild(script);
         };
-        const index = Number(location.hash.slice(1));
-        const page = new URL(location.href).searchParams.get('page') ?? undefined;
-        parent.postMessage(location.hash ? { index, page } : '${token}', '*', [port2]);
+        const params = new URLSearchParams(location.search);
+        const index = Number(params.get('frame'));
+        const page = params.get('page') ?? undefined;
+        parent.postMessage(params.has('frame') ? { index, page } : '${token}', '*', [port2]);
     })();
-    </script>`).replaceAll("'", '%27') + '?exe-teacher=1';
+    </script>`).replaceAll("'", '%27') + '?' + params + (url?.hash ?? '');
 }
 
 // Keep the loader URL small and independent of page size. Only the opaque frame runs this
@@ -88,7 +93,7 @@ const render = String.raw`(() => {
     document.open();
     const urls = [];
     const url = i => urls[i] ??= blobs[i] instanceof Blob
-        ? URL.createObjectURL(blobs[i]) : location.href + '#' + i;
+        ? URL.createObjectURL(blobs[i]) : location.href.split('?')[0] + '?frame=' + i;
     // Each nested document must mint URLs in its own opaque origin.
     if (blobs.includes(null)) {
         addEventListener('message', event => {
@@ -105,12 +110,13 @@ const render = String.raw`(() => {
             if (ref.origin === 'https://preview.invalid') return { path: decodeURIComponent(ref.pathname.slice(1)), hash: ref.hash };
         } catch {}
     }
-    if (location.hash) {
+    if (new URLSearchParams(location.search).has('frame')) {
         addEventListener('click', event => {
             const ref = relative(event.target.closest('a')?.getAttribute('href'));
             if (event.defaultPrevented || !ref || !/\.x?html?$/i.test(ref.path)) return;
             const next = new URL(location.href);
             next.searchParams.set('page', ref.path);
+            next.hash = ref.hash;
             event.preventDefault();
             location.assign(next);
         });

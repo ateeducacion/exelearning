@@ -154,6 +154,8 @@ test.describe('Search in preview - subpage navigation', () => {
         // wait for an actual URL change + page load rather than element visibility.
         await waitForIframeNavigation(page, urlBeforeFirstClick);
 
+        const highlight = iframe.locator('mark.exe-client-search-result').first();
+        await expect(highlight).toHaveText('SEARCHTERM');
         const bodyAfterClick = await iframe.locator('body').innerText();
         expect(bodyAfterClick).not.toContain('File not found');
         expect(bodyAfterClick).not.toContain('Cannot GET');
@@ -184,6 +186,7 @@ test.describe('Search in preview - subpage navigation', () => {
             // Wait for iframe to navigate to the second search result page
             await waitForIframeNavigation(page, urlBeforeSecondClick);
 
+            await expect(highlight).toHaveText('SEARCHTERM');
             const bodyAfterClick2 = await iframe.locator('body').innerText();
             expect(bodyAfterClick2).not.toContain('File not found');
             expect(bodyAfterClick2).not.toContain('404');

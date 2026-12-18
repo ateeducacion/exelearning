@@ -57,7 +57,7 @@ describe('isolated preview document', () => {
         const child = vi.fn(page => page === 'site/next.html' ? { html: 'Next', page, blobs: [] } : undefined);
         const entries = new Map(assets);
         entries.set('site/index.html', { index: 1, child });
-        loadPreviewDocument(iframe, html, entries, 'index.html', [['image.png', 0]]);
+        loadPreviewDocument(iframe, html, entries, { page: 'index.html', images: [['image.png', 0]] });
         request(iframe, ticket(iframe), port);
         const reply = { postMessage: vi.fn(), close: vi.fn() };
         const send = (index, page, ports = [reply]) => port.onmessage({ data: { index, page }, ports });

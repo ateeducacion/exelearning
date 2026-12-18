@@ -1786,14 +1786,21 @@ describe('PreviewPanelManager', () => {
       const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
       const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
       await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' }, previewWindow);
-      expect(loadSpy).toHaveBeenCalledWith('html/p2.html', undefined);
+      expect(loadSpy).toHaveBeenCalledWith('html/p2.html', undefined, expect.objectContaining({ pathname: '/html/p2.html' }));
     });
 
-    it('resolves a search result to its HTML entry before looking it up', async () => {
-      const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
-      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
-      await dispatch({ type: 'exe-blob-navigate', href: '../index.html?q=test#answer', currentPage: 'html/p2.html' }, previewWindow);
-      expect(loadSpy).toHaveBeenCalledWith('index.html', undefined);
+    it('resolves the HTML entry separately from reader state and reserves the loader parameters', async () => {
+      const frame = mockElements['preview-iframe'];
+      const previewWindow = stubPreviewWindow(frame);
+      manager._inlinedCurrentPage = 'html/p2.html';
+      const href = '../index.html?q=caf%C3%A9+con+leche&nav=false&exe-presentation=1&frame=2&page=a&exe-teacher=0&print=1#answer';
+      await dispatch({ type: 'exe-blob-navigate', href }, previewWindow);
+      expect(manager._inlinedCurrentPage).toBe('index.html');
+      const url = new URL(frame.src);
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        'exe-teacher': '1', q: 'café con leche', nav: 'false', 'exe-presentation': '1',
+      });
+      expect(url.hash).toBe('#answer');
     });
 
     it('ignores a malformed href', async () => {

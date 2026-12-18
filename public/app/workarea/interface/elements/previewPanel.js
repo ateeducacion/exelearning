@@ -250,7 +250,7 @@ export default class PreviewPanelManager {
 
             // Handle document open requests from the inlined preview iframe
             if (event.data?.type === 'exe-blob-open-document' && typeof event.data.href === 'string') {
-                const targetPath = this._packagePath(event.data.href, tab?.page ?? this._inlinedCurrentPage);
+                const targetPath = this._packageEntry(event.data.href, tab?.page ?? this._inlinedCurrentPage)?.path;
                 const fileContent = targetPath && Object.hasOwn(files, targetPath) && files[targetPath];
                 if (fileContent) {
                     // Browsers require activation on the opening tab. Desktop delegates local windows to the editor.
@@ -396,8 +396,8 @@ export default class PreviewPanelManager {
             }
 
             if (event.data?.type === 'exe-blob-navigate' && typeof event.data.href === 'string') {
-                const path = this._packagePath(event.data.href, tab?.page ?? this._inlinedCurrentPage);
-                if (path) this._loadInlinedPage(path, tab);
+                const entry = this._packageEntry(event.data.href, tab?.page ?? this._inlinedCurrentPage);
+                if (entry) this._loadInlinedPage(entry.path, tab, entry.url);
             }
         };
         window.addEventListener('message', this._previewMessage, { signal });
@@ -729,7 +729,7 @@ export default class PreviewPanelManager {
      * injects the navigation handler and loads the page in its frame.
      * @param {string} pagePath - Path to the page (e.g., 'index.html', 'html/page2.html')
      */
-    _loadInlinedPage(pagePath, tab) {
+    _loadInlinedPage(pagePath, tab, url) {
         const files = tab?.files ?? this._inlinedFiles;
         if (!files || !Object.hasOwn(files, pagePath) || !isHtmlEntry(pagePath)) {
             Logger.error('[PreviewPanel] No files available for inlined preview navigation');
@@ -754,7 +754,7 @@ export default class PreviewPanelManager {
             this._inlineUrl(files[name], name, assets);
             images.push([name, assets.get(files[name]).index]);
         }
-        this.injectHtmlToIframe(html, tab?.frame, assets, pagePath, images);
+        this.injectHtmlToIframe(html, tab?.frame, assets, { page: pagePath, images, url });
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
     }
@@ -816,18 +816,18 @@ export default class PreviewPanelManager {
     }
 
     /** Resolve within the exported package. Never substitute a different file with the same basename. */
-    _packagePath(ref, page = 'index.html') {
+    _packageEntry(ref, page = 'index.html') {
         if (typeof ref !== 'string' || /^(?:[a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref)) return;
         try {
             const url = new URL(ref, 'https://preview.invalid/' + page);
-            if (url.origin === 'https://preview.invalid') return decodeURIComponent(url.pathname.slice(1));
+            if (url.origin === 'https://preview.invalid') return { path: decodeURIComponent(url.pathname.slice(1)), url };
         } catch {
             // Invalid escapes do not name a packaged resource.
         }
     }
 
     _findFileContent(files, ref, page) {
-        const path = this._packagePath(ref, page);
+        const path = this._packageEntry(ref, page)?.path;
         if (path && Object.hasOwn(files, path)) return files[path];
     }
 
@@ -847,7 +847,7 @@ export default class PreviewPanelManager {
         // A nested frame cannot read a blob URL minted by its opaque parent.
         if (!nested) {
             html = html.replace(/(<iframe\b[^>]*?\ssrc=["'])([^"']+)(["'])/gi, (match, prefix, ref, suffix) => {
-                const path = this._packagePath(ref, page);
+                const path = this._packageEntry(ref, page)?.path;
                 if (!path || !isHtmlEntry(path) || !Object.hasOwn(files, path)) return match;
                 if (!assets.has(path)) {
                     // Render just the requested document of an extracted website, within its own directory.
@@ -896,7 +896,7 @@ export default class PreviewPanelManager {
             (match, href) => {
                 let content = decodeEntry(local(href));
                 if (content) {
-                    content = this._inlineCssUrls(content, this._packagePath(href, page), files, assets);
+                    content = this._inlineCssUrls(content, this._packageEntry(href, page)?.path, files, assets);
                     const escaped = content.replace(/<\/style/gi, '<\\/style');
                     const safeHref = href.replace(/\*\//g, '* /');
                     return `<style>/* ${safeHref} */\n${escaped}</style>`;
@@ -1002,7 +1002,7 @@ export default class PreviewPanelManager {
         const baseDir = cssPath.substring(0, cssPath.lastIndexOf('/') + 1);
         return css.replace(/url\(\s*(["']?)([^"')]+?)\1\s*\)/gi, (match, _quote, ref) => {
             if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(ref)) return match;
-            const path = this._packagePath(baseDir + ref);
+            const path = this._packageEntry(baseDir + ref)?.path;
             const content = path && Object.hasOwn(files, path) && files[path];
             return content ? `url(${quote}${this._inlineUrl(content, path, assets)}${quote})` : match;
         });
@@ -1114,7 +1114,7 @@ export default class PreviewPanelManager {
         }).catch(error => Logger.warn('[PreviewPanel] External media unavailable in preview tab:', error));
     }
 
-    injectHtmlToIframe(html, targetIframe = this.isPinned ? this.pinnedIframe : this.iframe, assets, page, images) {
+    injectHtmlToIframe(html, targetIframe = this.isPinned ? this.pinnedIframe : this.iframe, assets, options) {
 
         if (!targetIframe) {
             Logger.error('[PreviewPanel] No iframe available');
@@ -1122,7 +1122,7 @@ export default class PreviewPanelManager {
         }
 
         targetIframe.setAttribute('sandbox', PREVIEW_SANDBOX);
-        loadPreviewDocument(targetIframe, html, assets, page, images);
+        loadPreviewDocument(targetIframe, html, assets, options);
 
     }
 

@@ -719,14 +719,9 @@ export function getPreviewFrame(page: Page): FrameLocator {
  * @returns true if content loaded, false if timeout
  */
 export async function waitForPreviewContent(page: Page, timeout = 30000): Promise<boolean> {
-    // Always click preview button to ensure panel opens
-    await page.click('#head-bottom-preview');
-    const previewPanel = page.locator('#previewsidenav');
-    await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-
-    // Wait for content to load in iframe
+    await openPreviewPanel(page);
     try {
-        const iframe = page.frameLocator('#preview-iframe');
+        const iframe = getPreviewFrame(page);
         await iframe.locator('article').first().waitFor({ state: 'attached', timeout });
         return true;
     } catch {
@@ -957,21 +952,9 @@ export async function verifyInPreview(
     page: Page,
     selectors: string[],
 ): Promise<{ found: boolean; details: Record<string, unknown> }> {
-    // Open preview panel if not already open
-    const previewPanel = page.locator('#previewsidenav');
-    const isVisible = await previewPanel.isVisible();
-    if (!isVisible) {
-        await page.click('#head-bottom-preview');
-        await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-    }
-
-    // Wait for preview content to actually load in the iframe
+    await openPreviewPanel(page);
     const iframe = getPreviewFrame(page);
-    try {
-        await iframe.locator('article, main, body > *').first().waitFor({ state: 'attached', timeout: 15000 });
-    } catch {
-        return { found: false, details: { error: 'Preview iframe content did not load' } };
-    }
+    await iframe.locator('article, main, body > *').first().waitFor({ state: 'attached', timeout: 15000 });
 
     // Helper function to check selectors
     const checkSelectors = async (): Promise<Record<string, { count: number; found: boolean }>> => {

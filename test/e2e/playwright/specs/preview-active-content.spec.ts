@@ -111,6 +111,7 @@ test('browser preview isolates author content from the first paint without uploa
     await expect(notice.getByRole('button').last()).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(notice).toBeHidden();
+    await expect(shield).toBeFocused();
     await expect(iframe).toHaveAttribute('src', /^data:text\/html/);
     await expect(page.locator('#modalConfirm')).toBeHidden();
     await expect

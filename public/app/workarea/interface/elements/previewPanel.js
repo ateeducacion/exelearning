@@ -191,7 +191,6 @@ export default class PreviewPanelManager {
         this.pinButton?.addEventListener('click', () => this.pin(), { signal });
         this.refreshButton?.addEventListener('click', () => this.refresh(), { signal });
         this.mobileButton?.addEventListener('click', () => this.toggleViewport(), { signal });
-        this.activeContentButton?.addEventListener('click', () => this._showActiveContentDialog(), { signal });
 
         // Keyboard on close button
         this.closeButton?.addEventListener('keydown', (e) => {
@@ -206,7 +205,10 @@ export default class PreviewPanelManager {
         this.unpinButton?.addEventListener('click', () => this.unpin(), { signal });
         this.pinnedRefreshButton?.addEventListener('click', () => this.refresh(), { signal });
         this.pinnedMobileButton?.addEventListener('click', () => this.toggleViewport(), { signal });
-        this.pinnedActiveContentButton?.addEventListener('click', () => this._showActiveContentDialog(), { signal });
+
+        for (const button of [this.activeContentButton, this.pinnedActiveContentButton]) {
+            button?.addEventListener('click', () => this._showActiveContentDialog(button), { signal });
+        }
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
@@ -724,12 +726,17 @@ export default class PreviewPanelManager {
         }
     }
 
-    _showActiveContentDialog() {
-        eXeLearning.app.modals.alert.show({
+    _showActiveContentDialog(button) {
+        const notice = eXeLearning.app.modals.alert;
+        const generation = this._isolationGeneration;
+        notice.show({
             title: _('Author scripts'),
             body: _('This resource contains scripts added by the author. They run in an isolated preview without direct access to the editor. They can still send data to other sites, including answers you enter here.'),
             contentId: 'info',
         });
+        notice.modalElement.addEventListener('hidden.bs.modal', () => {
+            if (generation === this._isolationGeneration) button.focus();
+        }, { once: true, signal: this._events.signal });
     }
 
     _loadInlinedPage(position = { path: 'index.html' }, viewer = this._preview) {

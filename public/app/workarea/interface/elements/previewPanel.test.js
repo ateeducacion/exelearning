@@ -1094,7 +1094,7 @@ describe('PreviewPanelManager', () => {
     beforeEach(() => {
       window.eXeLearning.app.runtimeConfig = STATIC_RUNTIME;
       window.eXeLearning.app.getBasePath = () => '';
-      window.eXeLearning.app.modals.alert = { show: vi.fn() };
+      window.eXeLearning.app.modals.alert = { show: vi.fn(), modalElement: document.createElement('div') };
       media = stubExternalMedia();
     });
 
@@ -1112,13 +1112,31 @@ describe('PreviewPanelManager', () => {
           expect(button.disabled).toBe(false);
         }
       }
-      manager._showActiveContentDialog();
+      manager.bindEvents();
+      const { modalElement } = window.eXeLearning.app.modals.alert;
+      for (const button of buttons) {
+        const focus = vi.spyOn(button, 'focus');
+        button.click();
+        expect(focus).not.toHaveBeenCalled();
+        modalElement.dispatchEvent(new Event('hidden.bs.modal'));
+        modalElement.dispatchEvent(new Event('hidden.bs.modal'));
+        expect(focus).toHaveBeenCalledOnce();
+      }
       expect(window.eXeLearning.app.modals.confirm.show).not.toHaveBeenCalled();
       expect(window.eXeLearning.app.modals.alert.show).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Author scripts', body: expect.stringMatching(/without direct access to the editor.*other sites/) }),
       );
       manager._updateActiveContentIndicator(null);
       for (const button of buttons) expect(button.hidden).toBe(true);
+    });
+
+    it('does not refocus a shield from a closed preview', () => {
+      manager.bindEvents();
+      const focus = vi.spyOn(manager.activeContentButton, 'focus');
+      manager.activeContentButton.click();
+      manager.close();
+      window.eXeLearning.app.modals.alert.modalElement.dispatchEvent(new Event('hidden.bs.modal'));
+      expect(focus).not.toHaveBeenCalled();
     });
 
     it.each([

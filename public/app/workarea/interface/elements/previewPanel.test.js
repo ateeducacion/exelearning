@@ -1227,6 +1227,34 @@ describe('PreviewPanelManager', () => {
       expect(new URL(manager.pinnedIframe.src).hash).toBe('');
     });
 
+    it('follows a newly selected page when the pending export does not include it yet', async () => {
+      manager.bindEvents();
+      const selected = vi.fn().mockReturnValue('home');
+      mockProject.structure = { getSelectNodeNavId: selected };
+      const pagePaths = new Map([['home', 'index.html'], ['two', 'html/p2.html']]);
+      const first = { success: true, files: snapshotFiles(), pagePaths };
+      const pending = Promise.withResolvers();
+      vi.spyOn(manager, '_generatePreviewFiles')
+        .mockResolvedValueOnce(first)
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue({
+          success: true,
+          files: { ...first.files, 'html/new.html': '<p>New lesson</p>' },
+          pagePaths: new Map([...pagePaths, ['new', 'html/new.html']]),
+        });
+      await manager.open();
+      await manager.pin();
+      await navigate('html/p2.html#answer', manager.pinnedIframe);
+
+      const refreshing = manager.refresh();
+      selected.mockReturnValue('new');
+      await manager.refresh();
+      pending.resolve(first);
+      await refreshing;
+      expect(receivePage(manager.pinnedIframe)).toContain('<p>New lesson</p>');
+      expect(new URL(manager.pinnedIframe.src).hash).toBe('');
+    });
+
     it('drops the previous position on a document swap without an explicit UI reset', async () => {
       manager.bindEvents();
       vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: snapshotFiles() });

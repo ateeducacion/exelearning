@@ -38,7 +38,7 @@ function isCustomTheme(theme) {
 // A filename can change or be reused when the author moves, renames or deletes a page.
 function refreshedPage(previous, selection, pagePaths) {
     if (!previous?.page) return;
-    if (selection !== previous.selection && pagePaths.has(selection)) {
+    if (selection !== undefined && selection !== previous.selection) {
         return { path: pagePaths.get(selection) };
     }
     const { page } = previous;
@@ -627,7 +627,9 @@ export default class PreviewPanelManager {
             const files = await this._prepareOpaqueMedia(result.files, generation);
             if (generation !== this._isolationGeneration) return;
             const { pagePaths = new Map() } = result;
-            const selection = eXeLearning.app.project.structure?.getSelectNodeNavId?.();
+            // A page selected during export may only exist in the next snapshot.
+            const selectedId = eXeLearning.app.project.structure?.getSelectNodeNavId?.();
+            const selection = pagePaths.has(selectedId) ? selectedId : undefined;
             const page = refreshedPage(this._preview, selection, pagePaths);
             this._preview = { files, pagePaths, selection, ...collectImages(files) };
             this._updateActiveContentIndicator(result.activeContentReport);

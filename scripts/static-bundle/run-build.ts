@@ -215,13 +215,6 @@ export async function buildStaticBundle() {
         console.log('  Copied CHANGELOG.md');
     }
 
-    // Copy preview-sw.js (Service Worker for preview panel)
-    const previewSwJs = path.join(projectRoot, 'public/preview-sw.js');
-    if (fs.existsSync(previewSwJs)) {
-        fs.copyFileSync(previewSwJs, path.join(outputDir, 'preview-sw.js'));
-        console.log('  Copied preview-sw.js');
-    }
-
     // 5. Prune static-only dead weight (see prune-dist.ts for justifications)
     console.log('\n5. Pruning static-only dead weight...');
     const staticPrune = pruneDistPaths(outputDir, STATIC_ONLY_PRUNE_PATHS);

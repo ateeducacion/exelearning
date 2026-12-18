@@ -286,15 +286,6 @@ const app = new Elysia()
                             'Cache-Control': 'public, max-age=3600',
                         };
 
-                        // Special handling for preview-sw.js - complete headers for SW registration
-                        if (pathname === '/preview-sw.js') {
-                            headers['Content-Type'] = 'application/javascript; charset=utf-8';
-                            headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
-                            headers['Service-Worker-Allowed'] = '/';
-                            headers['Vary'] = 'Accept-Encoding';
-                            headers['Access-Control-Allow-Origin'] = '*';
-                        }
-
                         return new Response(content, { headers });
                     }
                 } catch {
@@ -362,16 +353,10 @@ const app = new Elysia()
                 const ext = path.extname(filePath).toLowerCase();
                 const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
-                // Special handling for preview-sw.js - needs no-cache for SW updates
-                const cacheControl =
-                    versionedMatch[1] === 'preview-sw.js'
-                        ? 'no-cache, no-store, must-revalidate'
-                        : 'public, max-age=31536000, immutable';
-
                 return new Response(content, {
                     headers: {
                         'Content-Type': contentType,
-                        'Cache-Control': cacheControl,
+                        'Cache-Control': 'public, max-age=31536000, immutable',
                     },
                 });
             }
@@ -403,24 +388,6 @@ const app = new Elysia()
 
         set.status = 404;
         return 'Not Found';
-    })
-    // Serve preview-sw.js with correct headers for Service Worker registration
-    // Firefox rejects Vary: * so we use Vary: Accept-Encoding
-    // Service-Worker-Allowed: / allows registering SW with root scope
-    .get('/preview-sw.js', () => {
-        const swPath = path.join(process.cwd(), 'public', 'preview-sw.js');
-        if (!fs.existsSync(swPath)) {
-            return new Response('Not Found', { status: 404 });
-        }
-        return new Response(fs.readFileSync(swPath), {
-            headers: {
-                'Content-Type': 'application/javascript; charset=utf-8',
-                'Cache-Control': 'no-cache, no-store, must-revalidate',
-                'Vary': 'Accept-Encoding',
-                'Access-Control-Allow-Origin': '*',
-                'Service-Worker-Allowed': '/',
-            },
-        });
     })
     // Drop session tokens whose account was deleted, deactivated, demoted or had
     // its password changed, before any route (or the maintenance check) reads them.

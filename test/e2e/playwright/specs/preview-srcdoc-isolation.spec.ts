@@ -2,20 +2,9 @@ import { expect, test } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 
 /**
- * The browser facts the static/PWA opaque preview transport rests on (ADR-55-02), measured
- * rather than assumed, in every engine the suite runs:
- *
- * 1. A frame sandboxed without `allow-same-origin` is never Service-Worker controlled.
- *    Here the origin server 404s a URL only the Service Worker answers;
- *    whichever body renders says who served it.
- * 2. A sandboxed `srcdoc` document gets an opaque origin: it cannot reach the parent, the
- *    editor's cookies, storage or IndexedDB, cannot fetch the editor host, and cannot use a
- *    `blob:` URL the editor minted. Its relative URLs still resolve against the editor's
- *    base URL, so an inlined classic script or stylesheet works while nothing credentialed does.
- * 3. The same document with `allow-same-origin`, or without a sandbox, has every one of those
- *    powers — the control that gives the first two measurements their meaning.
- *
- * A tiny local server stands in for the editor origin; nothing here depends on eXe itself.
+ * Platform controls for ADR-55-02. Compare a worker response, sandboxed srcdoc
+ * and same-origin content against a local server. preview-active-content.spec.ts
+ * exercises the actual data URL bootstrap and page channel.
  */
 
 const SW = `
@@ -119,7 +108,7 @@ test.afterAll(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
 });
 
-test.describe('opaque srcdoc preview transport — browser facts', () => {
+test.describe('opaque frames and service workers — platform controls', () => {
     test('a sandboxed frame without allow-same-origin is not Service-Worker controlled (S3)', async ({ page }) => {
         await page.goto(`${base}/`);
         await page.waitForFunction(() => (window as any).swReady === true);

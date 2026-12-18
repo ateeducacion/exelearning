@@ -339,7 +339,8 @@ export default class App {
             // This allows static builds to work when deployed in subdirectories
             // (e.g., https://exelearning.pages.dev/pr-preview/pr-20/)
             if (!this.eXeLearning.config.basePath) {
-                const pathname = window.location.pathname;
+                // In a srcdoc embed, let the browser resolve relative paths against the editor's <base>.
+                const pathname = window.location.protocol === 'about:' ? '.' : window.location.pathname;
                 // Known SPA routes handled by the main index.html - these are NOT real subdirectories
                 // Query string (e.g., ?project=static-project) is in window.location.search, not pathname
                 const knownSpaRoutes = ['/workarea', '/login', '/viewer'];

@@ -193,6 +193,19 @@ describe('App utility methods', () => {
   });
 
   describe('initializeModeDetection - basePath detection', () => {
+    it('resolves assets against the document base when an embedded editor omits basePath', () => {
+      vi.stubGlobal('__EXE_STATIC_MODE__', true);
+      vi.stubGlobal('location', new URL('about:srcdoc'));
+      try {
+        appInstance.eXeLearning.config.basePath = '';
+        appInstance.initializeModeDetection();
+        expect(appInstance.getBasePath()).toBe('.');
+        expect(window.eXeLearning.symfony.basePath).toBe('.');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('detects basePath from URL in static mode when basePath is empty', () => {
       window.eXeLearning.user = '{"id":1}';
       window.eXeLearning.config = '{"isOfflineInstallation":true,"basePath":""}';

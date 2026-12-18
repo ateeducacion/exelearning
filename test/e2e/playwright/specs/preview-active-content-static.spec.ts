@@ -118,7 +118,7 @@ test('an embedded static editor opens an isolated preview from its document base
         editor.style.cssText = 'width:100%;height:100vh';
         editor.srcdoc = html.replace(
             '<head>',
-            `<head><base href="${location.origin}/"><script>window.__EXE_EMBEDDING_CONFIG__ = {parentOrigin: window.origin, basePath: '.'};</script>`,
+            `<head><base href="${location.origin}/"><script>window.__EXE_EMBEDDING_CONFIG__ = {parentOrigin: window.origin};</script>`,
         );
         document.body.append(editor);
     }, source);

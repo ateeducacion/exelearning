@@ -133,7 +133,8 @@ test.describe('Static browser preview isolation', () => {
         const initial = await iframe.getAttribute('src');
         await warning.press('Enter');
         const dialog = page.locator('#modalAlert');
-        await expect(dialog).toContainText('Author scripts');
+        await expect(dialog).toHaveAccessibleName('Author scripts');
+        await expect(dialog).toHaveAccessibleDescription(/without direct access to the editor.*other sites/);
         await expect(dialog).toContainText('without direct access to the editor');
         await expect(dialog).toContainText('other sites');
         await expect(page.locator('#modalConfirm')).toBeHidden();

@@ -431,6 +431,18 @@ describe('PreviewPanelManager', () => {
       expect(closeSpy).toHaveBeenCalled();
     });
 
+    it('leaves Escape inside a dialog to the dialog', () => {
+      manager.bindEvents();
+      manager.isOpen = true;
+      const dialog = document.createElement('div');
+      dialog.className = 'modal';
+      const button = dialog.appendChild(document.createElement('button'));
+      document.body.append(dialog);
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      dialog.remove();
+      expect(manager.isOpen).toBe(true);
+    });
+
     it('should not close on Escape when not open', () => {
       manager.bindEvents();
       manager.isOpen = false;

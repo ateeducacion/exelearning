@@ -210,8 +210,7 @@ export default class PreviewPanelManager {
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
-            // Escape to close panel (not pinned)
-            if (e.key === 'Escape' && this.isOpen && !this.isPinned) {
+            if (e.key === 'Escape' && this.isOpen && !this.isPinned && !e.target.closest?.('.modal')) {
                 this.close();
             }
             // Ctrl+Shift+P to toggle preview

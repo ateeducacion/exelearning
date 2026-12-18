@@ -19,7 +19,6 @@ const pdfjsDir = path.join(projectRoot, 'public/libs/pdfjs');
 
 /** Source files that load PDF.js through a browser `import()`. */
 const PDFJS_CONSUMERS = [
-    'public/preview-sw.js',
     'public/app/workarea/interface/elements/previewPanel.js',
 ];
 

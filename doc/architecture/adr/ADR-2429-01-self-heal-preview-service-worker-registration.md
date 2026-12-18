@@ -1,7 +1,7 @@
 ---
 id: ADR-2429-01
 title: "Self-heal the preview Service Worker registration instead of trusting the stored worker"
-status: Accepted
+status: Superseded
 date: 2026-09-16
 tracking_issue: 2429
 deciders:
@@ -13,7 +13,7 @@ related:
   changes: []
   adrs: []
 supersedes: []
-superseded_by: []
+superseded_by: [ADR-55-02]
 ai_assistance:
   tool: "Claude Code"
   model: "claude-fable-5-1"

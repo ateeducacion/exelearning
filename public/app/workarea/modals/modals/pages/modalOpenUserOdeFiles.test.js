@@ -1551,6 +1551,7 @@ describe('modalOpenUserOdeFiles', () => {
       window.eXeLearning.app.project.transitionToProject = transitionSpy;
       const file = new File(['x'], 'sample.elp', { type: 'application/zip' });
       await modal.largeFilesUpload(file);
+      expect(window.eXeLearning.app.modals.uploadprogress.show).not.toHaveBeenCalled();
       expect(transitionSpy).toHaveBeenCalledWith({
         action: 'import',
         file: file,
@@ -1567,6 +1568,7 @@ describe('modalOpenUserOdeFiles', () => {
       const xmlSpy = vi.spyOn(modal, 'openLocalXmlPropertiesFile').mockResolvedValue();
       const file = new File(['x'], 'sample.elp', { type: 'application/zip' });
       await modal.largeFilesUpload(file, false, true);
+      expect(window.eXeLearning.app.modals.uploadprogress.show).toHaveBeenCalledTimes(1);
       expect(xmlSpy).toHaveBeenCalledWith('sample.elp', '/tmp/sample.elp');
       expect(window.eXeLearning.app.modals.uploadprogress.hide).toHaveBeenCalled();
     });
@@ -1786,6 +1788,7 @@ describe('modalOpenUserOdeFiles', () => {
 
       await modal.largeFilesUpload(mockFile, false, false, false, false);
 
+      expect(window.eXeLearning.app.modals.uploadprogress.show).not.toHaveBeenCalled();
       expect(mockYjsBridge.importFromElpx).toHaveBeenCalledWith(
         mockFile,
         expect.objectContaining({ onProgress: expect.any(Function) })

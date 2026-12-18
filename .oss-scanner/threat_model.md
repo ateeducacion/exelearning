@@ -36,7 +36,8 @@ whoever hands a teacher a crafted project file.
 - **Outbound requests.** The broken-link validator (`src/services/link-validator.ts`) fetches URLs that users put in
   their content, through `src/utils/ssrf-guard.ts`. OIDC and CAS calls go to endpoints the operator configured.
 - **Exports and preview.** Exports are produced by `src/shared/export/`, server-side pre-rendering by
-  `src/shared/export/prerender/`, and the in-editor preview by `public/preview-sw.js`.
+  `src/shared/export/prerender/`, and the interactive preview by
+  `public/app/workarea/interface/elements/preview/previewDocument.js` inside an opaque sandbox.
   - Author content is HTML and JavaScript **by design**: teachers paste embeds and scripts, and iDevices are
     interactive.
   - The public read-only view (`/view/:publicViewId`, `src/routes/pages.ts`, `src/services/public-view-content.ts`)
@@ -44,8 +45,8 @@ whoever hands a teacher a crafted project file.
     `Content-Security-Policy: sandbox` header. The tokens are in `src/shared/security/publicViewSandbox.ts`; see
     `doc/architecture.md` §8.6.
 - **Desktop app** (`app/`). The renderer runs the static build, including previews of the opened project's content.
-  The main process exposes IPC handlers to it through `app/preload.js`: save/export, `app:readFile`,
-  `app:checkLink` and others.
+  Only the trusted editor main frame may call the IPC handlers exposed through `app/preload.js`.
+  Detached previews have no preload. Keep the window guards and `app/ipc-sender-guard.js` in sync.
 - **Shared import/export code.** `src/shared/` runs in the browser, on the server and in the CLI (`src/cli/`). A bug
   there usually affects every flavour.
 

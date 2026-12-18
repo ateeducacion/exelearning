@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>eXeLearning</title>
+<body style="margin:0;height:100dvh;display:flex;flex-direction:column">
+    <div id="preview-media"></div>
+    <script>
+        if (window.opener) {
+            window.opener.postMessage('exe-preview-tab-ready', location.origin);
+            window.opener = null;
+        }
+    </script>
+</body>

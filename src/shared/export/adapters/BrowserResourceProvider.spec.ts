@@ -42,6 +42,10 @@ class MockResourceFetcher implements MockResourceFetcherInterface {
     private globalFonts: Map<string, Map<string, Blob>> = new Map();
 
     // Setup methods for testing
+    async fetchBuiltinTheme() {
+        return new Map([['style.css', createMockBlob('builtin')]]);
+    }
+
     setTheme(themeName: string, files: Map<string, Blob>): void {
         this.themes.set(themeName, files);
     }
@@ -151,6 +155,13 @@ describe('BrowserResourceProvider', () => {
     });
 
     describe('fetchTheme', () => {
+        it('keeps the filtered preview independent of a user theme of the same name', async () => {
+            mockFetcher.setTheme('base', new Map([['style.js', createMockBlob('custom')]]));
+            const filtered = new BrowserResourceProvider(mockFetcher, true);
+            expect([...(await filtered.fetchTheme('base')).keys()]).toEqual(['style.css']);
+            expect([...(await provider.fetchTheme('base')).keys()]).toEqual(['style.js']);
+        });
+
         it('should return theme files as Uint8Array map', async () => {
             const themeFiles = new Map<string, Blob>();
             // Theme files use original names (style.css, style.js) - never renamed

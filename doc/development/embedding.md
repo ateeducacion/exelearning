@@ -27,7 +27,7 @@ The embedded static editor communicates with its parent window via a `postMessag
 │  │   eXeLearning Static Editor        │  │
 │  │   ├── Reads __EXE_EMBEDDING_CONFIG │  │
 │  │   ├── EmbeddingBridge (postMessage)│  │
-│  │   └── Blob URL preview fallback    │  │
+│  │   └── Local opaque preview         │  │
 │  └────────────────────────────────────┘  │
 └──────────────────────────────────────────┘
 ```
@@ -371,12 +371,23 @@ The editor sends `EXELEARNING_EVENT` messages for state changes:
 
 ## Preview
 
-The editor preview works in two modes:
+An embedded editor runs [the same isolated viewer](preview-architecture.md)
+as the standalone editor. It sends a generated page and local resources to
+a sandboxed frame over a dedicated channel. It needs no preview endpoints,
+worker registration or additional upload. Keep the editor's parent protocol
+separate. Accept save messages only from the actual editor, with its expected
+origin, and authorize the save on the server.
 
-1. **Service Worker** (default): When the editor can register a Service Worker, preview files are served via the SW for accurate rendering.
-2. **Blob URL fallback** (embedded): When SW registration fails (cross-origin iframes), the preview generates a self-contained HTML file with inlined CSS/JS/images and loads it via a blob URL.
+Ship the complete editor including `app/preview.html` at its configured
+base path. If the trusted editor loads through `srcdoc`, set `<base href>`
+to the editor directory. Serve the detached shell on the editor's origin.
+The editor checks the reply's origin and the window it opened.
+The lesson still runs in a separate sandboxed frame.
 
-The fallback is automatic and requires no configuration.
+Allow the local data-document bootstrap under the editor's frame
+policy. The editor uses `same-origin` as its default referrer policy and the
+preview frame specifies `no-referrer`. The external player has an explicit
+provider policy. See [viewer distribution](external-media-vendoring.md).
 
 ## YouTube "Error 153" and `referrerpolicy`
 

@@ -182,15 +182,9 @@ test.describe('Markdown Text iDevice', () => {
 
         // The toggle uses jQuery fadeIn/fadeOut; the second click is ignored
         // while $markdowntext.working is true. Wait for the animation to settle.
-        await page.waitForFunction(
-            () => {
-                const node = document.querySelector('iframe#preview-iframe') as HTMLIFrameElement | null;
-                const win = node?.contentWindow as (Window & { $markdowntext?: { working?: boolean } }) | null;
-                return win?.$markdowntext?.working === false;
-            },
-            null,
-            { timeout: 10000 },
-        );
+        await expect
+            .poll(() => feedback.evaluate(() => (window as any).$markdowntext?.working), { timeout: 10000 })
+            .toBe(false);
 
         await button.click();
         await expect(feedback).toBeHidden();

@@ -40,6 +40,31 @@ describe('ResourceFetcher', () => {
     vi.restoreAllMocks();
   });
 
+  it('resolves built-ins independently of user and old caches and reuses the clean bundle', async () => {
+    const fetcher = new ResourceFetcher();
+    fetcher.bundleManifest = { themes: { neo: { hash: 'abc' } } };
+    await fetcher.setUserThemeFiles('neo', { 'style.js': new Uint8Array([1]) });
+    const builtin = new Map([['style.css', new Blob(['builtin'])]]);
+    fetcher.fetchBundle = vi.fn().mockResolvedValue(builtin);
+    expect(await fetcher.fetchBuiltinTheme('neo')).toBe(builtin);
+    expect(await fetcher.fetchBuiltinTheme('neo')).toBe(builtin);
+    expect(fetcher.fetchBundle).toHaveBeenCalledExactlyOnceWith('/web/exelearning/bundles/themes/neo.zip', 'abc');
+    expect((await fetcher.fetchTheme('neo')).has('style.js')).toBe(true);
+    fetcher.fetchBundle.mockResolvedValue(null);
+    await expect(fetcher.fetchBuiltinTheme('constructor')).rejects.toThrow('Built-in theme unavailable');
+    expect(fetcher.fetchBundle).toHaveBeenLastCalledWith('/web/exelearning/bundles/themes/base.zip', undefined);
+  });
+
+  it('uses only the static manifest for custom theme fallback', async () => {
+    const fetcher = new ResourceFetcher();
+    fetcher.isStaticMode = true;
+    const entries = [{ s: 'files/perm/themes/base/base/style.css', t: 'style.css' }];
+    fetcher.bundleManifest = { staticFiles: { themes: { base: entries } } };
+    fetcher.assembleBundleFromLoose = vi.fn().mockResolvedValue(new Map([['style.css', new Blob()]]));
+    await fetcher.fetchBuiltinTheme('uploaded');
+    expect(fetcher.assembleBundleFromLoose).toHaveBeenCalledWith(entries);
+  });
+
   describe('constructor', () => {
     it('initializes empty cache', () => {
       const fetcher = new ResourceFetcher();

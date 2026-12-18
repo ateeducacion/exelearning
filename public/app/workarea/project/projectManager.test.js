@@ -3285,6 +3285,30 @@ describe('ProjectManager', () => {
             );
         });
 
+        it('keeps large ELPX files out of a single serialized buffer', async () => {
+            makeFakeIndexedDB();
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: vi.fn() };
+            await storePendingImport(file);
+            expect(fakeStore.put).toHaveBeenCalledWith({ name: file.name, bytes: file }, 'pending-import');
+            expect(file.arrayBuffer).not.toHaveBeenCalled();
+        });
+
+        it('falls back to bytes only when the file record is unsupported', async () => {
+            makeFakeIndexedDB();
+            fakeStore.put.mockImplementationOnce(() => { throw new DOMException('unsupported', 'DataCloneError'); });
+            const bytes = new ArrayBuffer(4);
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: async () => bytes };
+            await storePendingImport(file);
+            expect(fakeStore.put).toHaveBeenLastCalledWith({ name: file.name, bytes }, 'pending-import');
+        });
+
+        it('preserves quota errors without reading the whole file again', async () => {
+            makeFakeIndexedDB({ txError: new DOMException('storage full', 'QuotaExceededError') });
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: vi.fn() };
+            await expect(storePendingImport(file)).rejects.toThrow('storage full');
+            expect(file.arrayBuffer).not.toHaveBeenCalled();
+        });
+
         it('storePendingImport rejects on IDB open error', async () => {
             makeFakeIndexedDB({ openError: new Error('IDB open failed') });
             const file = new File(['x'], 'a.elp');

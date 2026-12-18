@@ -39,13 +39,9 @@
  * the document an opaque origin and severs all access to the app session,
  * cookies, IndexedDB, Cache API and the parent window.
  *
- * `allow-popups-to-escape-sandbox` only lets *new* top-level windows (e.g.
- * external links opened with `target="_blank"`) load un-sandboxed so external
- * sites keep working; it does not let the content script the app origin, because
- * an escaped popup is a separate browsing context the opaque opener cannot read.
+ * A package cannot open windows. The trusted viewer handles explicit link clicks.
  */
-export const PUBLIC_VIEW_SANDBOX =
-    'allow-scripts allow-popups allow-forms allow-downloads allow-popups-to-escape-sandbox';
+export const PUBLIC_VIEW_SANDBOX = 'allow-scripts allow-forms allow-downloads';
 
 /**
  * CSP profile for public-view content responses.

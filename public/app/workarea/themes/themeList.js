@@ -1,20 +1,16 @@
 import Theme from './theme.js';
 
-/**
- * Read the host-supplied "block theme install from content" flag.
- *
- * When a host integration (WordPress/Moodle/Omeka-S) publishes a
- * `window.eXeLearning.config.themeRegistryOverride.blockImportInstall`
- * flag, any theme install path that originates from project content,
- * .elpx imports, or in-editor upload UIs is silently refused and logged.
- *
- * @returns {boolean}
- */
-function isThemeImportBlocked() {
-    return !!window.eXeLearning?.config?.themeRegistryOverride?.blockImportInstall;
+export function isThemeImportBlocked() {
+    const { userStyles, isOfflineInstallation, themeRegistryOverride } = window.eXeLearning?.config || {};
+    return Boolean(themeRegistryOverride?.blockImportInstall) ||
+        (!isOfflineInstallation && userStyles !== undefined && userStyles !== 1 && userStyles !== true);
 }
 
 export default class ThemeList {
+    isImportBlocked() {
+        return isThemeImportBlocked();
+    }
+
     constructor(manager) {
         this.manager = manager;
         this.installed = {};
@@ -168,6 +164,8 @@ export default class ThemeList {
             );
             return null;
         }
+        const existing = this.installed[themeConfig.name];
+        if (existing && !existing.isUserTheme) return null;
         // User themes need special URL handling since they're served from IndexedDB/Yjs
         // Use a special prefix that the Theme class will recognize
         const userThemeUrl = `user-theme://${themeConfig.dirName}`;
@@ -206,6 +204,7 @@ export default class ThemeList {
     getThemeInstalled(idWanted) {
         for (let [id, theme] of Object.entries(this.installed)) {
             if (id == idWanted) {
+                if (theme.isUserTheme && isThemeImportBlocked()) return null;
                 return theme;
             }
         }

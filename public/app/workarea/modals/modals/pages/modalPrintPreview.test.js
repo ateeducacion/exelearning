@@ -334,6 +334,27 @@ describe('ModalPrintPreview', () => {
             expect(calls.length).toBeGreaterThan(0);
             expect(calls[0][3]).toBe(assetManager);
         });
+
+        it('passes a previewContentPolicy and reports active content to the preview panel', async () => {
+            const update = vi.fn();
+            eXeLearning.app.project._yjsBridge.documentManager = { projectId: 'print-project' };
+            eXeLearning.app.interface = {
+                previewButton: { getPanel: () => ({ _updateActiveContentIndicator: update }) },
+            };
+            window.generatePrintPreview = vi.fn().mockResolvedValue({
+                success: true,
+                html: '<html><body>Print</body></html>',
+                activeContentReport: { blocked: 2 },
+            });
+
+            await modal.generatePreview();
+
+            const options = window.generatePrintPreview.mock.calls[0][2];
+            expect(options.previewContentPolicy).toEqual(
+                expect.objectContaining({ prepare: expect.any(Function), prepareStyle: expect.any(Function) }),
+            );
+            expect(update).toHaveBeenCalledWith({ blocked: 2 });
+        });
     });
 
     describe('print', () => {
@@ -1099,52 +1120,11 @@ describe('ModalPrintPreview and its options panel', () => {
         });
     });
 
-    describe('the style', () => {
-        const withTheme = (selected) => {
-            global.eXeLearning.app.themes = { selected };
-        };
-
-        it('is loaded from where the server serves the one the editor shows', () => {
-            withTheme({ path: '/v1/site-files/themes/custom/' });
-
-            expect(modal.buildPreviewOptions().themeUrl).toBe('http://localhost:8080/v1/site-files/themes/custom/');
-        });
-
-        it('keeps a style URL that is already absolute', () => {
-            withTheme({ path: 'https://cdn.example.test/themes/custom/' });
-
-            expect(modal.buildPreviewOptions().themeUrl).toBe('https://cdn.example.test/themes/custom/');
-        });
-
-        it.each([
-            ['marked as imported', { path: '/v1/user-files/themes/custom/', isUserTheme: true }],
-            ['kept in the project', { path: 'user-theme://custom/' }],
-        ])('takes a style the user imported (%s) from its own files, having no URL for it', (_case, theme) => {
-            withTheme(theme);
-
-            const options = modal.buildPreviewOptions();
-            expect(options).not.toHaveProperty('themeUrl');
-            expect(options.themeFromFiles).toBe(true);
-        });
-
-        it('gives no URL when there is no style manager to ask', () => {
-            expect(modal.buildPreviewOptions()).not.toHaveProperty('themeUrl');
-        });
-
-        it('gives no URL when the style path cannot be made absolute', () => {
-            global.eXeLearning.config.baseURL = 'not a url';
-            withTheme({ path: '/v1/site-files/themes/custom/' });
-
-            expect(modal.buildPreviewOptions()).not.toHaveProperty('themeUrl');
-        });
-
-        it('reaches the exporter', async () => {
-            withTheme({ path: '/v1/files/perm/themes/base/base/' });
-
-            await modal.show(PREVIEW_MODE_DOCUMENT);
-
-            expect(lastOptions().themeUrl).toBe('http://localhost:8080/v1/files/perm/themes/base/base/');
-        });
+    it('never sends the selected custom style URL or files to the print document', async () => {
+        global.eXeLearning.app.themes = { selected: { path: '/site-files/themes/custom/' } };
+        await modal.show(PREVIEW_MODE_DOCUMENT);
+        expect(lastOptions()).not.toHaveProperty('themeUrl');
+        expect(lastOptions()).not.toHaveProperty('themeFromFiles');
     });
 
     describe('how folded blocks print', () => {

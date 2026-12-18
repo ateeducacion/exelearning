@@ -30,6 +30,7 @@ import {
 import { db as dbDefault } from '../db/client';
 import { createGravatarUrl as createGravatarUrlDefault } from '../utils/gravatar.util';
 import { getBasePath, prefixPath } from '../utils/basepath.util';
+import { deferProviderFrames } from '../shared/external-media/host/defer-frames';
 import { getPublicViewFile } from '../services/public-view-content';
 import {
     PUBLIC_VIEW_SANDBOX,
@@ -77,6 +78,8 @@ import { detectLocaleFromHeader, trans, DEFAULT_LOCALE } from '../services/trans
 import { decodePlatformJWT } from '../utils/platform-jwt';
 import { toAuthenticatedIdentity, type JwtPayload } from '../auth/types';
 import { getDefaultTheme as getDefaultThemeDefault } from '../db/queries/themes';
+
+const PUBLIC_MEDIA = '/app/common/exe_external_media/dist/exe-external-media';
 
 const CUSTOMIZATION_MIME_TYPES: Record<string, string> = {
     '.ico': 'image/x-icon',
@@ -717,6 +720,10 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                     // allow-same-origin). Single source of truth shared with the
                     // CSP emitted on the content responses below.
                     sandboxTokens: PUBLIC_VIEW_SANDBOX,
+                    mediaHost:
+                        resolvePublicViewCspProfile() === 'compatible'
+                            ? prefixPath(PUBLIC_MEDIA + '-host.min.js')
+                            : null,
                 };
 
                 const html = renderTemplate('viewer/viewer', viewModel);
@@ -759,10 +766,33 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                     return 'Not found';
                 }
 
-                return new Response(file.content as BodyInit, {
+                const profile = resolvePublicViewCspProfile();
+                let body: BodyInit = file.content;
+                // Only generated HTML pages need the child. Never proxy a provider around a strict CSP.
+                if (
+                    profile === 'compatible' &&
+                    file.content instanceof ArrayBuffer &&
+                    file.contentType.startsWith('text/html')
+                ) {
+                    const html = new TextDecoder().decode(file.content);
+                    const head = /<head(?:\s[^>]*)?>/i;
+                    if (head.test(html)) {
+                        const src = encodeURI(prefixPath(PUBLIC_MEDIA + '-child.min.js'));
+                        body = deferProviderFrames(html).replace(
+                            head,
+                            tag => tag + '<script src="' + src + '"></script>',
+                        );
+                    }
+                }
+                return new Response(body, {
                     headers: {
+                        // Bun handles Range and If-Range directly on file-backed responses.
+                        ...(file.content instanceof Blob && {
+                            'Accept-Ranges': 'bytes',
+                            'Content-Length': String(file.content.size),
+                        }),
                         'Content-Type': file.contentType,
-                        'Content-Security-Policy': publicViewCspHeader(resolvePublicViewCspProfile()),
+                        'Content-Security-Policy': publicViewCspHeader(profile),
                         'Permissions-Policy': publicViewPermissionsPolicy(),
                         'X-Content-Type-Options': 'nosniff',
                         'Cache-Control': 'no-store',

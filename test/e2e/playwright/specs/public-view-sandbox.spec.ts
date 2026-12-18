@@ -1,6 +1,7 @@
 import { test, expect, skipInStaticMode } from '../fixtures/auth.fixture';
+import { installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
 import { ShareModalPage } from '../pages/share-modal.page';
-import { waitForAppReady, saveProject } from '../helpers/workarea-helpers';
+import { waitForAppReady, saveProject, selectFirstPage } from '../helpers/workarea-helpers';
 
 /**
  * Public view isolation tests.
@@ -30,6 +31,23 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         const uuid = await createProject(page, 'Public Isolation Project');
         await page.goto(`/workarea?project=${uuid}`);
         await waitForAppReady(page);
+        await selectFirstPage(page);
+        const clientId = crypto.randomUUID();
+        const movie = await page.request.post(`/api/projects/${uuid}/assets`, {
+            multipart: {
+                clientId,
+                file: { name: 'movie.mp4', mimeType: 'video/mp4', buffer: Buffer.from('0123456789') },
+            },
+        });
+        expect(movie.ok()).toBe(true);
+        await page.evaluate(id => {
+            const bridge = (window as any).eXeLearning.app.project._yjsBridge;
+            const pageId = bridge.documentManager.getNavigation().get(0).get('id');
+            const block = bridge.structureBinding.createBlock(pageId, 'Published video');
+            bridge.structureBinding.createComponent(pageId, block, 'text', {
+                htmlContent: '<video controls preload="none" src="asset://' + id + '"></video>',
+            });
+        }, clientId);
         await saveProject(page);
 
         // Enable the public read-only link and read its URL.
@@ -56,8 +74,25 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         expect(csp).not.toContain('allow-same-origin');
         expect(contentResp.headers()['x-content-type-options']).toBe('nosniff');
 
+        const url = `/view/${publicViewId}/_/content/resources/movie.mp4`;
+        const head = await page.request.head(url);
+        expect(head.status()).toBe(200);
+        expect(head.headers()['content-length']).toBe('10');
+        const partial = await page.request.get(url, { headers: { Range: 'bytes=4-6' } });
+        expect(partial.status()).toBe(206);
+        expect(partial.headers()['content-range']).toBe('bytes 4-6/10');
+        expect(partial.headers()['content-security-policy']).toBe(csp);
+        expect(await partial.text()).toBe('456');
+        const stale = await page.request.get(url, { headers: { Range: 'bytes=4-6', 'If-Range': '"older"' } });
+        expect(stale.status()).toBe(200);
+        expect(await stale.text()).toBe('0123456789');
+        const outside = await page.request.get(url, { headers: { Range: 'bytes=10-' } });
+        expect(outside.status()).toBe(416);
+        expect(outside.headers()['content-range']).toBe('bytes */10');
+
         // Open the public viewer page and verify the iframe is sandboxed without
         // allow-same-origin.
+        const providers = await installProvider(page);
         await page.goto(publicUrl);
         const iframeEl = page.locator('#viewer-iframe');
         const sandboxAttr = await iframeEl.getAttribute('sandbox');
@@ -72,6 +107,7 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         const frame = await handle!.contentFrame();
         expect(frame).not.toBeNull();
 
+        await expect(frame!.locator('video')).toHaveAttribute('src', /content\/resources\/movie\.mp4$/);
         const probe = await frame!.evaluate(() => {
             const out = { origin: '', parentBlocked: false, cookieBlocked: false, idbBlocked: false };
             // Opaque origins report 'null'.
@@ -103,5 +139,21 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         expect(probe.origin).toBe('null');
         expect(probe.parentBlocked).toBe(true);
         expect(probe.cookieBlocked).toBe(true);
+
+        // A dynamically rendered iDevice also reaches the paired player. No network before activation.
+        await frame!.evaluate(() => {
+            const video = document.createElement('iframe');
+            video.dataset.exeEmbedSrc = 'https://www.youtube.com/embed/aqz-KE-bpKQ';
+            video.width = '426';
+            video.height = '240';
+            document.body.prepend(video);
+        });
+        const button = frame!.locator('[data-exe-embed-facade] button').first();
+        await expect(button).toBeVisible();
+        expect(providers.providerRequests).toEqual([]);
+        await button.click();
+        const player = await scriptedPlayerFrame(page, '.exe-media-inline iframe');
+        expect(new URL(player.url()).hostname).toBe('www.youtube-nocookie.com');
+        expect(await frame!.evaluate(() => window.origin)).toBe('null');
     });
 });

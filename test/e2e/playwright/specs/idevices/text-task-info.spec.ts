@@ -348,7 +348,7 @@ test.describe('Text iDevice task information', () => {
             await openPreviewAndWaitForContent(page);
             const frame = getPreviewFrame(page);
             for (const text of ['Description 1', 'Description 2']) {
-                const preview = frame.locator('.idevice_node.text').filter({ hasText: text }).first();
+                const preview = frame.locator('.idevice_node.text.loaded').filter({ hasText: text }).first();
                 await expect(preview).toBeVisible({ timeout: 15000 });
                 const rows = preview.locator('.exe-text-activity dl > div.inline');
                 await expect(rows.first()).toBeAttached();

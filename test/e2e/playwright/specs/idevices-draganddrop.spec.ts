@@ -1,5 +1,10 @@
 import { test, expect } from '../fixtures/auth.fixture';
-import { waitForAppReady, waitForLoadingScreen, gotoWorkarea } from '../helpers/workarea-helpers';
+import {
+    addTextIdevice as insertTextIdevice,
+    gotoWorkarea,
+    waitForLoadingScreen,
+    waitForTinyMceReady,
+} from '../helpers/workarea-helpers';
 import type { Page, Locator } from '@playwright/test';
 
 /**
@@ -12,100 +17,13 @@ import type { Page, Locator } from '@playwright/test';
  * 4. Cascading deletion when deleting a block
  */
 
-/**
- * Helper to wait for Yjs bridge initialization
- */
-async function waitForYjsInit(page: Page): Promise<void> {
-    await waitForAppReady(page);
-}
-
-/**
- * Helper to select a page node (not root)
- */
-async function selectPageNode(page: Page): Promise<void> {
-    const pageNodeSelectors = [
-        '.nav-element:not([nav-id="root"]) .nav-element-text',
-        '.structure-tree .nav-element:not([nav-id="root"]) .nav-element-text',
-    ];
-
-    for (const selector of pageNodeSelectors) {
-        const element = page.locator(selector).first();
-        if ((await element.count()) > 0) {
-            try {
-                await element.waitFor({ state: 'visible', timeout: 5000 });
-                await element.click({ timeout: 5000 });
-                await page.waitForTimeout(500);
-                return;
-            } catch {
-                // Try next selector
-            }
-        }
-    }
-}
-
-/**
- * Helper to add a text iDevice via click (creates a new block)
- */
 async function addTextIdevice(page: Page): Promise<void> {
-    // First select the page
-    await selectPageNode(page);
-
-    // Wait for content area to be ready
-    await page.waitForFunction(
-        () => {
-            const nodeContent = document.querySelector('#node-content');
-            return nodeContent !== null;
-        },
-        undefined,
-        { timeout: 10000 },
-    );
-
-    // Expand Information category
-    const infoCategory = page
-        .locator('.idevice_category')
-        .filter({ has: page.locator('h3.idevice_category_name').filter({ hasText: /Information|Información/i }) })
-        .first();
-
-    if ((await infoCategory.count()) > 0) {
-        const isCollapsed = await infoCategory.evaluate(el => el.classList.contains('off'));
-        if (isCollapsed) {
-            await infoCategory.locator('.label').click();
-            await page.waitForTimeout(500);
-        }
-    }
-
-    // Click text iDevice
-    const textIdevice = page.locator('.idevice_item[id="text"]').first();
-    await textIdevice.waitFor({ state: 'visible', timeout: 10000 });
-    await textIdevice.click();
-
-    // Wait for iDevice to appear
-    await page.waitForFunction(
-        () => {
-            const idevices = document.querySelectorAll('#node-content article .idevice_node.text');
-            return idevices.length > 0;
-        },
-        undefined,
-        { timeout: 15000 },
-    );
-
-    // Save the iDevice (exit edit mode)
-    await page.waitForTimeout(500);
-    const textIdeviceNode = page.locator('#node-content article .idevice_node.text').last();
-    const saveBtn = textIdeviceNode.locator('.btn-save-idevice');
-    if ((await saveBtn.count()) > 0 && (await saveBtn.isVisible())) {
-        await saveBtn.click();
-    }
-
-    // Wait for save to complete
-    await page.waitForFunction(
-        () => {
-            const idevice = document.querySelector('#node-content article .idevice_node.text:last-of-type');
-            return idevice?.getAttribute('mode') !== 'edition';
-        },
-        undefined,
-        { timeout: 15000 },
-    );
+    await insertTextIdevice(page);
+    const added = page.locator('#node-content article .idevice_node.text').last();
+    await waitForTinyMceReady(page);
+    await added.locator('.btn-save-idevice').click();
+    // Dragging is only enabled once this specific block has finished saving.
+    await expect(added).toHaveAttribute('mode', 'export', { timeout: 15000 });
 }
 
 /**

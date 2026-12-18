@@ -413,92 +413,41 @@ const exporter = ExportFactory.create('scorm12');
 const zipPath = await exporter.export(session, options);
 ```
 
-## 8. Preview System (Service Worker Architecture)
+## 8. Preview and published content
 
-The workarea preview uses a **Service Worker** to serve exported HTML files directly, ensuring the preview exactly matches the exported output.
+### 8.1 Local preview
 
-### 8.1 Architecture Overview
+The server-backed editor, static site, installed PWA, embedded editors and
+Electron render the current Y.Doc through one local viewer. A project can be
+previewed before the first save. Opening a preview never creates a host archive.
+See the [preview contract](development/preview-architecture.md).
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      WORKAREA                                │
-├─────────────────────────────────────────────────────────────┤
-│  Yjs Bridge                    PreviewPanelManager          │
-│      │                               │                       │
-│      │ onStructureChange()           │                       │
-│      └──────────────────────────────►│                       │
-│                                      │                       │
-│                            1. Generate export                │
-│                               (Html5Exporter)                │
-│                                      │                       │
-│                            2. Send to SW                     │
-│                               (SET_CONTENT)                  │
-│                                      │                       │
-│                            3. Load iframe                    │
-│                               /viewer/index.html             │
-└─────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   SERVICE WORKER                             │
-├─────────────────────────────────────────────────────────────┤
-│  contentFiles: Map<path, ArrayBuffer>                        │
-│                                                              │
-│  fetch('/viewer/*') → handleViewerRequest()                  │
-│      ├── Look up path in contentFiles                        │
-│      ├── Return Response with correct MIME type              │
-│      └── Inject external link handler for HTML               │
-└─────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   PREVIEW IFRAME                             │
-├─────────────────────────────────────────────────────────────┤
-│  <iframe src="/viewer/index.html">                          │
-│      │                                                       │
-│      ├── CSS: /viewer/theme/style.css                       │
-│      ├── JS:  /viewer/libs/common.js                        │
-│      ├── IMG: /viewer/content/resources/image.jpg           │
-│      └── All served by SW from memory!                       │
-└─────────────────────────────────────────────────────────────┘
-```
+### 8.2 Trust boundary
 
-### 8.2 How It Works
+`PreviewPanelManager` passes the HTML5 page and Blob handles to a fixed
+bootstrap in a sandboxed iframe. Each document has an opaque origin.
+The editor checks window identity, origin, a one-time token and a transferred
+port. Only a website embedded in the page can request more HTML entries from
+its own directory.
 
-1. **Generate Export**: When preview is requested, `Html5Exporter.generateForPreview()` generates all export files in memory as `Map<string, Uint8Array | string>`
+### 8.3 Resources
 
-2. **Send to Service Worker**: Files are sent to the SW via `postMessage({ type: 'SET_CONTENT', files })`
+`Html5Exporter.generateForPreview` collects files, including the selected
+theme. The child creates and revokes its own object URLs. The installed PWA
+worker caches application resources. The lesson cannot depend on that worker
+for arbitrary requests.
 
-3. **Load Preview**: The iframe loads `/viewer/index.html` - all requests intercepted by SW
+### 8.4 Trusted windows
 
-4. **Serve Files**: SW serves files from its in-memory cache with correct MIME types
+The print pipeline filters author markup and uses built-in styles. Interactive
+tabs keep the course in the opaque frame. Electron gives the editor preload
+only to trusted editor entry points and checks the main frame for IPC calls.
 
-### 8.3 Key Components
+### 8.5 External media
 
-| Component | File | Purpose |
-|-----------|------|---------|
-| **Service Worker** | `public/preview-sw.js` | Intercepts `/viewer/*` requests |
-| **Preview Panel** | `public/app/workarea/interface/elements/previewPanel.js` | UI and orchestration |
-| **Export Generator** | `src/shared/export/exporters/Html5Exporter.ts` | Generates export files |
-| **Browser API** | `src/shared/export/browser/index.ts` | Browser-side export functions |
-
-### 8.4 Benefits
-
-- **Exact match**: Preview IS the exported HTML (same code path, same output)
-- **No workarounds**: No blob:// URL complexity for assets
-- **Native PDF viewer**: PDFs work without PDF.js workaround (not in nested blob context)
-- **External links**: Handled correctly (SW injects click handler)
-- **Multi-page navigation**: Works exactly like the real export
-
-### 8.5 Service Worker Protocol
-
-```javascript
-// Messages sent to Service Worker
-{ type: 'SET_CONTENT', files: Map<path, ArrayBuffer> }  // Set preview content
-{ type: 'CLEAR_CONTENT' }                                // Clear preview cache
-{ type: 'CLAIM_CLIENTS' }                                // Activate SW for page
-{ type: 'GET_STATUS' }                                   // Health check; replies STATUS { version, appVersion, ready, fileCount }
-```
+The [shared viewer](development/external-media-vendoring.md) attaches a host
+to each course frame. It keeps provider playback aligned with its slot and
+mediates external links. Each integration owns its permissions and persistence.
 
 ### 8.6 Public View (Read-Only) & Untrusted Content Isolation
 
@@ -507,21 +456,11 @@ opaque, shareable URL with no authentication. It serves **author-provided HTML/J
 which must be treated as **untrusted**: a teacher can paste AI-generated or copied
 code, and the link may be opened by anyone — including a logged-in admin.
 
-#### Why it cannot reuse the Service Worker preview
+#### Why the public view serves files
 
-The workarea preview (§8.1–8.5) serves content from the **same origin** as the app.
-That is acceptable for the editor (the author previews their own content), but it is
-**unsafe for a public link**: same-origin content can read the `auth` cookie surface,
-call the authenticated API with the viewer's session, reach `window.parent`, and open
-the app's IndexedDB / Cache API. The danger scales with the role of whoever opens the
-link. This is exactly the same-origin failure mode documented in the "untrusted
-content in educational resources" security study (§4.5, §6.2).
-
-A naive fix ("just add `sandbox`") does not work here: a `sandbox` without
-`allow-same-origin` gives the document an **opaque origin**, and a Service Worker
-**cannot control opaque-origin clients** — the content would never load. True
-isolation therefore requires serving the public content **from the server** instead
-of via the SW.
+Recipients can open a published link without a running editor. The server
+rechecks sharing on every request and applies the sandbox to document
+responses so that direct access preserves isolation.
 
 #### Design (opaque origin, no subdomain)
 
@@ -546,7 +485,7 @@ of via the SW.
 ```
 
 The published files are served directly by the server from the project's HTML5
-export (built once, then cached in memory keyed by `publicViewId:updated_at`). Both
+export, cached by public view ID and persisted Yjs document version. Both
 the iframe `sandbox` attribute and a **response-level `Content-Security-Policy:
 sandbox …` directive** are applied, so the document stays in an opaque origin **even
 if the content URL is opened directly** (new tab, popup, fullscreen, raw URL) — not
@@ -561,9 +500,9 @@ This implements requirements R1–R4 of the study:
 | R3 — `sandbox` in the response CSP | `Content-Security-Policy: sandbox …` on every `/_/ *` response |
 | R4 — restrictive CSP + Permissions-Policy | `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'self'`, camera/mic/geo/payment disabled |
 
-With the opaque origin, untrusted content **cannot**: reach `window.parent`/`top`
-(SecurityError), read or send the `auth` cookie (cross-site → `SameSite=lax` not
-sent), call `/api/...` as the viewer, or open the app's IndexedDB / Cache API.
+Course code cannot read the editor DOM, cookies or origin storage. It can
+still initiate network traffic. Routes must enforce their own access and
+request validation rules.
 
 **Site-wide switch.** The whole feature is off by default. `PUBLIC_VIEW_ENABLED` sets
 the installation default and the `/admin` > Sharing toggle (stored in `app_settings`)
@@ -582,11 +521,14 @@ exfiltration (`connect-src 'none'`, no open `https:`, `'unsafe-eval'` dropped) f
 sensitive deployments, at the cost of breaking content that depends on external
 resources (study §6.3).
 
-**Cost protection.** The export for a public view is built once and the unzipped
-result cached in memory (LRU-capped). Concurrent first-time requests for the same
-project are **coalesced onto a single in-flight build** (no thundering herd), and an
-export exceeding the size/file-count bounds is rejected. Per-IP rate limiting is left
-to the reverse proxy / a dedicated middleware.
+**Cost protection.** Concurrent requests for one version share a single build.
+The LRU cache holds at most 32 exports, each with at most 5,000 entries and 100 MiB
+of generated data. The exporter keeps database-backed audio and video on disk
+and maps their public names to project-scoped storage references. The route
+rechecks sharing on every request and returns file-backed responses. Bun 1.4.3+
+processes byte ranges and conditional ranges. Elysia can still read the body to
+calculate the length of a HEAD response. Legacy files without a database record
+use the in-memory limit. Rate limiting remains the reverse proxy's responsibility.
 
 | Component | File | Purpose |
 |-----------|------|---------|
@@ -595,32 +537,13 @@ to the reverse proxy / a dedicated middleware.
 | **Routes** | `src/routes/pages.ts` | `/view/:publicViewId` (loader) and `/view/:publicViewId/_/*` (content) |
 | **Loader template** | `views/viewer/viewer.njk` | Sandboxed iframe |
 
-> Note: the workarea preview (§8.1–8.5) keeps the same-origin Service Worker, since
-> the author is previewing their own content. Only the **public** view is isolated.
+### 8.7 Upgrade from worker-based previews
 
-### 8.7 Registration Lifecycle and Self-Healing
+`App.retirePreviewWorker()` checks the worker URL and registration scope
+before removing old preview registrations. It leaves unrelated workers alone.
+The installed static application registers its offline worker separately.
+The preview uses the same local path even if worker APIs are unavailable.
 
-Browser profiles keep Service Worker registrations indefinitely, so the app never trusts a
-stored worker blindly (see [ADR-2429-01](architecture/adr/ADR-2429-01-self-heal-preview-service-worker-registration.md)).
-`App.registerPreviewServiceWorker()` in `public/app/app.js`:
-
-1. Unregisters `preview-sw.js` registrations whose scope contains the preview scope
-   (`<basePath>viewer/`), e.g. the root scope used by pre-4.0.0 builds. Sibling scopes of
-   other deployments and the PWA `service-worker.js` are left alone.
-2. Registers `preview-sw.js?v=<app version>` at `<basePath>viewer/`, runs
-   `registration.update()` when `register()` did not already start an install, and waits for
-   the installed worker to activate. A new release therefore installs a new worker before any
-   content is sent.
-3. Pings the worker with `GET_STATUS` (3 s). A worker that does not answer is unregistered and
-   registered again once; if it still does not answer the promise resolves `null` and the
-   preview panel falls back to the blob URL renderer.
-
-`App.sendContentToPreviewSW(files, options, { regenerateFiles })` applies the same recovery
-when `SET_CONTENT` is never confirmed: it re-registers the worker once and, because the
-`ArrayBuffer`s were transferred, resends files produced by the caller's `regenerateFiles`
-callback. If that recovery fails the worker is marked unavailable, as after a failed
-registration, and the preview panel falls back to the blob URL renderer. `CLAIM_CLIENTS` is only awaited when the page is inside the registration scope; the
-editor page is not, so no time is spent waiting for a `controllerchange`.
 ## 9. Database Architecture
 
 ### 9.1 Multi-Database Support
@@ -726,7 +649,7 @@ APP_AUTH_METHODS=password     # password,cas,openid,guest
 | `public/app/yjs/AssetWebSocketHandler.js` | Asset protocol |
 | `public/app/yjs/SaveManager.js` | Save orchestration |
 | `public/app/yjs/YjsProjectBridge.js` | Coordination hub |
-| `public/preview-sw.js` | Preview Service Worker |
+| `public/app/workarea/interface/elements/preview/previewDocument.js` | Opaque document bootstrap |
 | `public/app/workarea/interface/elements/previewPanel.js` | Preview panel UI |
 
 ### Configuration

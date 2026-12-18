@@ -522,7 +522,9 @@ var $interactivevideo = {
                 }
             }, 500);
 
-            // Load the IFrame Player API code asynchronously
+            // The isolated viewer already supplies YT.Player through its media host.
+            if ($interactivevideo.youtubeApiReady()) return;
+
             var tag = document.createElement('script');
             tag.src = 'https://www.youtube.com/iframe_api';
             var firstScriptTag = document.getElementsByTagName('script')[0];

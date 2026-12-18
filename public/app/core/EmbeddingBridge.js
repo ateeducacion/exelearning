@@ -26,7 +26,7 @@ export default class EmbeddingBridge {
     /**
      * @param {App} app - The main eXeLearning App instance
      * @param {Object} options - Configuration options
-     * @param {string[]} [options.trustedOrigins=[]] - List of trusted origins (empty = trust all)
+     * @param {string[]} [options.trustedOrigins=[]] - Allowed origins for the parent window (empty = any parent origin)
      */
     constructor(app, options = {}) {
         this.app = app;
@@ -168,6 +168,9 @@ export default class EmbeddingBridge {
      * @param {MessageEvent} event
      */
     async handleMessage(event) {
+        // A preview or another nested frame is never the embedding host.
+        if (event.source !== window.parent) return;
+
         // Security: Check origin if trusted origins are configured
         if (this.trustedOrigins.length > 0) {
             if (!this.trustedOrigins.includes(event.origin)) {

@@ -45,7 +45,7 @@ describe('EmbeddingBridge', () => {
         messageHandler = null;
         window.addEventListener = vi.fn((event, handler) => {
             if (event === 'message') {
-                messageHandler = handler;
+                messageHandler = event => handler({ source: window.parent, ...event });
             }
         });
         window.removeEventListener = vi.fn();
@@ -223,6 +223,17 @@ describe('EmbeddingBridge', () => {
     describe('handleMessage', () => {
         beforeEach(() => {
             bridge.init();
+        });
+
+        it('ignores a nested frame even without an origin allowlist', async () => {
+            window.parent.postMessage.mockClear();
+            await messageHandler({
+                source: window,
+                origin: 'null',
+                data: { type: 'GET_PROJECT_INFO', requestId: 'child' },
+            });
+            expect(bridge.parentOrigin).toBeNull();
+            expect(window.parent.postMessage).not.toHaveBeenCalled();
         });
 
         it('should reject messages from untrusted origins when trusted origins are set', async () => {

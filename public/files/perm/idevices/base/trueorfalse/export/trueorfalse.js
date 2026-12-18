@@ -475,6 +475,15 @@ var $trueorfalse = {
         return html;
     },
 
+    suggestionHtml: function (suggestion, data) {
+        if (!suggestion?.trim()) return '';
+        return `<a href="#" class="TOFP-ShowSuggestion">
+            <img src="${data.idevicePath}tofshowsuggestion.png" alt="${data.msgs.msgSuggestion}" class="TOFP-SuggestionIcon${data.showSlider ? '' : ' sr-av'}">
+            <span>${data.msgs.msgSuggestion}</span>
+        </a>
+        <div class="TOFP-Suggestion TOFP-EHidden">${$trueorfalse.replaceDirPath(suggestion, data.id)}</div>`;
+    },
+
     generatePage: function (data) {
         const mOptions = data;
         const questionsGame = mOptions.questionsGame;
@@ -486,13 +495,7 @@ var $trueorfalse = {
                 (question, index) => `
             <div class="TOFP-QuestionDiv ${index % 2 ? 'TOFP-QuestionDivBlack' : ''} " data-number="${index}">
                <div class="TOFP-Question">${$trueorfalse.replaceDirPath(question.question, instance)}</div> 
-               <a href="#" class="TOFP-ShowSuggestion ${!question.suggestion.trim() ? 'TOFP-EHidden' : ''}">
-                    <img src="${mOptions.idevicePath}tofshowsuggestion.png" alt="${msgs.msgSuggestion}" class="TOFP-SuggestionIcon sr-av">
-                    <span>${msgs.msgSuggestion}</span>
-                </a>
-                <div class="TOFP-Suggestion TOFP-EHidden">
-                    ${$trueorfalse.replaceDirPath(question.suggestion, instance)}                    
-                </div>         
+               ${$trueorfalse.suggestionHtml(question.suggestion, mOptions)}
                 <p class="TOFP-Answers">
                     <label>
                         <input class="TOFP-Answer" type="radio" name="tofanswer-${instance}-${index}" value="1"> ${msgs.msgTrue}
@@ -541,11 +544,7 @@ var $trueorfalse = {
                         return `
           <div class="TOFP-QuestionDiv" data-number="${index}">
             <div class="TOFP-Question">${$trueorfalse.replaceDirPath(question.question, instance)}</div>
-            <a href="#" class="TOFP-ShowSuggestion ${!question.suggestion.trim() ? 'TOFP-EHidden' : ''}">
-              <img src="${mOptions.idevicePath}tofshowsuggestion.png" alt="${msgs.msgSuggestion}" class="TOFP-SuggestionIcon">
-              <span>${msgs.msgSuggestion}</span>
-            </a>
-            <div class="TOFP-Suggestion TOFP-EHidden">${$trueorfalse.replaceDirPath(question.suggestion, instance)}</div>
+            ${$trueorfalse.suggestionHtml(question.suggestion, mOptions)}
             <p class="TOFP-Answers">
               <label><input class="TOFP-Answer" type="radio" name="tofanswer-${instance}-${index}" value="1"> ${msgs.msgTrue}</label>
               <label><input class="TOFP-Answer" type="radio" name="tofanswer-${instance}-${index}" value="0"> ${msgs.msgFalse}</label>

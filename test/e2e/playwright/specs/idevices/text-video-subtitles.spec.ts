@@ -220,7 +220,6 @@ test.describe('Text iDevice video subtitles (issue #2034)', () => {
 
         await insertVideoWithSrtSubtitle(page);
 
-        // --- Preview panel (served over the app's HTTP server, never file://) ---
         const previewLoaded = await waitForPreviewContent(page, 30000);
         expect(previewLoaded, 'Preview panel must render article content').toBe(true);
         const previewFrame = getPreviewFrame(page);
@@ -231,39 +230,17 @@ test.describe('Text iDevice video subtitles (issue #2034)', () => {
         const track = previewFrame.locator('video track').first();
         await expect(track).toBeAttached({ timeout: 10000 });
 
-        // The exported/previewed track must be WebVTT, not the raw .srt asset
-        // (native <video><track> never understood .srt -- this is the primary
-        // reason subtitles "never showed").
-        const trackSrc = await track.getAttribute('src');
-        expect(trackSrc, `track src "${trackSrc}" must resolve to a .vtt resource, not .srt`).toMatch(/\.vtt(\?|$)/);
-        expect(trackSrc).not.toMatch(/\.srt(\?|$)/);
-
-        // The referenced resource must actually be fetchable, valid WebVTT.
-        // Fetched from *inside* the preview iframe (not Playwright's separate
-        // page.request API) because the Preview panel serves its files from an
-        // in-memory Service Worker (see doc/development real-time/embedding
-        // notes on the SW-based preview) that only intercepts fetches
-        // originating from the page itself -- page.request bypasses it
-        // entirely and would 404 against the real server, which has no
-        // /viewer/* route by design.
-        const vttResult = await track.evaluate(async (el: HTMLTrackElement) => {
+        // The opaque document creates its own object URL. Verify the media type and the bytes.
+        const vtt = await track.evaluate(async (el: HTMLTrackElement) => {
             const response = await fetch(el.src);
-            return { ok: response.ok, text: await response.text() };
+            return { ok: response.ok, type: response.headers.get('Content-Type'), text: await response.text() };
         });
-        expect(vttResult.ok).toBe(true);
-        expect(vttResult.text.trim().startsWith('WEBVTT')).toBe(true);
-        expect(vttResult.text).toContain(EXPECTED_CUE_TEXT);
+        expect(vtt.ok).toBe(true);
+        expect(vtt.type).toMatch(/^text\/vtt\b/);
+        expect(vtt.text.trim().startsWith('WEBVTT')).toBe(true);
+        expect(vtt.text).toContain(EXPECTED_CUE_TEXT);
 
-        // Enable the track and read the parsed cue straight from the browser's
-        // native track engine (TextTrack.cues), rather than actually seeking
-        // the <video> and reading activeCues: the Preview panel's Service
-        // Worker (public/preview-sw.js) serves media without HTTP Range/206
-        // support, which makes Chromium treat the resource as unseekable --
-        // an orthogonal, pre-existing limitation of the SW-based preview
-        // transport, unrelated to subtitle parsing. Reading the cue directly
-        // still fully proves the point that matters for issue #2034: a raw
-        // .srt reference produces zero native cues, while our converted
-        // WebVTT resource is parsed into a correct, well-timed cue.
+        // Check the converted cue in the browser's native track engine.
         const cue = await video.evaluate(async (el: HTMLVideoElement) => {
             const tt = el.textTracks[0];
             if (!tt) return null;

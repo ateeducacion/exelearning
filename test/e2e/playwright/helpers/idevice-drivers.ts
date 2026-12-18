@@ -14,8 +14,12 @@
  *
  * Nothing here knows about grading: a driver clicks what a learner clicks and waits
  * for what a learner would see. What the click is worth is the scenario's business.
+ *
+ * The content is always reached through Playwright's own frame API, never through
+ * `contentDocument` or `contentWindow` from the host page: a host may serve the package in
+ * an opaque origin, where both are closed to it.
  */
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 /** Every interaction a scenario can perform on a gradable iDevice. */
 export interface IdeviceDriver {
@@ -51,6 +55,26 @@ export function createIdeviceDriver(page: Page, frameId: string): IdeviceDriver 
     const frame = () => page.frameLocator(sel);
 
     /**
+     * Poll a condition in the content frame's own window until it holds.
+     *
+     * The frame is resolved again on every try: a host may be navigating it, or replacing
+     * its element, exactly while this waits.
+     *
+     * @param selector an element of the content to evaluate the condition on
+     * @param condition the condition, run inside the content frame
+     * @param timeout how long to keep trying, in milliseconds
+     */
+    const until = async (
+        selector: string,
+        condition: (element: HTMLElement) => boolean,
+        timeout: number,
+    ): Promise<void> => {
+        await expect(async () => {
+            expect(await frame().locator(selector).evaluate(condition)).toBe(true);
+        }).toPass({ timeout, intervals: [100] });
+    };
+
+    /**
      * Press one of the activity's own controls.
      *
      * Dispatched on the element rather than at its coordinates. The host owns the viewport
@@ -80,30 +104,21 @@ export function createIdeviceDriver(page: Page, frameId: string): IdeviceDriver 
          * no-op and nothing an interaction produces would reach `window.API`.
          */
         async waitForScormActive(timeout = 30000): Promise<void> {
-            await page.waitForFunction(
-                id => {
-                    const f = document.getElementById(id) as HTMLIFrameElement | null;
-                    const w = f?.contentWindow as unknown as
-                        | { pipwerks?: { SCORM?: { connection?: { isActive?: boolean } } } }
-                        | undefined;
-                    return !!w?.pipwerks?.SCORM && w.pipwerks.SCORM.connection?.isActive === true;
+            await until(
+                'body',
+                () => {
+                    const w = window as unknown as {
+                        pipwerks?: { SCORM?: { connection?: { isActive?: boolean } } };
+                    };
+                    return w.pipwerks?.SCORM?.connection?.isActive === true;
                 },
-                frameId,
-                { timeout },
+                timeout,
             );
         },
 
         /** Wait until a selector exists inside the package iframe. */
         async waitForInFrame(selector: string, timeout = 30000): Promise<void> {
-            await page.waitForFunction(
-                ([id, s]) => {
-                    const f = document.getElementById(id) as HTMLIFrameElement | null;
-                    const d = f?.contentDocument;
-                    return !!d && !!d.querySelector(s);
-                },
-                [frameId, selector] as const,
-                { timeout },
-            );
+            await frame().locator(selector).first().waitFor({ state: 'attached', timeout });
         },
 
         /**
@@ -116,28 +131,23 @@ export function createIdeviceDriver(page: Page, frameId: string): IdeviceDriver 
          * host page keeps one driver working in every host.
          */
         async scrollToInFrame(selector: string): Promise<void> {
-            await page.evaluate(
-                ([id, s]) => {
-                    const f = document.getElementById(id) as HTMLIFrameElement | null;
-                    const d = f?.contentDocument;
-                    const el = d?.querySelector(s) as HTMLElement | null;
-                    if (!f || !el) throw new Error(`scrollToInFrame: ${s} not found in #${id}`);
-
-                    let banner = 0;
-                    for (const node of Array.from(document.body.querySelectorAll('*'))) {
-                        const style = getComputedStyle(node);
-                        if (style.position !== 'fixed' && style.position !== 'sticky') continue;
-                        const box = (node as HTMLElement).getBoundingClientRect();
-                        if (box.top <= 0 && box.height > 0 && box.width > window.innerWidth / 2) {
-                            banner = Math.max(banner, box.bottom);
-                        }
+            // Playwright gives the box in the host page's viewport, whatever origin the
+            // content has. An element that is not rendered has none: go to the frame then.
+            const box =
+                (await frame().locator(selector).first().boundingBox()) ?? (await page.locator(sel).boundingBox());
+            if (!box) throw new Error(`scrollToInFrame: ${selector} has no box in ${sel}`);
+            await page.evaluate(y => {
+                let banner = 0;
+                for (const node of Array.from(document.body.querySelectorAll('*'))) {
+                    const style = getComputedStyle(node);
+                    if (style.position !== 'fixed' && style.position !== 'sticky') continue;
+                    const pinned = (node as HTMLElement).getBoundingClientRect();
+                    if (pinned.top <= 0 && pinned.height > 0 && pinned.width > window.innerWidth / 2) {
+                        banner = Math.max(banner, pinned.bottom);
                     }
-
-                    const top = f.getBoundingClientRect().top + window.scrollY + el.getBoundingClientRect().top;
-                    window.scrollTo(0, Math.max(0, top - banner - 40));
-                },
-                [frameId, selector] as const,
-            );
+                }
+                window.scrollTo(0, Math.max(0, window.scrollY + y - banner - 40));
+            }, box.y);
         },
 
         /**
@@ -176,17 +186,8 @@ export function createIdeviceDriver(page: Page, frameId: string): IdeviceDriver 
          * the iDevice id, so this resolves `i` from the DOM.
          */
         async dragDropInstance(ideviceId: string): Promise<number> {
-            return (await page.evaluate(
-                ([id, node]) => {
-                    const f = document.getElementById(id) as HTMLIFrameElement | null;
-                    const d = f?.contentDocument as Document;
-                    const host = d.getElementById(node);
-                    const main = host?.querySelector('[id^="dadPMainContainer-"]');
-                    if (!main) throw new Error(`no dragdrop board inside #${node}`);
-                    return parseInt(main.id.replace('dadPMainContainer-', ''), 10);
-                },
-                [frameId, ideviceId] as const,
-            )) as number;
+            const main = frame().locator(`#${ideviceId} [id^="dadPMainContainer-"]`).first();
+            return parseInt(String(await main.getAttribute('id')).replace('dadPMainContainer-', ''), 10);
         },
 
         /**
@@ -232,52 +233,32 @@ export function createIdeviceDriver(page: Page, frameId: string): IdeviceDriver 
          * authored value, so this goes through the frame's own jQuery, like the scorer.
          */
         async dragDropStates(instance: number): Promise<Record<string, string>> {
-            return (await page.evaluate(
-                ([id, i]) => {
-                    const f = document.getElementById(id as string) as HTMLIFrameElement | null;
-                    const w = f?.contentWindow as unknown as {
-                        jQuery: (s: unknown) => {
-                            each: (cb: (i: number, el: Element) => void) => void;
-                            data: (k: string) => unknown;
-                        };
+            return await frame()
+                .locator(`#dadPGameContainer-${instance} .DADP-DS`)
+                .evaluateAll(cards => {
+                    const { jQuery } = window as unknown as {
+                        jQuery: (el: Element) => { data: (k: string) => unknown };
                     };
                     const out: Record<string, string> = {};
-                    w.jQuery(`#dadPGameContainer-${i} .DADP-DS`).each((_: number, el: Element) => {
-                        const $el = w.jQuery(el);
-                        out[String($el.data('id'))] = String($el.data('state'));
-                    });
+                    for (const card of cards) {
+                        const $card = jQuery(card);
+                        out[String($card.data('id'))] = String($card.data('state'));
+                    }
                     return out;
-                },
-                [frameId, instance] as const,
-            )) as Record<string, string>;
+                });
         },
 
         /** scrambled-list — the PAGE-GLOBAL `listOrder` of the list inside `ideviceId`. */
         async scrambledListOrderIndex(ideviceId: string): Promise<number> {
-            return (await page.evaluate(
-                ([id, node]) => {
-                    const f = document.getElementById(id) as HTMLIFrameElement | null;
-                    const d = f?.contentDocument as Document;
-                    const host = d.getElementById(node);
-                    const ul = host?.querySelector('ul[id^="exe-sortableList-"]');
-                    if (!ul) throw new Error(`no sortable list inside #${node}`);
-                    return parseInt(ul.id.replace('exe-sortableList-', ''), 10);
-                },
-                [frameId, ideviceId] as const,
-            )) as number;
+            const list = frame().locator(`#${ideviceId} ul[id^="exe-sortableList-"]`).first();
+            return parseInt(String(await list.getAttribute('id')).replace('exe-sortableList-', ''), 10);
         },
 
         /** scrambled-list — the current `data-orig-index` of every `li`, in display order. */
         async scrambledListOrigIndices(listOrder: number): Promise<number[]> {
-            return (await page.evaluate(
-                ([id, order]) => {
-                    const f = document.getElementById(id as string) as HTMLIFrameElement | null;
-                    const d = f?.contentDocument as Document;
-                    const lis = d.querySelectorAll(`#exe-sortableList-${order} > li`);
-                    return Array.from(lis).map(li => parseInt(String(li.getAttribute('data-orig-index')), 10));
-                },
-                [frameId, listOrder] as const,
-            )) as number[];
+            return await frame()
+                .locator(`#exe-sortableList-${listOrder} > li`)
+                .evaluateAll(items => items.map(li => parseInt(String(li.getAttribute('data-orig-index')), 10)));
         },
 
         /**
@@ -359,20 +340,14 @@ export function createIdeviceDriver(page: Page, frameId: string): IdeviceDriver 
          * happens at all — no score, silently. Poll jQuery's event store instead.
          */
         async waitForFormBound(ideviceId: string, timeout = 30000): Promise<void> {
-            await page.waitForFunction(
-                ([id, node]) => {
-                    const f = document.getElementById(id) as HTMLIFrameElement | null;
-                    const w = f?.contentWindow as unknown as
-                        | { jQuery?: { _data?: (el: Element, key: string) => unknown } }
-                        | undefined;
-                    const d = f?.contentDocument as Document | null;
-                    const btn = d?.getElementById(`form-button-check-${node}`);
-                    if (!btn || !w?.jQuery?._data) return false;
-                    const events = w.jQuery._data(btn, 'events') as { click?: unknown[] } | undefined;
+            await until(
+                `#form-button-check-${ideviceId}`,
+                button => {
+                    const w = window as unknown as { jQuery?: { _data?: (el: Element, key: string) => unknown } };
+                    const events = w.jQuery?._data?.(button, 'events') as { click?: unknown[] } | undefined;
                     return !!events?.click?.length;
                 },
-                [frameId, ideviceId] as const,
-                { timeout },
+                timeout,
             );
         },
 

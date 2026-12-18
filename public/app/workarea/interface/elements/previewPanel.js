@@ -9,7 +9,7 @@ import { cancelPreviewDocument, loadPreviewDocument, PREVIEW_SANDBOX } from './p
 import {
     addExternalMediaChild,
     decodeEntry,
-    externalMediaHostStrings,
+    attachPreviewMedia,
     fetchExternalMediaChild,
     isHtmlEntry,
     loadExternalMediaHost,
@@ -672,14 +672,7 @@ export default class PreviewPanelManager {
         return addExternalMediaChild(generatedFiles, this._mediaChildSource, host.deferProviderFrames);
     }
 
-    /**
-     * Keep ordinary videos in their original slots. Driven players use the panel.
-     * Moving to a different preview frame disposes the previous player.
-     *
-     * Strict: only a provider the shared registry knows is framed in this page. A project
-     * can be someone else's, and must not get to put an arbitrary page inside the editor's
-     * own interface; any other embed keeps its link.
-     */
+    // Pinning moves the active player to a different frame and container.
     _attachMediaHost(host) {
         this._detachMediaHost();
         const iframe = this.isPinned ? this.pinnedIframe : this.iframe;
@@ -691,12 +684,7 @@ export default class PreviewPanelManager {
             panel.className = 'preview-media-panel';
             body.prepend(panel);
         }
-        this._mediaHost = host.attach(iframe, {
-            panel,
-            inline: true,
-            strings: externalMediaHostStrings(),
-            policy: { strict: true },
-        });
+        this._mediaHost = attachPreviewMedia(host, iframe, panel);
     }
 
     _detachMediaHost() {
@@ -1131,7 +1119,7 @@ export default class PreviewPanelManager {
         if (!panel) return;
         loadExternalMediaHost(win).then(host => {
             if (win.closed || this._inlinedTabs.get(win) !== tab) return;
-            media = host.attach(frame, { panel, inline: true, strings: externalMediaHostStrings(), policy: { strict: true } });
+            media = attachPreviewMedia(host, frame, panel);
         }).catch(error => Logger.warn('[PreviewPanel] External media unavailable in preview tab:', error));
     }
 

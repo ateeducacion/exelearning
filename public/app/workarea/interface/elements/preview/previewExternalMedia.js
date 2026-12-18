@@ -69,12 +69,10 @@ export function loadExternalMediaHost(owner = window) {
     });
 }
 
-/**
- * The host panel's labels in the editor's language, keyed by the bundle's English text
- * (src/shared/external-media/media/panel.ts and media-host.ts).
- */
-export function externalMediaHostStrings() {
-    return {
+// Only registered providers may embed a player outside the opaque document.
+// The panel and each detached window own and detach their own attachment.
+export function attachPreviewMedia(host, frame, panel) {
+    const strings = {
         'Video player': _('Video player'),
         Close: _('Close'),
         'Close video': _('Close video'),
@@ -85,6 +83,7 @@ export function externalMediaHostStrings() {
             'The browser paused the video. Press Play to continue.',
         ),
     };
+    return host.attach(frame, { panel, inline: true, strings, policy: { strict: true } });
 }
 
 /**

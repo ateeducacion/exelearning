@@ -5,7 +5,7 @@ import {
     EXTERNAL_MEDIA_CHILD_PATH,
     addExternalMediaChild,
     decodeEntry,
-    externalMediaHostStrings,
+    attachPreviewMedia,
     fetchExternalMediaChild,
     isHtmlEntry,
     loadExternalMediaHost,
@@ -181,7 +181,9 @@ describe('editor assets', () => {
     });
 });
 
-describe('externalMediaHostStrings', () => {
+describe('attachPreviewMedia', () => {
+    const host = { attach: (_frame, options) => options };
+
     beforeEach(() => {
         globalThis._ = vi.fn(key => `[${key}]`);
     });
@@ -191,7 +193,10 @@ describe('externalMediaHostStrings', () => {
     });
 
     it('translates every label of the host panel, keyed by its English source', () => {
-        expect(externalMediaHostStrings()).toEqual({
+        const panel = document.createElement('div');
+        const options = attachPreviewMedia(host, document.createElement('iframe'), panel);
+        expect(options).toMatchObject({ panel, inline: true, policy: { strict: true } });
+        expect(options.strings).toEqual({
             'Video player': '[Video player]',
             Close: '[Close]',
             'Close video': '[Close video]',
@@ -215,7 +220,8 @@ describe('externalMediaHostStrings', () => {
         });
 
         it('names only labels the bundle really has', () => {
-            for (const label of Object.keys(externalMediaHostStrings())) expect(bundle).toContain(label);
+            const { strings } = attachPreviewMedia(host, document.createElement('iframe'), document.createElement('div'));
+            for (const label of Object.keys(strings)) expect(bundle).toContain(label);
         });
 
         /** Nothing is asked of a provider while the snapshot loads, and no other embed is touched. */
@@ -240,7 +246,7 @@ describe('externalMediaHostStrings', () => {
             const iframe = document.body.appendChild(document.createElement('iframe'));
             const panel = document.body.appendChild(document.createElement('div'));
 
-            const attached = window.exeExternalMediaHost.attach(iframe, { panel, strings: externalMediaHostStrings() });
+            const attached = attachPreviewMedia(window.exeExternalMediaHost, iframe, panel);
 
             expect(typeof attached.detach).toBe('function');
             expect(() => attached.detach()).not.toThrow();

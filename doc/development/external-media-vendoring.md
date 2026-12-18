@@ -98,6 +98,17 @@ Run the verifier at build time with the expected hash from a reviewed upstream r
 Without that pin it checks only internal consistency. Keep the four files together.
 Administrators install the resulting plugin ZIP without a JavaScript toolchain.
 
+From the matching eXeLearning checkout, compare a plugin's four files with a fresh build,
+including the verifier itself. Set `PLAYER_DIR` to the absolute path of the plugin's player.
+
+```bash
+bun scripts/build-external-media.ts --check --out "$PLAYER_DIR"
+```
+
+Keep the publication copy independent of the optional embedded editor. They can share
+a build hash while the editor lacks local preview support. Check the editor's entry
+points and player separately when assembling the plugin.
+
 ## Loading them
 
 The host does **not** start itself. Attach it to the package frame before the frame loads:

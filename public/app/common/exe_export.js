@@ -1052,8 +1052,6 @@ $exeExport.searchBar = {
         if (searchWrapper.length != 1) return;
         $("body").addClass('exe-search-on');
         this.isIndex = $("html").attr('id') == 'exe-index';
-        // Service Worker preview serves content at /viewer/ path
-        this.isPreview = window.location.pathname.startsWith('/viewer/');
         this.createSearchForm();
         // Try window.exeSearchData first (from search_index.js), fallback to data-pages attribute
         if (window.exeSearchData) {
@@ -1150,23 +1148,8 @@ $exeExport.searchBar = {
         this.checkBlockLinks();
     },
     getLink : function(lnk){
-        if (this.isPreview) {
-            // Check if we're on a subpage (/viewer/html/*)
-            var currentPath = window.location.pathname;
-            var isOnSubpage = currentPath.indexOf('/html/') !== -1;
-
-            if (isOnSubpage) {
-                // From /viewer/html/current.html, need to go up one level
-                // html/page.html → ../html/page.html
-                // index.html → ../index.html
-                if (lnk.indexOf('../') !== 0 && lnk.indexOf('/') !== 0) {
-                    return '../' + lnk;
-                }
-            }
-            return lnk;
-        }
         if (!this.isIndex) {
-            lnk = lnk.replace('html/','');
+            lnk = lnk.replace(/^html\//,'');
             if (lnk == 'index.html') lnk = '../' + lnk;
         }
         return lnk;

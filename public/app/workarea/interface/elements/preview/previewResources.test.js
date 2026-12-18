@@ -91,13 +91,14 @@ describe('inlineResources', () => {
     });
 
     it('should leave tags unchanged when file not found', () => {
-        const html = '<html><head><link rel="stylesheet" href="missing.css"></head></html>';
+        const html = '<html><head><link rel="stylesheet" href="missing.css"><script src="unknown.js"></script></head></html>';
         const files = {};
 
         const result = inlineResources(html, files, new Map());
 
         expect(result).toContain('<link');
         expect(result).toContain('missing.css');
+        expect(result).toBe(html);
     });
 
     it('should handle files with ArrayBuffer content for CSS/JS', () => {

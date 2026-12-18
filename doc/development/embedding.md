@@ -27,7 +27,7 @@ The embedded static editor communicates with its parent window via a `postMessag
 │  │   eXeLearning Static Editor        │  │
 │  │   ├── Reads __EXE_EMBEDDING_CONFIG │  │
 │  │   ├── EmbeddingBridge (postMessage)│  │
-│  │   └── Blob URL preview fallback    │  │
+│  │   └── Local opaque preview         │  │
 │  └────────────────────────────────────┘  │
 └──────────────────────────────────────────┘
 ```
@@ -371,25 +371,18 @@ The editor sends `EXELEARNING_EVENT` messages for state changes:
 
 ## Preview
 
-The editor preview works in two modes:
+An embedded editor runs [the same isolated viewer](preview-architecture.md)
+as the standalone editor. It sends a generated page and local resources to
+a sandboxed frame over a dedicated channel. It needs no preview endpoints,
+worker registration or additional upload. Keep the editor's parent protocol
+separate. Accept save messages only from the actual editor, with its expected
+origin, and authorize the save on the server.
 
-1. **Service Worker** (default): When the editor can register a Service Worker, preview files are served via the SW for accurate rendering.
-2. **Inlined fallback** (embedded): When SW registration fails (cross-origin iframes), the preview generates a self-contained HTML document with inlined CSS/JS/images and loads it through the iframe's `srcdoc`.
-
-The fallback is automatic and requires no configuration.
-
-### Shared opaque-snapshot client (host and editor)
-
-Host plugins and the editor share **one** snapshot client contract. The same
-`EmbeddedPreviewSnapshot` class (`public/app/workarea/interface/elements/preview/EmbeddedPreviewSnapshot.js`)
-uploads a ZIP snapshot to a management route and points a sandboxed iframe (no
-`allow-same-origin`) at a capability URL — for an embedding host's own routes, or
-for eXe's own `/api/preview-snapshot` + `/preview-snapshot/{id}` routes when a
-web/server user enables custom active content. One client, two servers. A host
-integration only needs to implement the create/replace/serve/delete lifecycle;
-`selfHostedPreviewSnapshotConfig()` shows the eXe-side shape. See
-[preview-architecture.md](preview-architecture.md) and
-[ADR-55-02](../architecture/adr/ADR-55-02-serve-the-isolated-preview-by-runtime-transport.md).
+Ship the complete editor including `app/preview.html` at its configured
+base path. Allow the local data-document bootstrap under the editor's frame
+policy. The editor uses `same-origin` as its default referrer policy and the
+preview frame specifies `no-referrer`. The external player has an explicit
+provider policy. See [viewer distribution](external-media-vendoring.md).
 
 ## YouTube "Error 153" and `referrerpolicy`
 

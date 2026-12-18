@@ -1,6 +1,6 @@
 ---
 id: ADR-55-02
-title: "Serve the isolated preview by the transport each runtime can isolate"
+title: "Use one local preview transport in every editor"
 status: Proposed
 date: 2026-12-14
 tracking_issue: 55
@@ -11,170 +11,107 @@ related:
   prs: [55, 2199, 2620]
   changes: [55-browser-preview-isolation]
   adrs: [ADR-55-01, ADR-55-03]
-supersedes: []
+supersedes: [ADR-2429-01]
 superseded_by: []
 ai_assistance:
   tool: "Claude Code, Codex"
   model: "claude-fable-5-2, GPT-6"
 ---
 
-# ADR-55-02: Serve the isolated preview by the transport each runtime can isolate
+# ADR-55-02: Use one local preview transport in every editor
 
 ## Context
 
-The interactive snapshot, including any imported theme, has to run in an origin
-that cannot reach the editor
-([ADR-55-01](ADR-55-01-isolate-author-and-theme-scripts-in-browser-previews.md)).
-A frame sandboxed without `allow-same-origin` is
-never controlled by a Service Worker. eXeLearning runs in four shapes with different means:
-a web server, an editor embedded in an LMS or CMS, a static bundle or PWA with no backend,
-and the Electron desktop app, whose editor window holds a preload bridge to the main
-process.
+The earlier proposal compared inlined `srcdoc` with a separate desktop
+`preview://` protocol. The local renderer now sends a page and native Blob
+handles through a MessageChannel. Each isolated document creates its own URLs.
 
 ## Problem
 
-Which transport gives each runtime a browser-enforced opaque origin for the enabled
-preview, and what do the transports share so that they cannot drift apart?
+The desktop scheme duplicated project bytes in the main process. The HTTP
+alternative required a ZIP, temporary storage, a session and cleanup in each
+host. Previewing an unsaved page already requires a local HTML5 export.
 
 ## Decision drivers
 
-- Browser-enforced isolation that also holds when a snapshot URL is opened on its own.
-- No new deployment requirement: no extra domain, DNS entry or certificate.
-- The capability is the authorization. The serving path reads and sets no cookie.
-- One sandbox definition for the iframe attribute and every response header.
-- Fail closed where a runtime cannot isolate.
+Keep unsaved work local, support seeking and navigation, isolate desktop
+privileges and separate publishing from authoring.
 
 ## Options considered
 
-- **A separate preview origin.** Rejected: it adds an operational dependency to every
-  deployment, a static bundle is a single origin by contract, and a subdomain is still
-  same-site. The `sandbox` attribute already yields an opaque origin.
-- **A sandboxed frame on the Service Worker's URL, or on an editor-minted `blob:` URL.**
-  Rejected by measurement: the Service Worker does not control such a frame, relative URLs
-  do not resolve against a `blob:` document, and an opaque document cannot fetch `blob:`
-  URLs the editor minted.
-- **The inlined `srcdoc` transport in the desktop app too.** Rejected: it inherits the
-  inlining limits where a served snapshot is available.
-- **One opaque transport per runtime, over one sandbox contract.** Chosen.
+- Keep Electron snapshots for ordinary URL resolution. This also keeps IPC,
+  window ownership, a privileged protocol and another lifecycle.
+- Upload an archive from an embedded editor. This requires a second write path
+  alongside saving and duplicates large assets on the server.
+- Run the existing browser renderer everywhere. Resolve known resources in
+  the page and use native media handles. Keep URL delivery for publication.
 
 ## Evidence
 
-- `test/e2e/playwright/specs/preview-srcdoc-isolation.spec.ts` measures, with a same-origin
-  control, that a sandboxed `srcdoc` document has `window.origin === "null"`, cannot reach
-  its parent, storage or the Service Worker, and cannot fetch a `blob:` URL of the parent.
-- An author `image/svg+xml`, XML or XHTML file runs its script when opened on its own, and
-  `X-Content-Type-Options: nosniff` does not change that: they are scriptable types.
-- `test/e2e/electron/preview-scheme.spec.ts` shows the enabled desktop preview on
-  `preview://{id}` with `window.origin === "null"`, no `electronAPI` in the frame or in a
-  window opened from it, an unreadable editor-origin IndexedDB sentinel, and a `404` once
-  disabled.
+Before deleting the old paths we compared the same Signal Studio projects
+in packaged Electron 45.6.1 on macOS arm64, including a 200 MiB MP4 and a
+150 second WAV. The previous build sent 239,563,485 bytes of binary entries
+on first activation of the large project. The shared renderer sent no project
+bytes over the preview IPC API and played the MP4 after seeking to 608.5 s.
+The panel, detached window, second editor and replacement with a legacy ELP
+worked without the scheme. Relative computed images and embedded HTML needed
+shared fixes. Computed module paths and fetch URLs already failed on the old
+scheme.
+
+Installed WordPress, Moodle and Omeka S editors showed unsaved edits, refreshed,
+navigated and opened detached previews with no archive or management requests.
+Explicit save used each existing host API. The released v4.0.6 editor predates
+both this isolation model and the proposed temporary ZIP client.
 
 ## Decision
 
-| Runtime | First preview | Interactive transport |
-|---|---|---|
-| Browser with a declared server or static mode, including PWA and embedded editors | Opaque | `browser-opaque` loads a local document and referenced assets |
-| Legacy host without a mode | Filtered | `embedded-opaque` or `self-hosted-opaque` serves an authorized snapshot |
-| Electron with the bridge | Filtered | `electron-opaque` serves `preview://{id}` from the main process |
-| Electron without the bridge | Filtered | `electron-blocked` refuses activation |
+Use `SharedExporters.generatePreviewFiles` for all interactive previews.
+`previewDocument.js` supplies a fixed `data:` bootstrap, checks the expected
+frame, opaque origin, one-time token and transferred port, then sends one
+page. Only embedded websites retain a page port. Their child documents can
+request known HTML entries under the initial site directory. No request can
+select a host URL or open a filesystem path. Close ports on replacement.
 
-`resolvePreviewTransport()` in `public/app/utils/previewContentPolicy.js` is the only place
-that decides. The runtime decides, never the content, and there is no fallback between
-rows.
+Keep `app://`, normal file operations and navigation policy in Electron.
+Open `app://localhost/app/preview.html` without the editor preload. Only
+the editor entry point in its own main frame can use guarded IPC. Keep Node
+integration off, context isolation and renderer sandboxing on.
 
-**The sandbox.** Every enabled preview is an iframe with `allow-scripts allow-forms
-allow-downloads allow-presentation` and never
-`allow-same-origin`. `src/shared/security/previewSandbox.ts` owns the list; the client
-constant, the Electron module and the fixture host plugins copy
-(`test/fixtures/preview-policy/v1.json`) are each asserted equal to it, because the
-effective sandbox is the intersection of attribute and header.
-The sandbox blocks package popups. The trusted viewer handles HTTP(S) link requests
-only from the focused frame during user activation and opens a tab without an opener.
-
-**Legacy capability snapshot for servers and embedded hosts.**
-`POST /api/preview-snapshot` (authenticated, cross-site requests refused) creates or
-replaces a ZIP snapshot and returns `{ previewId, previewUrl }`; `DELETE` removes it; only
-its owner may do either. `GET /preview-snapshot/{id}/*` is authless and cookieless: the
-128-bit random id is the credential. Every response carries `nosniff`,
-`Referrer-Policy: no-referrer`, a `Permissions-Policy` and `Access-Control-Allow-Origin: *`,
-which is sound only because nothing there is authenticated. Every scriptable type (HTML,
-XHTML, SVG, XML, PDF) is served `no-store` with `Content-Security-Policy: sandbox <tokens>`,
-so a snapshot URL opened on its own stays opaque; other files revalidate with an `ETag`
-that includes a publish counter and accept single byte ranges. Snapshots live in memory: 30
-minutes idle, 8 hours at most, two per user, bounded by `MAX_UPLOAD_SIZE` and a file count.
-No resource directive is sent
-([ADR-55-01](ADR-55-01-isolate-author-and-theme-scripts-in-browser-previews.md)).
-
-**Browser, including embedded editors and PWA.** Set the sandbox before loading a small
-`data:` bootstrap with a fresh token. Inline styles, scripts, iDevice templates and small
-resources. The editor checks the sending window, opaque origin, token and port count.
-A one-use port sends the page and its referenced blobs to the frame, where the
-browser can create usable object URLs. A detached preview uses a trusted static host with its own sandbox and no opener.
-The host validates the requesting window, origin and message. A detached tab can keep
-using its snapshot after the side panel closes. The filtered viewer supports single media byte ranges.
-
-**Electron.** `preview` is registered as a `standard`, `secure` scheme without Service
-Workers or CORS, so `preview://{id}` is an origin distinct from `app://localhost` by scheme
-and host; the sandbox makes the document opaque on top. The main process serves one
-in-memory snapshot per window with the same headers and sandbox CSP
-(`app/preview-snapshot-scheme.js`) and drops it with the window. Every `ipcMain`
-registration goes through `guardIpcMain` (`app/ipc-sender-guard.js`): the sender must be
-the main frame of a window loaded from `app://localhost`, which covers a compromised
-preview process addressing channels directly. A `preview://` target is opened by the main
-process in a sandboxed window **without the preload**, confined to the scheme; anything
-else the preview tries to open that is not an external link is denied. A preload that lacks
-`electronAPI.previewSnapshot` resolves to `electron-blocked`.
+Retire the preview worker and the HTTP and Electron preview protocols.
+The narrow upgrade check in `public/app/app.js` unregisters an old editor
+preview worker. The separate installed PWA worker remains. Published courses
+still need HTTP responses with a sandbox policy, a host access decision and
+efficient delivery of large files.
 
 ## Consequences
 
-### Positive
-
-- An origin boundary in every runtime, with no deployment requirement.
-- One snapshot client (`EmbeddedPreviewSnapshot`) for hosts and the editor.
-- Every IPC channel of the desktop app is sender-checked, whatever the preview does.
-
-### Negative
-
-- While enabled, each refresh re-uploads, re-sends over IPC or re-inlines the snapshot.
-- In the inlined transport, PDF embeds become links and
-  what a script fetches at run time by relative URL (MathJax's components, for example) is
-  not there to fetch.
-- The desktop scheme answers a `Range` request with the whole file.
-- Snapshots do not survive a server restart; the next refresh recreates them.
-
-### Neutral
-
-- Desktop and legacy integrations retain filtered preview on first use.
+The original desktop justification no longer holds for the supported
+workflows. One window adapter remains. The editor must stay open for
+navigation in its detached views. No transport selector or grant is needed.
 
 ## Risks
 
-- A host that adds `allow-same-origin`, or serves a scriptable type without the sandbox
-  CSP, reopens the exposure. The fixture exists so that a host tests its own policy.
-- Adding `allowServiceWorkers` or `corsEnabled` to the `preview` scheme, or a window-open
-  branch that gives a preview opener a preload-bearing window, widens what author content
-  can do in the desktop app.
+Local delivery is a finite package map. It cannot provide arbitrary module
+graphs, computed network requests or offline copies of remote services.
+Working set measurements include shared pages. Removing IPC does not
+guarantee smaller total memory on every project.
 
 ## Validation
 
-- `src/shared/security/previewSandbox.spec.ts`, `src/routes/preview-snapshot.spec.ts`,
-  `src/services/preview-snapshot-store.spec.ts`,
-  `test/integration/preview-trust-boundary.spec.ts`.
-- `app/preview-snapshot-scheme.spec.ts`, `app/ipc-sender-guard.spec.ts`,
-  `test/e2e/electron/preview-scheme.spec.ts`.
-- `test/e2e/playwright/specs/preview-active-content.spec.ts` (server),
-  `preview-active-content-static.spec.ts` (built static bundle),
-  `preview-srcdoc-isolation.spec.ts` (browser facts).
+Run the preview, extracted website and worker upgrade Playwright cases and
+`make test-e2e-electron`. Test installers with the matching static editor.
+Inspect the preview request trace separately from save and publication.
+For desktop compare the same local files, seek, detach, close and repeat.
 
 ## Follow-up work
 
-- Honour single byte ranges on `preview://` for large local media.
+Release the complete editor before upgrading the plugin pins. Publish the
+viewer and editor files from the same tested build.
 
 ## References
 
-- `public/app/utils/previewContentPolicy.js`,
-  `public/app/workarea/interface/elements/preview/`, `src/routes/preview-snapshot.ts`,
-  `src/services/preview-snapshot-store.ts`, `app/main.js`
-- [Preview architecture](../../development/preview-architecture.md),
-  [embedding](../../development/embedding.md)
-- [HTML: the sandboxed origin browsing context flag](https://html.spec.whatwg.org/multipage/browsers.html#sandboxed-origin-browsing-context-flag),
-  [Electron: validate the sender of all IPC messages](https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages)
+- [Preview contract](../../development/preview-architecture.md)
+- [Embedding](../../development/embedding.md)
+- [Electron security recommendations](https://www.electronjs.org/docs/latest/tutorial/security)
+- [Message identity and origin](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage)
+- `app/main.js`, `app/ipc-sender-guard.js` and `test/e2e/electron/preview-isolation.spec.ts`

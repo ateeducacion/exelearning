@@ -44,6 +44,6 @@ not from the filename.
 3. Keep the `.js` extension. `scripts/static-assets-mime.spec.ts` fails the
    build if a `.mjs` file reappears here.
 
-`GlobalWorkerOptions.workerSrc` is always set explicitly by the callers
-(`public/preview-sw.js`, `public/app/workarea/interface/elements/previewPanel.js`),
+`GlobalWorkerOptions.workerSrc` is set by the preview wrapper in
+`public/app/workarea/interface/elements/previewPanel.js`,
 so the bundle's internal `./pdf.worker.mjs` default is never used.

@@ -64,16 +64,14 @@ and the sandbox on the package iframe continue to apply independently.
 
 ## The Interactive Video iDevice
 
-Its released script waits for YouTube's IFrame API and drives the player it returns. On a
-sandboxed page whose interactive video is a YouTube one, the child stands in for that API
-(`playVideo`, `pauseVideo`, `seekTo`, `getCurrentTime`, and the ready, state and error
-events) over the host's player. The iDevice is unchanged: its questions, timing, scoring
-and LMS reporting are its own, and the video plays in the host's panel.
+For an isolated YouTube activity, the child supplies the player methods
+(`playVideo`, `pauseVideo`, `seekTo` and `getCurrentTime`) and forwards
+ready, state and error events. The iDevice owns the questions, timing, scoring
+and LMS reporting. It reuses the available player. Older exported scripts
+may request the YouTube API a second time. Re-export those packages.
 
-Limits: the released script still requests `https://www.youtube.com/iframe_api` once as it
-starts; an interactive video of another provider is offered as an ordinary embed, with a
-note that its questions cannot be shown; a video file of the package plays in the package
-as before.
+Other external providers can display an ordinary embed with a notice if the
+questions cannot run. A local video plays inside the course.
 
 ## What to vendor
 

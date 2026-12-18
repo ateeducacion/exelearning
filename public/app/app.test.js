@@ -1686,6 +1686,16 @@ describe('App utility methods', () => {
       expect(registrations.map(r => r.unregister.mock.calls.length)).toEqual([1, 1, 1, 0, 0, 0, 0, 0]);
     });
 
+    it('skips worker migration in an editor embedded via srcdoc', async () => {
+      vi.stubGlobal('location', new URL('about:srcdoc'));
+      const getRegistrations = vi.fn();
+      vi.stubGlobal('navigator', { serviceWorker: { getRegistrations } });
+      const warn = vi.spyOn(console, 'warn');
+      await appInstance.retirePreviewWorker();
+      expect(getRegistrations).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    });
+
     it('does not depend on service worker access or permission to list registrations', async () => {
       vi.stubGlobal('navigator', {});
       await expect(appInstance.retirePreviewWorker()).resolves.toBeUndefined();

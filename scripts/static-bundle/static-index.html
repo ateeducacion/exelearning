@@ -169,7 +169,7 @@
         // Static mode serves MathJax from one fixed directory. Set the base path
         // before common.js runs and let it build the configuration, so the extension
         // list, accessibility options and speech locales stay defined in one place.
-        window.MATHJAX_BASE_PATH = './app/common/exe_math';
+        window.MATHJAX_BASE_PATH = new URL('./app/common/exe_math', document.baseURI).href;
     </script>
 
     <!-- Load Screen (visible by default in static mode) -->

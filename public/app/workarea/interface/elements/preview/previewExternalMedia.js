@@ -50,7 +50,7 @@ export function loadExternalMediaHost(owner = window) {
     if (owner.exeExternalMediaHost) return Promise.resolve(owner.exeExternalMediaHost);
     return new Promise((resolve, reject) => {
         const script = owner.document.createElement('script');
-        script.src = assetUrl(HOST_FILE);
+        script.src = new URL(assetUrl(HOST_FILE), document.baseURI).href;
         script.onload = () => resolve(owner.exeExternalMediaHost);
         script.onerror = () => {
             script.remove();

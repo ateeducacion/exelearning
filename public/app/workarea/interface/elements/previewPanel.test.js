@@ -138,6 +138,9 @@ describe('PreviewPanelManager', () => {
     // Mock i18n function
     globalThis._ = vi.fn((key) => key);
 
+    // Match the location stub in vitest.setup.js.
+    vi.stubGlobal('origin', location.origin);
+    vi.spyOn(document, 'baseURI', 'get').mockReturnValue(location.href);
     vi.stubGlobal('open', vi.fn());
     Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
     manager = new PreviewPanelManager();
@@ -1350,6 +1353,33 @@ describe('PreviewPanelManager', () => {
       return { tab, doc, open, link };
     }
 
+    it.each([
+      [
+        'https://moodle.example/mod/exelearning/editor/index.php?id=12',
+        'https://moodle.example/mod/exelearning/editor/static.php/12',
+        'https://moodle.example/mod/exelearning/editor/static.php/12/',
+      ],
+      ['about:srcdoc', '/editor', 'https://drive.example/editor/'],
+      ['about:srcdoc', '.', 'https://drive.example/editor/'],
+    ])('resolves the detached viewer from %s with editor base %s (#2770)', async (url, base, root) => {
+      vi.stubGlobal('location', new URL(url));
+      vi.stubGlobal('origin', new URL(root).origin);
+      vi.spyOn(document, 'baseURI', 'get').mockReturnValue(url === 'about:srcdoc' ? root : url);
+      window.eXeLearning.app.getBasePath = () => base;
+      manager.bindEvents();
+      manager._preview = { files: snapshotFiles() };
+      const { tab, doc, link } = stubTab(media.host);
+      manager.extractToNewTab();
+      expect(link.getAttribute('href')).toBe(root + 'app/preview.html');
+
+      const ready = { data: 'exe-preview-tab-ready', source: tab };
+      await manager._previewMessage({ ...ready, origin: 'null' });
+      expect(doc.querySelector('iframe')).toBeNull();
+      await manager._previewMessage({ ...ready, origin: new URL(root).origin });
+      expect(receivePage(doc.querySelector('iframe'))).toContain('window.marker=1');
+      tab.dispatchEvent(new Event('pagehide'));
+    });
+
     it('captures the position at extraction and ignores a late player in a closed tab', async () => {
       manager.bindEvents();
       vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: snapshotFiles() });
@@ -1536,7 +1566,7 @@ describe('PreviewPanelManager', () => {
       await manager.extractToNewTab();
 
       expect(open).toHaveBeenCalledWith('', '_blank');
-      expect(link.getAttribute('href')).toBe('/app/preview.html');
+      expect(link.getAttribute('href')).toBe(location.origin + '/app/preview.html');
       expect(link.referrerPolicy).toBe('no-referrer');
       expect(link.click).toHaveBeenCalledOnce();
       const ready = { data: 'exe-preview-tab-ready', source: tab, origin: location.origin };

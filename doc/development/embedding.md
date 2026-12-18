@@ -379,7 +379,12 @@ separate. Accept save messages only from the actual editor, with its expected
 origin, and authorize the save on the server.
 
 Ship the complete editor including `app/preview.html` at its configured
-base path. Allow the local data-document bootstrap under the editor's frame
+base path. If the trusted editor loads through `srcdoc`, set `<base href>`
+to the editor directory. Serve the detached shell on the editor's origin.
+The editor checks the reply's origin and the window it opened.
+The lesson still runs in a separate sandboxed frame.
+
+Allow the local data-document bootstrap under the editor's frame
 policy. The editor uses `same-origin` as its default referrer policy and the
 preview frame specifies `no-referrer`. The external player has an explicit
 provider policy. See [viewer distribution](external-media-vendoring.md).

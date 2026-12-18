@@ -25,10 +25,10 @@ import {
 // Use global AppLogger for debug-controlled logging
 const Logger = window.AppLogger || console;
 
-// A data: page and a blob: viewer cannot resolve relative paths to installed resources.
+// Resolve against the editor's <base> even when its own URL is about:srcdoc (#2770).
 function installedRoot() {
     const base = (window.eXeLearning?.app?.getBasePath?.() || '') + '/';
-    return new URL(base, window.location.origin).href;
+    return new URL(base, document.baseURI).href;
 }
 
 function isCustomTheme(theme) {
@@ -223,7 +223,7 @@ export default class PreviewPanelManager {
         }, { signal });
 
         this._previewMessage = async (event, tab) => {
-            if (event.data === 'exe-preview-tab-ready' && event.origin === location.origin) {
+            if (event.data === 'exe-preview-tab-ready' && event.origin !== 'null' && event.origin === window.origin) {
                 const pending = this._inlinedTabs.get(event.source);
                 if (pending && !pending.frame && !event.source.closed) {
                     clearTimeout(pending.timeout);
@@ -841,7 +841,7 @@ export default class PreviewPanelManager {
         if (desktop) return;
         // Suppress the incoming referrer on the first navigation.
         const link = win.document.createElement('a');
-        link.href = (eXeLearning.app.getBasePath?.() || '') + '/app/preview.html';
+        link.href = installedRoot() + 'app/preview.html';
         link.referrerPolicy = 'no-referrer';
         link.click();
     }

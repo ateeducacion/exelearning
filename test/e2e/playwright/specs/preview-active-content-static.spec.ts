@@ -57,7 +57,7 @@ const PROBE_COMPONENT_HTML = `
 <iframe id="custom-youtube" src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>
 </div>`;
 
-async function seedProject(page: import('@playwright/test').Page): Promise<void> {
+async function seedProject(page: import('@playwright/test').Page | import('@playwright/test').Frame): Promise<void> {
     await page.evaluate(
         async ({ html }) => {
             const bridge = (window as any).eXeLearning.app.project._yjsBridge;
@@ -107,6 +107,46 @@ async function plantSentinels(page: import('@playwright/test').Page): Promise<vo
         });
     }, SENTINEL);
 }
+
+test('an embedded static editor opens an isolated preview from its document base (#2770)', async ({ page }) => {
+    await page.goto('/app/preview.html');
+    const source = await (await page.request.get('/')).text();
+    const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
+    await page.evaluate(html => {
+        // Only the trusted editor is embedded via srcdoc. The course stays in its own opaque frame.
+        const editor = document.createElement('iframe');
+        editor.style.cssText = 'width:100%;height:100vh';
+        editor.srcdoc = html.replace(
+            '<head>',
+            `<head><base href="${location.origin}/"><script>window.__EXE_EMBEDDING_CONFIG__ = {parentOrigin: window.origin, basePath: '.'};</script>`,
+        );
+        document.body.append(editor);
+    }, source);
+    const editor = await loaded;
+    await editor.waitForFunction(
+        () => (window as any).eXeLearning?.app?.project?._yjsBridge?.documentManager?.getNavigation()?.length > 0,
+    );
+    await editor.waitForFunction(() => typeof (window as any).MathJax?.tex2svgPromise === 'function');
+    expect(
+        await editor.evaluate(async () => {
+            const math = await (window as any).MathJax.tex2svgPromise('x^2');
+            return !!math.querySelector('svg');
+        }),
+    ).toBe(true);
+    await seedProject(editor);
+    await editor.locator('#head-bottom-preview').click();
+    await expect(editor.frameLocator('#preview-iframe').locator('body')).toHaveAttribute('data-marker', 'ran');
+
+    const opened = page.waitForEvent('popup');
+    await editor.locator('#preview-extract-button').click();
+    const tab = await opened;
+    const course = tab.frameLocator('iframe[sandbox]');
+    await expect(course.locator('body')).toHaveAttribute('data-marker', 'ran');
+    expect(await course.locator('html').evaluate(() => window.origin)).toBe('null');
+    expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+    await expect.poll(() => tab.evaluate(() => !!(window as any).exeExternalMediaHost)).toBe(true);
+    await tab.close();
+});
 
 test.describe('Static browser preview isolation', () => {
     test.beforeEach(async ({ authenticatedPage: page, createProject }) => {

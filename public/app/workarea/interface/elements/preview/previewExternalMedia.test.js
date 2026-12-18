@@ -138,11 +138,13 @@ describe('editor assets', () => {
 
         it('uses the detached document and its host even if the editor already has one', async () => {
             window.exeExternalMediaHost = { attach: vi.fn() };
+            window.eXeLearning.app.getBasePath = () => '.';
+            vi.spyOn(document, 'baseURI', 'get').mockReturnValue('https://host.example/editor/');
             const tab = { document: document.implementation.createHTMLDocument() };
             const append = vi.spyOn(tab.document.head, 'appendChild').mockImplementation(node => node);
             const pending = loadExternalMediaHost(tab);
             const script = append.mock.calls[0][0];
-            expect(script.getAttribute('src')).toContain('/exe/app/common/exe_external_media/');
+            expect(script.getAttribute('src')).toContain('https://host.example/editor/app/common/exe_external_media/');
             tab.exeExternalMediaHost = { attach: vi.fn() };
             script.onload();
             await expect(pending).resolves.toBe(tab.exeExternalMediaHost);
@@ -155,7 +157,7 @@ describe('editor assets', () => {
             const script = append.mock.calls[0][0];
             expect(script.tagName).toBe('SCRIPT');
             expect(script.getAttribute('src')).toBe(
-                `/exe${DIST}exe-external-media-host.min.js?v=${encodeURIComponent('v4.1.0+build 7')}`,
+                `${new URL(document.baseURI).origin}/exe${DIST}exe-external-media-host.min.js?v=${encodeURIComponent('v4.1.0+build 7')}`,
             );
             expect(script.type).not.toBe('module');
 

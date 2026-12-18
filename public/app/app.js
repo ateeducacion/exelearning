@@ -196,7 +196,7 @@ export default class App {
     // Keep while supported upgrades can come directly from builds that registered preview-sw.js (#2429).
     async retirePreviewWorker() {
         try {
-            if (!navigator.serviceWorker?.getRegistrations) return;
+            if (location.origin === 'null' || !navigator.serviceWorker?.getRegistrations) return;
             // Legacy registrations resolved explicit paths, even '.', from the origin.
             const configured = this.runtimeConfig?.embeddingConfig?.basePath;
             const base = configured ? new URL(configured, location.origin) : new URL('.', location.href);

@@ -209,6 +209,23 @@ describe('one video replacing another', () => {
         expect(seenByB).toEqual(['ready', 'timeupdate:3', 'play']);
     });
 
+    it('retires the old player even when its replacement is blocked', async () => {
+        const video = (await bridge.openMedia({
+            provider: 'dailymotion',
+            videoId: 'x8abcd1',
+            passive: true,
+        })) as MediaController;
+        const seen = record(video);
+        flush();
+        const player = livePlayer();
+        const blocked = (await bridge.openMedia({ url: 'https://lms.example/map' })) as MediaController;
+        const result = record(blocked);
+        flush();
+        expect(seen).toEqual(['ready', 'closed:superseded']);
+        expect(result).toEqual(['error']);
+        expect(player.removed).toBe(true);
+    });
+
     it('gives each open an id of its own, unlike the document’s', async () => {
         const a = (await bridge.openMedia({ provider: 'youtube', videoId: 'aqz-KE-bpKQ' })) as MediaController;
         const b = (await bridge.openMedia({ provider: 'youtube', videoId: 'dQw4w9WgXcQ' })) as MediaController;

@@ -62,6 +62,9 @@ export function attach(win: HostWindow, iframe: HostFrame, options: AttachOption
 
 /** Publish one lifecycle per named frame, including embeds inserted after page load. */
 export function publishHost(win: HostWindow & Record<string, unknown>): void {
+    // A CMS can include the same bundle more than once on a page.
+    const host = win.exeExternalMediaHost as { observe?: unknown; attach?: unknown } | undefined;
+    if (typeof host?.observe === 'function' && typeof host.attach === 'function') return;
     const attached = new WeakMap<HostFrame, AttachedMediaHost>();
     const observers = new Map<string, { detach(): void }>();
 

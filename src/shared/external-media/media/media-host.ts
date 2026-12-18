@@ -493,6 +493,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
         close() {
             dropNotice();
             active?.surface.close();
+            cancelFocus();
         },
         detach() {
             if (detached) return;

@@ -145,9 +145,8 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
             const port = await this.session();
             if (!port) return null;
 
-            // The factory supersedes whichever controller was previously driving, because
-            // the host runs one player: the old one must be told rather than left reading a
-            // clock that will never advance.
+            // The old controller stops tracking its slot even if the host refuses the replacement.
+            current?.close();
             const media = controllers.create(port, inline);
             current = media;
             closeOnLeave();

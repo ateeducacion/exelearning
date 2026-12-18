@@ -122,6 +122,15 @@ describe('attaching to the content frame the page names', () => {
         expect(dom.window.document.querySelector('dialog')).toBeNull();
     });
 
+    it('keeps driven players inside the frame wrapper when it enters fullscreen', async () => {
+        panel.append(frame);
+        const host = attachWith({ inline: true });
+        await command({ action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ' });
+        expect(panel.querySelector('.exe-media-float iframe')).not.toBeNull();
+        host.detach();
+        expect(panel.querySelector('.exe-media-float')).toBeNull();
+    });
+
     it('labels the panel with the page’s words, and falls back to the English source', async () => {
         attachWith({ panel, strings: { 'Close video': 'Cerrar el vídeo' } });
         await command({ action: 'open', provider: 'vimeo', videoId: '76979871' });
@@ -174,11 +183,11 @@ describe('attaching to the content frame the page names', () => {
         handle.detach();
     });
 
-    it('does not restore focus into a panel that has already been torn down', async () => {
+    it.each(['close', 'detach'] as const)('cancels pending focus when the host calls %s', async action => {
         const host = attachWith({ panel });
         await command({ action: 'open', provider: 'dailymotion', videoId: 'x8abcd1', passive: true });
         (panel.querySelector('.exe-media-panel__close') as HTMLElement).click();
-        host.detach();
+        host[action]();
         await tick();
         expect(dom.window.document.activeElement).not.toBe(frame);
     });
@@ -217,6 +226,8 @@ describe('publishing', () => {
         frame.setAttribute('sandbox', 'allow-scripts');
         panel.innerHTML = '<section><iframe sandbox="allow-scripts allow-forms"></iframe></section>';
         const watcher = api.observe(selector);
+        publishHost(win);
+        expect(win.exeExternalMediaHost).toBe(api);
         expect(api.observe(selector)).toBe(watcher);
         expect(listeners).toHaveLength(1);
         const first = listeners[0];

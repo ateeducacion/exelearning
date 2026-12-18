@@ -95,7 +95,9 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
         float = doc.createElement('div');
         float.className = 'exe-media-float';
         if (float.style) Object.assign(float.style, FLOAT_STYLE);
-        doc.body?.appendChild(float);
+        // A host can put the frame wrapper into fullscreen, hiding other body children.
+        const wrapper = options.inlineFrame?.parentElement as unknown as PanelElement | undefined;
+        (wrapper ?? doc.body)?.appendChild(float);
     }
     const mount = (inline?.mount as unknown as PanelElement) ?? options.mount ?? (float as PanelElement);
 

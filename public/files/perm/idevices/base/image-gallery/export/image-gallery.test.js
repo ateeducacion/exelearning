@@ -128,13 +128,19 @@ describe('image-gallery iDevice export', () => {
 
     const openCaption = () => {
       window.$imagegallery.createSLightboxGallery('gallery-1');
-      document.querySelector('#gallery-1 a').click();
+      const link = document.querySelector('#gallery-1 a');
+      const shown = vi.fn();
+      link.addEventListener('shown.simplelightbox', shown);
+      link.click();
       expect(preloads.length).toBeGreaterThan(0);
       preloads.forEach(img => img.dispatchEvent(new Event('load')));
+      vi.runOnlyPendingTimers();
+      expect(shown).toHaveBeenCalledOnce();
       return document.querySelector('.sl-wrapper .sl-caption');
     };
 
     beforeEach(() => {
+      vi.useFakeTimers();
       preloads = [];
       OriginalImage = window.Image;
       // Capture the lightbox's off-DOM preload image so the test can fire its
@@ -156,6 +162,7 @@ describe('image-gallery iDevice export', () => {
     });
 
     afterEach(() => {
+      vi.useRealTimers();
       window.Image = OriginalImage;
       vi.restoreAllMocks();
       document.querySelectorAll('.sl-wrapper, .sl-overlay').forEach(n => n.remove());

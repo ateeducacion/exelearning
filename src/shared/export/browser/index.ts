@@ -804,7 +804,7 @@ export function createPrintPreviewExporter(
 }
 
 /**
- * Preview files result for Service Worker-based preview
+ * Preview files result
  */
 export interface PreviewFilesResult {
     success: boolean;
@@ -814,7 +814,7 @@ export interface PreviewFilesResult {
 }
 
 /**
- * Generate preview files for Service Worker-based preview
+ * Generate preview files
  *
  * Uses Html5Exporter to generate the same files as HTML export,
  * enabling unified preview/export rendering via the eXeViewer approach.
@@ -826,12 +826,12 @@ export interface PreviewFilesResult {
  * @param options - Export options (theme override, etc.)
  * @returns Preview files result with file map
  */
-export async function generatePreviewForSW(
+export async function generatePreviewFiles(
     documentManager: YjsDocumentManagerLike,
     assetCache: AssetCacheManagerLike | null,
     resourceFetcher: ResourceFetcherLike | null,
     assetManager?: AssetManagerLike | null,
-    options?: ExportOptions & { nativeMedia?: boolean },
+    options?: ExportOptions & { nativeMedia?: boolean; nativeImages?: boolean },
 ): Promise<PreviewFilesResult> {
     try {
         // Validate required dependencies
@@ -869,7 +869,6 @@ export async function generatePreviewForSW(
             assets = createNullAssetProvider();
         }
 
-        // Create a null zip provider (not needed for preview files)
         const zip = new FflateZipProvider();
 
         // Create Html5Exporter
@@ -882,12 +881,18 @@ export async function generatePreviewForSW(
         const exportOptions = { ...options, ...latexHooks, ...mermaidHooks };
 
         const media: Record<string, Blob> = {};
-        const getBlob = options?.nativeMedia && assetManager?.getBlobForExport?.bind(assetManager);
+        const getBlob =
+            (options?.nativeMedia || options?.nativeImages) && assetManager?.getBlobForExport?.bind(assetManager);
         const filesMap = await exporter.generateForPreview(
             exportOptions,
             getBlob
                 ? async (id, path) => {
-                      if (!/\.(?:mp4|m4v|mov|ogv|webm|m4a|mp3|wav|oga|ogg|aac|flac|opus)$/i.test(path)) return false;
+                      // Thumbnails still need image bytes for their data URIs.
+                      const image = options?.nativeImages && /\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp)$/i.test(path);
+                      const av =
+                          options?.nativeMedia &&
+                          /\.(?:mp4|m4v|mov|ogv|webm|m4a|mp3|wav|oga|ogg|aac|flac|opus)$/i.test(path);
+                      if (!image && !av) return false;
                       const blob = await getBlob(id);
                       if (!blob) return false;
                       media[path] = blob;
@@ -897,7 +902,7 @@ export async function generatePreviewForSW(
         );
         const files = Object.assign(Object.fromEntries(filesMap), media);
 
-        console.log(`[SharedExporters] Generated ${Object.keys(files).length} preview files for SW`);
+        console.log(`[SharedExporters] Generated ${Object.keys(files).length} preview files`);
 
         return {
             success: true,
@@ -905,7 +910,7 @@ export async function generatePreviewForSW(
             activeContentReport: activeContentReportOf(document),
         };
     } catch (error) {
-        console.error('[SharedExporters] generatePreviewForSW failed:', error);
+        console.error('[SharedExporters] generatePreviewFiles failed:', error);
         return {
             success: false,
             error: error instanceof Error ? error.message : String(error),
@@ -955,8 +960,8 @@ if (typeof window !== 'undefined') {
         createExporter,
         quickExport,
         exportAndDownload,
-        // SW-based preview functions
-        generatePreviewForSW,
+        // Preview functions
+        generatePreviewFiles,
         // Print preview functions
         generatePrintPreview,
         listProjectInteractiveActivities,

@@ -3284,14 +3284,14 @@ class YjsProjectBridge {
         return;
       }
 
-      if (!window.SharedExporters?.generatePreviewForSW) {
-        console.warn('[YjsProjectBridge] Screenshot: SharedExporters.generatePreviewForSW not available');
+      if (!window.SharedExporters?.generatePreviewFiles) {
+        console.warn('[YjsProjectBridge] Screenshot: SharedExporters.generatePreviewFiles not available');
         return;
       }
 
       Logger.log('[YjsProjectBridge] Screenshot: generating preview files...');
       // Generate all preview files (HTML + CSS + theme + libs)
-      const result = await window.SharedExporters.generatePreviewForSW(
+      const result = await window.SharedExporters.generatePreviewFiles(
         this.documentManager,
         this.assetCache || null,
         this.resourceFetcher || null,

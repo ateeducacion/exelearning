@@ -1,27 +1,15 @@
 import { JSDOM } from 'jsdom';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import createDOMPurify from '../../libs/dompurify/purify.min.js';
 import {
-    PREVIEW_TRANSPORTS,
-    PREVIEW_TRUST_STATES,
-    canEnableActivePreviewContent,
     createPreviewContentPolicy,
     createReportingPreviewContentPolicy,
-    disableActivePreviewContent,
-    enableActivePreviewContent,
-    getActivePreviewTrustState,
-    invalidateActivePreviewAuthorization,
-    isActivePreviewContentEnabled,
     prepareStyleForPreview,
     prepareUserHtmlForPreview,
-    resetPreviewContentAuthorizationForTests,
-    resolvePreviewTransport,
-    shouldRevokeOnYdocUpdate,
+    shouldInvalidatePreview,
 } from './previewContentPolicy.js';
 
 describe('prepareUserHtmlForPreview', () => {
-    beforeEach(() => resetPreviewContentAuthorizationForTests());
-    afterEach(() => delete window.electronAPI);
 
     it('keeps internal media in a filtered text iDevice with an author script', () => {
         const { window: dom } = new JSDOM();
@@ -190,41 +178,14 @@ describe('prepareUserHtmlForPreview', () => {
         });
     });
 
-    it('returns original author content after explicit authorization', () => {
+    it('returns original author content when reporting in the isolated viewer', () => {
         const html = '<script>window.customScriptExecuted=true</script>';
         const result = prepareUserHtmlForPreview(html, { allowActiveContent: true });
         expect(result.html).toBe(html);
         expect(result.actions).toEqual(['allowed']);
     });
 
-    it('keeps authorization project-scoped and invalidates it on content changes', () => {
-        expect(enableActivePreviewContent('project-a')).toBe(true);
-        expect(isActivePreviewContentEnabled('project-a')).toBe(true);
-        expect(isActivePreviewContentEnabled('project-b')).toBe(false);
-        expect(enableActivePreviewContent('project-b')).toBe(true);
-        invalidateActivePreviewAuthorization('project-b');
-        expect(isActivePreviewContentEnabled('project-b')).toBe(false);
-        disableActivePreviewContent('project-b');
-    });
-
-    it('does not authorize active content in an Electron build without the preview scheme', () => {
-        window.electronAPI = {};
-        expect(canEnableActivePreviewContent()).toBe(false);
-        expect(enableActivePreviewContent('electron-project')).toBe(false);
-        expect(isActivePreviewContentEnabled('electron-project')).toBe(false);
-    });
-
-    it('authorizes it when the Electron preload exposes the preview:// snapshot bridge', () => {
-        window.electronAPI = { previewSnapshot: { replace() {}, dispose() {} } };
-        expect(canEnableActivePreviewContent()).toBe(true);
-        expect(enableActivePreviewContent('electron-project')).toBe(true);
-        expect(isActivePreviewContentEnabled('electron-project')).toBe(true);
-    });
-
-    it('keeps same-origin surfaces FILTERED even while the grant is in effect', () => {
-        // The grant switches the TRANSPORT to an opaque origin; it never loosens the
-        // policy a same-origin document (SW preview, inlined fallback, print) is built with.
-        enableActivePreviewContent('project-a');
+    it('filters active content for the trusted print surface', () => {
         const result = createPreviewContentPolicy().prepare('<script>run()</script>');
         expect(result.actions).toEqual(['disabled']);
         expect(result.html).not.toContain('<script');
@@ -244,7 +205,6 @@ describe('prepareUserHtmlForPreview', () => {
 });
 
 describe('adversarial fragments', () => {
-    beforeEach(() => resetPreviewContentAuthorizationForTests());
 
     it.each([
         ['mixed-case javascript scheme', '<a href="JaVaScRiPt:run()">x</a>', 'javascript-url'],
@@ -280,159 +240,60 @@ describe('adversarial fragments', () => {
     });
 });
 
-describe('transport by runtime', () => {
-    beforeEach(() => resetPreviewContentAuthorizationForTests());
-    afterEach(() => delete window.electronAPI);
-
-    it.each([
-        ['web/server', { mode: 'server', isEmbedded: false }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
-        ['embedded server', { mode: 'server', isEmbedded: true }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
-        ['embedded static', { mode: 'static', isEmbedded: true }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
-        ['static bundle / PWA / PHP-WASM', { mode: 'static', isEmbedded: false }, PREVIEW_TRANSPORTS.BROWSER_OPAQUE],
-    ])('resolves %s', (_label, runtimeConfig, expected) => {
-        expect(resolvePreviewTransport(runtimeConfig)).toBe(expected);
-    });
-
-    it('resolves Electron to the main-process preview:// snapshot regardless of the mode flags', () => {
-        window.electronAPI = { previewSnapshot: { replace() {}, dispose() {} } };
-        expect(resolvePreviewTransport({ mode: 'static', isEmbedded: false })).toBe(PREVIEW_TRANSPORTS.ELECTRON_OPAQUE);
-        expect(resolvePreviewTransport({ mode: 'server', isEmbedded: true })).toBe(PREVIEW_TRANSPORTS.ELECTRON_OPAQUE);
-    });
-
-    it('fails closed to blocked when the Electron preload lacks the preview scheme', () => {
-        window.electronAPI = {};
-        expect(resolvePreviewTransport({ mode: 'static', isEmbedded: false })).toBe(PREVIEW_TRANSPORTS.ELECTRON_BLOCKED);
-        window.electronAPI = { previewSnapshot: { replace() {} } }; // half a bridge is no bridge
-        expect(resolvePreviewTransport({ mode: 'static', isEmbedded: false })).toBe(PREVIEW_TRANSPORTS.ELECTRON_BLOCKED);
-    });
-
-    it('fails closed to the self-hosted transport when the runtime is unknown', () => {
-        expect(resolvePreviewTransport(null)).toBe(PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE);
-        expect(resolvePreviewTransport(undefined)).toBe(PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE);
-        expect(resolvePreviewTransport({})).toBe(PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE);
-    });
-});
-
-describe('trust state machine', () => {
-    const SERVER = { mode: 'server', isEmbedded: false };
-    const STATIC = { mode: 'static', isEmbedded: false };
-    const EMBEDDED = { mode: 'server', isEmbedded: true };
-
-    beforeEach(() => resetPreviewContentAuthorizationForTests());
-    afterEach(() => delete window.electronAPI);
-
-    it('starts every declared browser runtime in isolation without creating a grant', () => {
-        for (const runtime of [SERVER, STATIC, EMBEDDED, { mode: 'static', isEmbedded: true }]) {
-            expect(getActivePreviewTrustState('p', runtime)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-            expect(resolvePreviewTransport(runtime)).toBe(PREVIEW_TRANSPORTS.BROWSER_OPAQUE);
-            expect(isActivePreviewContentEnabled('p')).toBe(false);
-        }
-    });
-
-    it('keeps an unknown host filtered until it supplies an explicit grant', () => {
-        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.FILTERED);
-        enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-    });
-
-    it('has no state that runs author code with the editor origin', () => {
-        expect(Object.values(PREVIEW_TRUST_STATES)).toEqual(['filtered', 'opaque-enabled']);
-    });
-
-    it('keeps the existing grant flow for embedded hosts that do not name a runtime', () => {
-        const legacy = { isEmbedded: true };
-        expect(resolvePreviewTransport(legacy)).toBe(PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE);
-        expect(getActivePreviewTrustState('p', legacy)).toBe(PREVIEW_TRUST_STATES.FILTERED);
-        enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', legacy)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-    });
-
-    it('Electron without the preview scheme can never hold a grant', () => {
-        window.electronAPI = {};
-        expect(enableActivePreviewContent('p')).toBe(false);
-        expect(getActivePreviewTrustState('p', STATIC)).toBe(PREVIEW_TRUST_STATES.FILTERED);
-    });
-
-    it('Electron with the preview scheme goes opaque-enabled like every other runtime', () => {
-        window.electronAPI = { previewSnapshot: { replace() {}, dispose() {} } };
-        enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', STATIC)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-        expect(resolvePreviewTransport(STATIC)).toBe(PREVIEW_TRANSPORTS.ELECTRON_OPAQUE);
-    });
-
-    it('a grant that was given before the runtime turned out to be Electron reads as filtered', () => {
-        // The stored grant is a single bit; the transport is decided at read time, so a
-        // runtime change can only ever tighten the interpretation.
-        enableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', STATIC)).toBe(PREVIEW_TRUST_STATES.OPAQUE_ENABLED);
-        window.electronAPI = {};
-        expect(getActivePreviewTrustState('p', STATIC)).toBe(PREVIEW_TRUST_STATES.FILTERED);
-    });
-
-    it('disable and invalidate return legacy hosts to filtered', () => {
-        enableActivePreviewContent('p');
-        disableActivePreviewContent('p');
-        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.FILTERED);
-        enableActivePreviewContent('p');
-        invalidateActivePreviewAuthorization('p');
-        expect(getActivePreviewTrustState('p', undefined)).toBe(PREVIEW_TRUST_STATES.FILTERED);
-    });
-});
-
-describe('shouldRevokeOnYdocUpdate', () => {
-    it('revokes local theme switches and replacements but keeps text edits', () => {
+describe('shouldInvalidatePreview', () => {
+    it('invalidates the preview local theme switches and replacements but keeps text edits', () => {
         const metadata = {};
         const files = {};
         const manager = { getMetadata: () => metadata, getThemeFiles: () => files };
         const changed = new Map([[metadata, new Set(['title'])]]);
-        expect(shouldRevokeOnYdocUpdate(null, manager, { changed })).toBe(false);
+        expect(shouldInvalidatePreview(null, manager, { changed })).toBe(false);
         changed.set(metadata, new Set(['theme']));
-        expect(shouldRevokeOnYdocUpdate(null, manager, { changed })).toBe(true);
+        expect(shouldInvalidatePreview(null, manager, { changed })).toBe(true);
         changed.clear();
         changed.set(files, new Set(['same-id']));
-        expect(shouldRevokeOnYdocUpdate(null, manager, { changed })).toBe(true);
+        expect(shouldInvalidatePreview(null, manager, { changed })).toBe(true);
     });
 
     const undoManager = { undo: () => {} };
     const documentManager = { undoManager, wsProvider: { ws: true }, ydoc: { clientID: 4711 } };
 
-    it("keeps the grant for the editor's own edits, tagged with the document's client id", () => {
-        expect(shouldRevokeOnYdocUpdate(4711, documentManager, { meta: new Map() })).toBe(false);
-        expect(shouldRevokeOnYdocUpdate(4711, documentManager)).toBe(false);
+    it("keeps the document for the editor's own edits, tagged with the document's client id", () => {
+        expect(shouldInvalidatePreview(4711, documentManager, { meta: new Map() })).toBe(false);
+        expect(shouldInvalidatePreview(4711, documentManager)).toBe(false);
     });
 
-    it('revokes on a file import, which carries the same tag and marks its transaction', () => {
+    it('invalidates the preview on a file import, which carries the same tag and marks its transaction', () => {
         const transaction = { meta: new Map([['exe-import', true]]) };
-        expect(shouldRevokeOnYdocUpdate(4711, documentManager, transaction)).toBe(true);
+        expect(shouldInvalidatePreview(4711, documentManager, transaction)).toBe(true);
     });
 
-    it("revokes on a client id that is not this document's", () => {
-        expect(shouldRevokeOnYdocUpdate(4712, documentManager, { meta: new Map() })).toBe(true);
-        expect(shouldRevokeOnYdocUpdate(4711, { undoManager }, { meta: new Map() })).toBe(true);
+    it("invalidates the preview on a client id that is not this document's", () => {
+        expect(shouldInvalidatePreview(4712, documentManager, { meta: new Map() })).toBe(true);
+        expect(shouldInvalidatePreview(4711, { undoManager }, { meta: new Map() })).toBe(true);
     });
 
     it('keeps the grant for untagged local transactions', () => {
-        expect(shouldRevokeOnYdocUpdate(null, documentManager)).toBe(false);
-        expect(shouldRevokeOnYdocUpdate(undefined, documentManager)).toBe(false);
+        expect(shouldInvalidatePreview(null, documentManager)).toBe(false);
+        expect(shouldInvalidatePreview(undefined, documentManager)).toBe(false);
     });
 
     it('keeps the grant for local undo/redo (the UndoManager instance)', () => {
-        expect(shouldRevokeOnYdocUpdate(undoManager, documentManager)).toBe(false);
+        expect(shouldInvalidatePreview(undoManager, documentManager)).toBe(false);
     });
 
-    it('revokes on remote provider origins (fail closed on objects)', () => {
-        expect(shouldRevokeOnYdocUpdate(documentManager.wsProvider, documentManager)).toBe(true);
-        expect(shouldRevokeOnYdocUpdate({ some: 'unknown provider' }, documentManager)).toBe(true);
+    it('invalidates the preview on remote provider origins (fail closed on objects)', () => {
+        expect(shouldInvalidatePreview(documentManager.wsProvider, documentManager)).toBe(true);
+        expect(shouldInvalidatePreview({ some: 'unknown provider' }, documentManager)).toBe(true);
     });
 
-    it('revokes on import and unknown string origins', () => {
-        expect(shouldRevokeOnYdocUpdate('import', documentManager)).toBe(true);
-        expect(shouldRevokeOnYdocUpdate('mystery-origin', documentManager)).toBe(true);
+    it('invalidates the preview on import and unknown string origins', () => {
+        expect(shouldInvalidatePreview('import', documentManager)).toBe(true);
+        expect(shouldInvalidatePreview('mystery-origin', documentManager)).toBe(true);
     });
 
-    it('revokes on object origins even when no documentManager is available', () => {
-        expect(shouldRevokeOnYdocUpdate({ any: 'object' }, null)).toBe(true);
-        expect(shouldRevokeOnYdocUpdate(null, null)).toBe(false);
+    it('invalidates the preview on object origins even when no documentManager is available', () => {
+        expect(shouldInvalidatePreview({ any: 'object' }, null)).toBe(true);
+        expect(shouldInvalidatePreview(null, null)).toBe(false);
     });
 });
 
@@ -471,7 +332,6 @@ describe('prepareStyleForPreview', () => {
     });
 
     it('policies expose prepareStyle consistently with their prepare mode', () => {
-        enableActivePreviewContent('project-a');
         const breakout = '</style><script>x()</script>';
         expect(createPreviewContentPolicy().prepareStyle(breakout).html).toBe('');
         expect(createReportingPreviewContentPolicy().prepareStyle(breakout).html).toBe(breakout);

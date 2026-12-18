@@ -8039,14 +8039,14 @@ describe('YjsProjectBridge', () => {
       bridge.documentManager = {
         getMetadata: getMetadataMock,
       };
-      window.SharedExporters = { generatePreviewForSW: mock(async () => ({ success: true, files: {} })) };
+      window.SharedExporters = { generatePreviewFiles: mock(async () => ({ success: true, files: {} })) };
 
       await bridge.generateScreenshotFromFirstPage();
 
-      expect(window.SharedExporters.generatePreviewForSW).not.toHaveBeenCalled();
+      expect(window.SharedExporters.generatePreviewFiles).not.toHaveBeenCalled();
     });
 
-    it('returns early when SharedExporters.generatePreviewForSW is not available', async () => {
+    it('returns early when SharedExporters.generatePreviewFiles is not available', async () => {
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
@@ -8070,12 +8070,12 @@ describe('YjsProjectBridge', () => {
       expect(mockMetadata.set).not.toHaveBeenCalled();
     });
 
-    it('returns early when generatePreviewForSW returns success false', async () => {
+    it('returns early when generatePreviewFiles returns success false', async () => {
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({ success: false, error: 'preview failed' })),
+        generatePreviewFiles: mock(async () => ({ success: false, error: 'preview failed' })),
       };
 
       await bridge.generateScreenshotFromFirstPage();
@@ -8084,11 +8084,11 @@ describe('YjsProjectBridge', () => {
     });
 
     it('concurrency guard prevents double execution', async () => {
-      const generatePreviewForSW = mock(async () => ({ success: false }));
+      const generatePreviewFiles = mock(async () => ({ success: false }));
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
-      window.SharedExporters = { generatePreviewForSW };
+      window.SharedExporters = { generatePreviewFiles };
 
       // Start two concurrent calls; the guard should make the second a no-op
       const [, second] = await Promise.all([
@@ -8096,8 +8096,8 @@ describe('YjsProjectBridge', () => {
         bridge.generateScreenshotFromFirstPage(),
       ]);
 
-      // generatePreviewForSW should have been called at most once
-      expect(generatePreviewForSW).toHaveBeenCalledTimes(1);
+      // generatePreviewFiles should have been called at most once
+      expect(generatePreviewFiles).toHaveBeenCalledTimes(1);
     });
 
     it('returns early when index.html is missing from preview files', async () => {
@@ -8106,7 +8106,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: { 'other.html': encoder.encode('<html></html>').buffer },
         })),
@@ -8123,7 +8123,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: { 'index.html': encoder.encode('<html><body></body></html>').buffer },
         })),
@@ -8141,7 +8141,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: { 'index.html': encoder.encode('<html><body>content</body></html>').buffer },
         })),
@@ -8160,7 +8160,7 @@ describe('YjsProjectBridge', () => {
       doc.on('update', (_update, origin) => origins.push(origin));
       bridge.documentManager = { getMetadata: () => metadata, markClean: vi.fn() };
       window.SharedExporters = {
-        generatePreviewForSW: async () => ({
+        generatePreviewFiles: async () => ({
           success: true,
           files: { 'index.html': new TextEncoder().encode('<html><body>sample</body></html>') },
         }),
@@ -8183,7 +8183,7 @@ describe('YjsProjectBridge', () => {
     it('keeps a custom screenshot selected during automatic capture', async () => {
       bridge.documentManager = { getMetadata: () => mockMetadata };
       window.SharedExporters = {
-        generatePreviewForSW: async () => ({
+        generatePreviewFiles: async () => ({
           success: true,
           files: { 'index.html': new TextEncoder().encode('<html><body>sample</body></html>') },
         }),
@@ -8205,7 +8205,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><head><link rel="stylesheet" href="theme/style.css"></head><body></body></html>').buffer,
@@ -8231,7 +8231,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><head></head><body><script>alert(1)<\/script></body></html>').buffer,
@@ -8255,7 +8255,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><head></head><body></body></html>').buffer,
@@ -8278,14 +8278,14 @@ describe('YjsProjectBridge', () => {
       const media = '<video controls poster="content/still.svg" width="426" height="240" src="clip.mp4"></video>' +
         '<audio controls><source src="tone.wav"></audio><video src="second.webm"></video>';
       bridge.documentManager = { getMetadata: () => mockMetadata };
-      const generatePreviewForSW = vi.fn(async () => ({
+      const generatePreviewFiles = vi.fn(async () => ({
         success: true,
         files: {
           'index.html': new TextEncoder().encode('<html><body>' + media + '</body></html>'),
           'content/still.svg': new TextEncoder().encode('<svg/>'),
         },
       }));
-      window.SharedExporters = { generatePreviewForSW };
+      window.SharedExporters = { generatePreviewFiles };
       bridge._captureHtmlAsScreenshot = vi.fn();
 
       await bridge.generateScreenshotFromFirstPage();
@@ -8295,7 +8295,7 @@ describe('YjsProjectBridge', () => {
       expect(html).toContain('width="426"');
       expect(html).toContain('height="240"');
       expect(html).not.toMatch(/still\.svg|clip\.mp4|tone\.wav|second\.webm/);
-      expect(generatePreviewForSW.mock.calls[0][4]).toMatchObject({ nativeMedia: true });
+      expect(generatePreviewFiles.mock.calls[0][4]).toMatchObject({ nativeMedia: true });
     });
 
     it('converts img src attributes to data URIs', async () => {
@@ -8305,7 +8305,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><body><img src="img/test.png"></body></html>').buffer,
@@ -8326,12 +8326,12 @@ describe('YjsProjectBridge', () => {
       expect(capturedHtml).not.toContain('src="img/test.png"');
     });
 
-    it('catches and suppresses errors thrown by generatePreviewForSW', async () => {
+    it('catches and suppresses errors thrown by generatePreviewFiles', async () => {
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => { throw new Error('boom'); }),
+        generatePreviewFiles: mock(async () => { throw new Error('boom'); }),
       };
 
       // Should not throw
@@ -8344,7 +8344,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => { throw new Error('failure'); }),
+        generatePreviewFiles: mock(async () => { throw new Error('failure'); }),
       };
 
       await bridge.generateScreenshotFromFirstPage();

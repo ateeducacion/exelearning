@@ -6,8 +6,8 @@ import {
     gotoWorkarea,
     expandIdeviceCategory,
     getPreviewFrame,
-    useLegacyPreviewRuntime,
 } from '../../helpers/workarea-helpers';
+import { installProvider, report, scriptedPlayerFrame } from '../../helpers/scripted-video-provider';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page, FrameLocator } from '@playwright/test';
 
@@ -814,36 +814,64 @@ test.describe('Interactive Video iDevice', () => {
             await page.locator(`.nav-element-text[data-node-id="${pageId}"]`).click();
             await page.locator('#start-link').waitFor({ state: 'visible' });
             if (view === 'preview') {
-                // This timer test drives the real API shim. The opaque bridge has its own scripted provider spec.
-                await useLegacyPreviewRuntime(page);
+                await installProvider(page);
                 await page.click('#head-bottom-preview');
             }
             const root = view === 'preview' ? getPreviewFrame(page) : page;
             await root.locator('#start-link').waitFor({ state: 'visible', timeout: 30000 });
             const body = root.locator('body');
             await expect
-                .poll(() => body.evaluate(() => typeof (window as any).$interactivevideo?.player?.emitState))
+                .poll(() => body.evaluate(() => typeof (window as any).$interactivevideo?.player?.getCurrentTime))
                 .toBe('function');
-            await page.clock.install();
+            if (view === 'preview') {
+                await body.evaluate(() => {
+                    const player = (window as any).$interactivevideo.player;
+                    const read = player.getCurrentTime;
+                    player.reads = 0;
+                    player.getCurrentTime = () => {
+                        player.reads++;
+                        return read();
+                    };
+                });
+            }
+            const now = new Date();
+            await page.clock.install({ time: now });
+            await page.clock.pauseAt(new Date(now.getTime() + 1000));
             await root.locator('#start-link').click();
-            await body.evaluate(() => {
-                const player = (window as any).$interactivevideo.player;
-                for (const state of [2, 3, 1, 2, 1]) player.emitState(state);
-            });
+            const provider =
+                view === 'preview'
+                    ? await scriptedPlayerFrame(page, '#previewsidenav .preview-media-panel iframe')
+                    : null;
+            if (provider) {
+                for (const playerState of [2, 3, 1, 2, 1])
+                    await report(provider, { playerState, currentTime: 4, duration: 60 });
+                await expect
+                    .poll(() => body.evaluate(() => (window as any).$interactivevideo.youtubeCounter))
+                    .not.toBeNull();
+            } else {
+                await body.evaluate(() => {
+                    const player = (window as any).$interactivevideo.player;
+                    for (const state of [2, 3, 1, 2, 1]) player.emitState(state);
+                });
+            }
             await page.clock.runFor(500);
             expect(await body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(1);
-            await body.evaluate(() => {
-                (window as any).$interactivevideo.player.position = 5;
-            });
+            if (provider) {
+                await report(provider, { currentTime: 5, duration: 60 });
+                await expect.poll(() => body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(1);
+            } else {
+                await body.evaluate(() => {
+                    (window as any).$interactivevideo.player.position = 5;
+                });
+            }
             await page.clock.runFor(500);
             await expect(root.locator('#activity-slide .question')).toBeVisible();
             await expect(root.locator('#activity-slide .question')).toContainText('1+1');
             expect(await body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(2);
-            await body.evaluate(() => {
-                const runtime = (window as any).$interactivevideo;
-                runtime.observersDisconnect();
-                runtime.player.emitState(1); // An event queued before cleanup must not restart polling.
-            });
+            await body.evaluate(() => (window as any).$interactivevideo.observersDisconnect());
+            // A late playing event must not restart polling after cleanup.
+            if (provider) await report(provider, { playerState: 1 });
+            else await body.evaluate(() => (window as any).$interactivevideo.player.emitState(1));
             await page.clock.runFor(1000);
             expect(
                 await body.evaluate(() => ({

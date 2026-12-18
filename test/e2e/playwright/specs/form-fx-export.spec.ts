@@ -85,7 +85,7 @@ async function addFormWithFxAndInspectExports(page: Page): Promise<Record<string
             };
         };
 
-        const preview = await exporters.generatePreviewForSW(
+        const preview = await exporters.generatePreviewFiles(
             bridge.documentManager,
             bridge.assetCache || null,
             bridge.resourceFetcher || null,

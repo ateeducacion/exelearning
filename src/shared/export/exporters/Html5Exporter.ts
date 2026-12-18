@@ -633,16 +633,7 @@ export class Html5Exporter extends BaseExporter {
         addFile('content.xml', this.generateContentXml(pages));
     }
 
-    /**
-     * Generate preview files map (for Service Worker-based preview)
-     * Returns a map of file paths to transferable ArrayBuffers
-     * Same structure as ZIP export but without creating the archive
-     *
-     * This enables unified preview/export rendering using the eXeViewer approach:
-     * - Preview uses Service Worker to serve files from memory
-     * - Files are the same as what would be in the HTML5 export
-     * - No blob:// URLs, no special preview rendering path
-     */
+    /** Collect the HTML5 export in memory, retaining native asset handles when available. */
     async generateForPreview(
         options?: Html5ExportOptions,
         keepNative?: PreviewAssetSink,
@@ -924,6 +915,21 @@ export class Html5Exporter extends BaseExporter {
 
         try {
             const exportPathMap = await this.buildAssetExportPathMap();
+
+            // An extracted website references its styles, scripts and media by relative path, not asset ID.
+            const sites = new Set<string>();
+            for (const id of referencedAssetIds ?? []) {
+                const path = exportPathMap.get(id);
+                if (path?.includes('/') && /\.x?html?$/i.test(path))
+                    sites.add(path.slice(0, path.lastIndexOf('/') + 1));
+            }
+            if (sites.size && referencedAssetIds) {
+                for (const [id, path] of exportPathMap) {
+                    for (const site of sites) {
+                        if (path.startsWith(site)) referencedAssetIds.add(id);
+                    }
+                }
+            }
 
             const processAsset = async (asset: ExportAsset) => {
                 if (referencedAssetIds && referencedAssetIds.size > 0 && !referencedAssetIds.has(asset.id)) {

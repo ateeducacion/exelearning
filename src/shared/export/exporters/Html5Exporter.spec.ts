@@ -3094,6 +3094,30 @@ describe('Html5Exporter', () => {
     });
 
     describe('generateForPreview with forEachAsset', () => {
+        it('includes files under an embedded site without reading unrelated directories', async () => {
+            const provider = new MockAssetProviderWithForEach();
+            provider.addAsset('site', 'index.html', 'text/html', Buffer.from('<p>Site</p>'), 'site');
+            provider.addAsset('css', 'site.css', 'text/css', Buffer.from('p{color:blue}'), 'site/assets');
+            provider.addAsset('other', 'site.css', 'text/css', Buffer.from('p{color:red}'), 'site-b/assets');
+            provider.addAsset('video', 'unused.mp4', 'video/mp4', Buffer.from('video'));
+            const component = {
+                id: 'embedded',
+                type: 'text',
+                order: 0,
+                content: '<iframe src="asset://site"></iframe>',
+                properties: {},
+            };
+            const block = { id: 'block', name: 'Site', order: 0, components: [component] };
+            const doc = new MockDocument({}, [
+                { id: 'home', title: 'Home', parentId: null, order: 0, blocks: [block] },
+            ]);
+            const files = await new Html5Exporter(doc, resources, provider, zip).generateForPreview();
+            expect(files.has('content/resources/site/index.html')).toBe(true);
+            expect(files.has('content/resources/site/assets/site.css')).toBe(true);
+            expect(files.has('content/resources/site-b/assets/site.css')).toBe(false);
+            expect(files.has('content/resources/unused.mp4')).toBe(false);
+        });
+
         it('tracks retained media without reading it and still exports the other assets', async () => {
             const provider = new MockAssetProviderWithForEach();
             provider.addAsset('clip', 'clip.mp4', 'video/mp4', Buffer.from('video'));

@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/auth.fixture';
-import { waitForAppReady, waitForServiceWorker, gotoWorkarea } from '../helpers/workarea-helpers';
+import { waitForAppReady, gotoWorkarea } from '../helpers/workarea-helpers';
 
 /**
  * E2E Tests for Preview Page Updates
@@ -49,9 +49,6 @@ test.describe('Preview Page Updates', () => {
 
         const newPageName = 'RENAMED VIA YJS ' + Date.now();
         await renamePage(newPageName);
-
-        // Wait for Service Worker to be ready (Firefox takes longer)
-        await waitForServiceWorker(page);
 
         // Open Preview panel via the preview button
         const previewButton = page.locator('#head-bottom-preview');
@@ -187,9 +184,6 @@ test.describe('Preview Page Updates', () => {
         // Wait for pages to be created in Yjs
         await page.waitForTimeout(500);
 
-        // Wait for Service Worker to be ready (Firefox takes longer)
-        await waitForServiceWorker(page);
-
         // Open Preview
         const previewButton = page.locator('#head-bottom-preview');
         await previewButton.click();
@@ -276,9 +270,6 @@ test.describe('Preview Page Updates', () => {
 
         // Wait for move operation to complete
         await page.waitForTimeout(500);
-
-        // Wait for Service Worker to be ready (Firefox takes longer)
-        await waitForServiceWorker(page);
 
         // Open Preview
         const previewButton = page.locator('#head-bottom-preview');

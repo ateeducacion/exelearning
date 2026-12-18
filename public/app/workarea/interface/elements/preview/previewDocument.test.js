@@ -1,3 +1,4 @@
+import { Script } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cancelPreviewDocument, loadPreviewDocument } from './previewDocument.js';
 
@@ -10,7 +11,7 @@ describe('isolated preview document', () => {
         iframe.setAttribute('sandbox', 'allow-scripts');
         return document.body.appendChild(iframe);
     };
-    const ticket = iframe => decodeURIComponent(iframe.src).match(/parent.postMessage\('([^']+)'/)[1];
+    const ticket = iframe => decodeURIComponent(iframe.src).match(/\{ index, page \} : '([^']+)'/)[1];
     const request = (iframe, data, port, init = {}) =>
         window.dispatchEvent(new MessageEvent('message', {
             source: iframe.contentWindow, origin: 'null', data, ports: [port], ...init,
@@ -31,6 +32,9 @@ describe('isolated preview document', () => {
         expect(iframe.src).toMatch(/^data:text\/html/);
         expect(new URL(iframe.src).searchParams.get('exe-teacher')).toBe('1');
         expect(decodeURIComponent(iframe.src)).not.toContain('window.marker');
+        expect(iframe.src).not.toContain("'");
+        expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
+        expect(iframe.getAttribute('allow')).toContain("camera 'none'");
         const id = ticket(iframe);
         request(iframe, id, port, { source: frame().contentWindow });
         request(iframe, id, port, { origin: 'https://example.org' });
@@ -39,7 +43,49 @@ describe('isolated preview document', () => {
         expect(port.postMessage).not.toHaveBeenCalled();
         request(iframe, id, port);
         request(iframe, id, port);
-        expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ html, blobs: [blob] });
+        expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ html, blobs: [blob], render: expect.any(String) });
+        const { render } = port.postMessage.mock.calls[0][0];
+        expect(render).not.toContain('window.marker');
+        expect(iframe.src.length).toBeLessThan(2048);
+        expect(() => new Script(render)).not.toThrow();
+        expect(port.close).toHaveBeenCalledOnce();
+    });
+
+    it('serves only known nested sites on that page’s channel and closes it on replacement', () => {
+        const iframe = frame();
+        const port = { postMessage: vi.fn(), close: vi.fn() };
+        const child = vi.fn(page => page === 'site/next.html' ? { html: 'Next', page, blobs: [] } : undefined);
+        const entries = new Map(assets);
+        entries.set('site/index.html', { index: 1, child });
+        loadPreviewDocument(iframe, html, entries, 'index.html', [['image.png', 0]]);
+        request(iframe, ticket(iframe), port);
+        const reply = { postMessage: vi.fn(), close: vi.fn() };
+        const send = (index, page, ports = [reply]) => port.onmessage({ data: { index, page }, ports });
+        send('1', 'site/next.html');
+        send(1, 'site/next.html', []);
+        send(0, 'site/next.html');
+        expect(child).not.toHaveBeenCalled();
+        send(1, 'missing.html');
+        expect(reply.postMessage).not.toHaveBeenCalled();
+        send(1, 'site/next.html');
+        expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({
+            html: 'Next', page: 'site/next.html', blobs: [blob], images: [['image.png', 0]], render: expect.any(String),
+        });
+        expect(reply.close).toHaveBeenCalledTimes(3);
+        expect(port.close).not.toHaveBeenCalled();
+        loadPreviewDocument(iframe, html, assets);
+        expect(port.onmessage).toBeNull();
+        expect(port.close).toHaveBeenCalledOnce();
+    });
+
+    it('closes the channel when the browser cannot clone a page', () => {
+        const iframe = frame();
+        const port = { postMessage: vi.fn(() => { throw new Error('unavailable'); }), close: vi.fn() };
+        const listener = vi.spyOn(window, 'addEventListener');
+        loadPreviewDocument(iframe, html, assets);
+        const respond = listener.mock.calls.find(([type]) => type === 'message')[1];
+        listener.mockRestore();
+        expect(() => respond({ source: iframe.contentWindow, origin: 'null', data: ticket(iframe), ports: [port] })).toThrow('unavailable');
         expect(port.close).toHaveBeenCalledOnce();
     });
 
@@ -68,9 +114,8 @@ describe('isolated preview document', () => {
         expect(port.postMessage).not.toHaveBeenCalled();
         loadPreviewDocument(iframe, '<p>new page</p>', new Map());
         request(iframe, ticket(iframe), port);
-        expect(port.postMessage).toHaveBeenCalledWith({ html: '<p>new page</p>', blobs: [] });
-        loadPreviewDocument(iframe, '<p>filtered</p>');
-        expect(iframe.srcdoc).toBe('<p>filtered</p>');
-        expect(iframe.hasAttribute('src')).toBe(false);
+        expect(port.postMessage).toHaveBeenCalledWith({ html: '<p>new page</p>', blobs: [], render: expect.any(String) });
+        expect(() => loadPreviewDocument(iframe, '<p>unsafe</p>')).toThrow('opaque sandbox');
+        expect(iframe.hasAttribute('srcdoc')).toBe(false);
     });
 });

@@ -85,11 +85,6 @@ function isDangerousPluginElement(element) {
     return !SAFE_EMBED_EXTENSIONS.has(urlExtension(url));
 }
 
-let authorization = {
-    projectId: null,
-    enabled: false,
-};
-
 function normalizeSchemeValue(value) {
     let normalized = '';
     for (const character of String(value)) {
@@ -383,106 +378,8 @@ export function prepareStyleForPreview(css, { allowActiveContent = false } = {})
     return { html: '', activeContentFound: true, categories: ['style-breakout'], actions: ['disabled'] };
 }
 
-function selectProject(projectId) {
-    const normalized = projectId === null || projectId === undefined ? null : String(projectId);
-    if (authorization.projectId !== normalized) {
-        authorization = { projectId: normalized, enabled: false };
-    }
-    return normalized;
-}
-
-export function isElectronPreview() {
-    return typeof window !== 'undefined' && Boolean(window.electronAPI);
-}
-
-/**
- * Whether this Electron build's preload exposes the `preview://` snapshot bridge. An older
- * preload has no opaque transport to offer, so enabling stays blocked there (fail closed).
- */
-export function hasElectronPreviewScheme() {
-    const api = typeof window !== 'undefined' ? window.electronAPI?.previewSnapshot : undefined;
-    return Boolean(api) && typeof api.replace === 'function' && typeof api.dispose === 'function';
-}
-
-export function canEnableActivePreviewContent() {
-    return !isElectronPreview() || hasElectronPreviewScheme();
-}
-
-/**
- * Preview transports — one per row of the transport table (ADR-55-02).
- * The transport is decided by the runtime,
- * never by content, and there is no fallback between rows: a transport that
- * cannot deliver fails visibly. Every transport that can carry enabled author
- * code renders it in a browser-enforced OPAQUE origin; none runs it with the
- * editor's origin.
- */
-export const PREVIEW_TRANSPORTS = Object.freeze({
-    /**
-     * Electron: opaque snapshot served by the main process on the `preview://` scheme — a
-     * different origin from the editor's `app://localhost` by scheme and by host.
-     */
-    ELECTRON_OPAQUE: 'electron-opaque',
-    /** Electron whose preload predates the preview scheme: enabling is blocked outright. */
-    ELECTRON_BLOCKED: 'electron-blocked',
-    /** Embedded LMS/CMS host: opaque snapshot via HOST capability routes. */
-    EMBEDDED_OPAQUE: 'embedded-opaque',
-    /** Web/server editor: opaque snapshot via eXe's own capability routes on enable. */
-    SELF_HOSTED_OPAQUE: 'self-hosted-opaque',
-    /** Browser preview in a sandboxed frame, including embedded and offline editors. */
-    BROWSER_OPAQUE: 'browser-opaque',
-});
-
-/** Older integrations without a declared runtime keep their existing snapshot contract. */
-export function resolvePreviewTransport(runtimeConfig) {
-    if (isElectronPreview()) {
-        return hasElectronPreviewScheme() ? PREVIEW_TRANSPORTS.ELECTRON_OPAQUE : PREVIEW_TRANSPORTS.ELECTRON_BLOCKED;
-    }
-    if (runtimeConfig?.mode === 'server' || runtimeConfig?.mode === 'static') return PREVIEW_TRANSPORTS.BROWSER_OPAQUE;
-    return runtimeConfig?.isEmbedded ? PREVIEW_TRANSPORTS.EMBEDDED_OPAQUE : PREVIEW_TRANSPORTS.SELF_HOSTED_OPAQUE;
-}
-
-/** Trust states of the enable/disable machine (ADR-55-01). */
-export const PREVIEW_TRUST_STATES = Object.freeze({
-    FILTERED: 'filtered',
-    OPAQUE_ENABLED: 'opaque-enabled',
-});
-
-// The browser isolates every page. Only the legacy and desktop snapshot
-// contracts require an explicit grant.
-export function getActivePreviewTrustState(projectId, runtimeConfig) {
-    const transport = resolvePreviewTransport(runtimeConfig);
-    if (transport === PREVIEW_TRANSPORTS.BROWSER_OPAQUE) return PREVIEW_TRUST_STATES.OPAQUE_ENABLED;
-    if (transport === PREVIEW_TRANSPORTS.ELECTRON_BLOCKED || !isActivePreviewContentEnabled(projectId)) {
-        return PREVIEW_TRUST_STATES.FILTERED;
-    }
-    return PREVIEW_TRUST_STATES.OPAQUE_ENABLED;
-}
-
-/**
- * Revocation rule under collaboration (ADR-55-01).
- *
- * The grant survives only updates whose origin is POSITIVELY identified as a
- * local user action:
- *  - the document's own client id: what the editor tags its edits with, for
- *    the undo manager. A collaborator's update never arrives with it;
- *  - `null`/`undefined`: untagged `ydoc.transact()` calls;
- *  - the document's own `Y.UndoManager` instance: local undo/redo.
- *
- * A change to the selected theme or its files always revokes, including
- * local replacements under the same name. Otherwise we would run new code
- * under the permission granted to the old theme.
- *
- * Everything else revokes, fail closed: the y-websocket provider instance
- * (a remote collaborator's update), the IndexedDB persistence instance,
- * string-tagged flows such as `'import'` (project replacement), and any
- * origin this code has never seen. A file import revokes too: it carries the
- * client id, to be undoable, and marks its transaction `exe-import` because
- * what it adds is not what the person who allowed the scripts had in front of
- * them. `'system'`/`'initial'` never reach this predicate: the update handler
- * skips them before consulting it, matching the pre-existing behavior of
- * ignoring system-originated updates.
- */
-export function shouldRevokeOnYdocUpdate(origin, documentManager, transaction) {
+// Imports, theme changes and updates not known to be local retire detached documents too.
+export function shouldInvalidatePreview(origin, documentManager, transaction) {
     const changed = transaction?.changed;
     if (changed?.has(documentManager?.getThemeFiles?.()) ||
         changed?.get(documentManager?.getMetadata?.())?.has('theme')) return true;
@@ -494,35 +391,7 @@ export function shouldRevokeOnYdocUpdate(origin, documentManager, transaction) {
     return true;
 }
 
-export function isActivePreviewContentEnabled(projectId) {
-    selectProject(projectId);
-    return authorization.enabled;
-}
-
-export function enableActivePreviewContent(projectId) {
-    selectProject(projectId);
-    if (!canEnableActivePreviewContent()) return false;
-    authorization.enabled = true;
-    return true;
-}
-
-export function disableActivePreviewContent(projectId) {
-    selectProject(projectId);
-    authorization.enabled = false;
-}
-
-export function invalidateActivePreviewAuthorization(projectId) {
-    if (selectProject(projectId) === authorization.projectId) authorization.enabled = false;
-}
-
-/**
- * Policy for SAME-ORIGIN preview surfaces (Service Worker preview, inlined
- * same-origin fallback, print preview). Always filtered, in every state and
- * every runtime: unfiltered author content may only ever reach an opaque-origin
- * document (capability-URL or sandboxed `srcdoc` iframe), never one that shares
- * the editor's origin. The grant does not loosen this policy; it switches the
- * transport.
- */
+/** Filter author HTML and CSS for trusted surfaces such as print preview. */
 export function createPreviewContentPolicy() {
     return {
         prepare: html => prepareUserHtmlForPreview(html, { allowActiveContent: false }),
@@ -541,8 +410,4 @@ export function createReportingPreviewContentPolicy({ allowCustomTheme = false }
         prepare: html => prepareUserHtmlForPreview(html, { allowActiveContent: true }),
         prepareStyle: css => prepareStyleForPreview(css, { allowActiveContent: true }),
     };
-}
-
-export function resetPreviewContentAuthorizationForTests() {
-    authorization = { projectId: null, enabled: false };
 }

@@ -29,14 +29,14 @@ export function isHtmlEntry(path) {
 
 /** A snapshot entry as text: entries arrive as strings or as bytes, depending on the transport. */
 export function decodeEntry(content) {
-    if (typeof content === 'string') return content;
-    return new TextDecoder().decode(content instanceof Uint8Array ? content : new Uint8Array(content));
+    if (content == null) return null;
+    return typeof content === 'string' ? content : new TextDecoder().decode(content);
 }
 
 /** Where the child lives in a snapshot. */
 export const EXTERNAL_MEDIA_CHILD_PATH = `libs/${CHILD_FILE}`;
 
-/** An editor asset under the app base path, versioned like the preview Service Worker. */
+/** Load the runtime from the matching editor build. */
 function assetUrl(file) {
     const basePath = window.eXeLearning?.app?.getBasePath?.() || '';
     const version = window.eXeLearning?.version;

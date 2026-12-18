@@ -1,6 +1,7 @@
+import type { FrameLocator } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '../../fixtures/auth.fixture';
-import { waitForAppReady, reloadPage, gotoWorkarea, useLegacyPreviewRuntime } from '../../helpers/workarea-helpers';
+import { waitForAppReady, reloadPage, gotoWorkarea } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import { addTextIdevice, listZipContents } from '../../helpers/workarea-helpers';
 
@@ -1332,7 +1333,7 @@ test.describe('Text iDevice', () => {
     });
 
     test.describe('PDF Preview', () => {
-        test('opens the PDF in a separate viewer from an opaque preview and inline in a legacy preview', async ({
+        test('opens the PDF separately from the opaque panel and keeps its link when pinned', async ({
             authenticatedPage,
             createProject,
         }) => {
@@ -1458,15 +1459,13 @@ test.describe('Text iDevice', () => {
                 await viewer.close();
             }
 
-            // The older service worker viewer still renders PDFs inline.
-            await page.locator('#previewsidenavclose').click();
-            await useLegacyPreviewRuntime(page);
-            await page.click('#head-bottom-preview');
             await expect(
-                preview
-                    .locator('canvas, iframe[src*=".pdf"], embed[type="application/pdf"], object[data*=".pdf"]')
-                    .first(),
-            ).toBeAttached({ timeout: 20000 });
+                preview.locator('iframe[src*=".pdf"], embed[type="application/pdf"], object[data*=".pdf"]'),
+            ).toHaveCount(0);
+            await page.locator('#preview-pin-button').click();
+            const pinned = page.frameLocator('#preview-pinned-iframe');
+            await expect(pinned.locator('.exe-preview-pdf-link a')).toBeVisible();
+            expect(await pinned.locator('body').evaluate(() => window.origin)).toBe('null');
         });
     });
 
@@ -2306,28 +2305,10 @@ test.describe('Text iDevice', () => {
             ).toBeAttached();
         });
 
-        /**
-         * Full E2E test: Upload ZIP, extract, insert HTML, verify CSS in all contexts.
-         *
-         * Tests the complete flow of embedding an HTML website from a ZIP file:
-         * 1. Upload aaa_web.zip via Media Library
-         * 2. Extract the ZIP
-         * 3. Insert index.html into TinyMCE
-         * 4. Verify CSS styling in TinyMCE editor (edition mode)
-         * 5. Verify CSS styling in preview panel
-         * 6. Verify CSS styling in standalone preview (new tab)
-         * 7. Verify internal navigation preserves CSS in standalone preview
-         *
-         * Skip: SW-based preview handles embedded HTML assets differently than blob-based preview.
-         * The iframe resolution approach changed with the service worker implementation.
-         */
-        test.skip('should display embedded HTML from ZIP with CSS in editor, preview, and standalone', async ({
-            authenticatedPage,
+        test('renders an extracted website with its CSS inside both opaque previews', async ({
+            authenticatedPage: page,
             createProject,
         }) => {
-            const page = authenticatedPage;
-
-            // 1. Create project and navigate to workarea
             const projectUuid = await createProject(page, 'ZIP HTML Embed Test');
             await gotoWorkarea(page, projectUuid);
             // Wait for Yjs to be ready
@@ -2465,239 +2446,38 @@ test.describe('Text iDevice', () => {
             await insertBtn.click();
             await page.waitForTimeout(500);
 
-            // Close TinyMCE dialog if still open
-            if ((await page.locator('.tox-dialog').count()) > 0) {
-                await page.keyboard.press('Escape');
-                await page.waitForTimeout(500);
+            const dialog = page.locator('.tox-dialog');
+            if (await dialog.isVisible())
+                await dialog.locator('.tox-button:not(.tox-button--secondary)').last().click();
+            await expect(editorBody.contentFrame().locator('iframe, [data-mce-html]').first()).toBeAttached();
+            await block.locator('.btn-save-idevice').click();
+            await expect(block).not.toHaveAttribute('mode', 'edition');
+
+            async function checkSite(outer: FrameLocator) {
+                const child = outer.frameLocator('article iframe').first();
+                await expect.poll(() => child.locator('html').evaluate(() => document.title)).toBe('aaa');
+                await expect(child.locator('#siteNav')).toBeAttached();
+                expect(await child.locator('html').evaluate(() => window.origin)).toBe('null');
+                await expect(child.locator('body')).toHaveCSS('font-family', /system-ui/);
+                await child
+                    .locator('a[href="html/yyy.html"]')
+                    .first()
+                    .evaluate((el: HTMLAnchorElement) => el.click());
+                await expect.poll(() => child.locator('html').evaluate(() => document.title)).toBe('yyy | aaa');
+                await expect(child.locator('body')).toHaveCSS('font-family', /system-ui/);
+                expect(await child.locator('html').evaluate(() => window.origin)).toBe('null');
             }
 
-            // 8. Verify iframe is in TinyMCE content
-            const editorIframeInfo = await page.evaluate(() => {
-                const editor = (window as any).tinymce?.activeEditor;
-                const content = editor?.getContent() || '';
-                const doc = editor?.getDoc?.() as Document | undefined;
-
-                // Look for iframe in editor content
-                const hasIframe = content.includes('<iframe') || content.includes('data-mce-html');
-                let styleCount = 0;
-
-                // Try to access the iframe in the editor body to check if styles loaded
-                if (doc) {
-                    const iframes = doc.querySelectorAll('iframe');
-                    for (const iframe of iframes) {
-                        try {
-                            const iframeDoc = iframe.contentDocument;
-                            if (iframeDoc) {
-                                styleCount = iframeDoc.querySelectorAll('style').length;
-                            }
-                        } catch {
-                            // Cross-origin, count from src attribute check
-                        }
-                    }
-                }
-
-                return {
-                    hasIframe,
-                    styleCount,
-                    contentLength: content.length,
-                };
-            });
-
-            console.log('Editor iframe info:', editorIframeInfo);
-            expect(editorIframeInfo.hasIframe).toBe(true);
-
-            // 9. Save the iDevice
-            const saveBtn = block.locator('.btn-save-idevice');
-            await saveBtn.click();
-
-            // Wait for edition mode to end
-            await page.waitForFunction(
-                () => {
-                    const idevice = document.querySelector('#node-content article .idevice_node.text');
-                    return idevice && idevice.getAttribute('mode') !== 'edition';
-                },
-                undefined,
-                { timeout: 15000 },
-            );
-
-            // 10. Verify iframe in saved iDevice content
-            const savedIdeviceInfo = await page.evaluate(() => {
-                const idevice = document.querySelector('#node-content article .idevice_node.text');
-                if (!idevice) return { error: 'No idevice found' };
-
-                const iframe = idevice.querySelector('iframe');
-                if (!iframe) return { hasIframe: false };
-
-                let styleCount = 0;
-                try {
-                    const doc = iframe.contentDocument;
-                    if (doc) {
-                        styleCount = doc.querySelectorAll('style').length;
-                    }
-                } catch {
-                    // Cross-origin
-                }
-
-                return {
-                    hasIframe: true,
-                    src: iframe.getAttribute('src')?.substring(0, 50) || '',
-                    dataSrc: iframe.getAttribute('data-asset-src')?.substring(0, 50) || '',
-                    styleCount,
-                };
-            });
-
-            console.log('Saved iDevice iframe info:', savedIdeviceInfo);
-            expect(savedIdeviceInfo.hasIframe).toBe(true);
-
-            // 11. Open preview panel and verify CSS
             await page.click('#head-bottom-preview');
-            const previewPanel = page.locator('#previewsidenav');
-            await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-            await page.waitForTimeout(500);
-
-            // Check preview iframe for styles
-            const previewInfo = await page.evaluate(() => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                const doc = previewIframe?.contentDocument;
-                if (!doc) return { error: 'No preview iframe document' };
-
-                // Find HTML iframe in preview
-                const htmlIframe = doc.querySelector(
-                    'iframe[data-asset-src], iframe[src^="blob:"]',
-                ) as HTMLIFrameElement;
-                if (!htmlIframe) {
-                    return { hasIframe: false, iframeCount: doc.querySelectorAll('iframe').length };
-                }
-
-                let styleCount = 0;
-                let hasNav = false;
-                let title = '';
-                try {
-                    const innerDoc = htmlIframe.contentDocument;
-                    if (innerDoc) {
-                        styleCount = innerDoc.querySelectorAll('style').length;
-                        hasNav = !!innerDoc.querySelector('nav, #siteNav, .sidenav');
-                        title = innerDoc.title || '';
-                    }
-                } catch {
-                    // Cross-origin
-                }
-
-                return {
-                    hasIframe: true,
-                    styleCount,
-                    hasNav,
-                    title,
-                    src: htmlIframe.getAttribute('src')?.substring(0, 50) || '',
-                };
-            });
-
-            console.log('Preview panel info:', previewInfo);
-            expect(previewInfo.hasIframe).toBe(true);
-            // CSS should have loaded (style tags from resolved HTML)
-            expect(previewInfo.styleCount).toBeGreaterThan(0);
-
-            // 12. Open standalone preview (new tab) and verify CSS
-            // Call extractToNewTab() directly via previewPanel object
-            const popupPromise = page.context().waitForEvent('page', { timeout: 30000 });
-            await page.evaluate(async () => {
-                const previewPanel = (window as any).eXeLearning?.app?.interface?.previewButton?.getPanel();
-                if (previewPanel) {
-                    await previewPanel.extractToNewTab();
-                } else {
-                    throw new Error('PreviewPanel not found');
-                }
-            });
-            const popup = await popupPromise;
-            await popup.waitForLoadState('domcontentloaded');
-            await popup.waitForTimeout(500);
-
-            // Check standalone preview for CSS
-            const standaloneBeforeNav = await popup.evaluate(() => {
-                const outerIframe = document.querySelector('iframe') as HTMLIFrameElement;
-                if (!outerIframe) return { error: 'No outer iframe' };
-
-                try {
-                    const doc = outerIframe.contentDocument;
-                    if (!doc) return { error: 'No iframe document' };
-
-                    return {
-                        styleCount: doc.querySelectorAll('style').length,
-                        title: doc.title || '',
-                        hasNav: !!doc.querySelector('nav, #siteNav, .sidenav'),
-                        hasNavLinks: doc.querySelectorAll('a[data-exe-nav], a[href^="#exe-nav"]').length > 0,
-                    };
-                } catch (e) {
-                    return { error: (e as Error).message };
-                }
-            });
-
-            console.log('Standalone before navigation:', standaloneBeforeNav);
-            expect(standaloneBeforeNav.styleCount).toBeGreaterThan(0);
-            expect(standaloneBeforeNav.hasNav).toBe(true);
-
-            // 13. Test internal navigation preserves CSS
-            // Try to click on a navigation link (like "yyy")
-            const iframe = popup.frameLocator('iframe').first();
-
-            let navigationWorked = false;
+            await checkSite(page.frameLocator('#preview-iframe'));
+            const opened = page.waitForEvent('popup');
+            await page.locator('#preview-extract-button').click();
+            const tab = await opened;
             try {
-                // Try clicking a navigation link
-                const navLink = iframe.locator('a[data-exe-nav]').first();
-                if ((await navLink.count()) > 0) {
-                    await navLink.click({ timeout: 5000 });
-                    navigationWorked = true;
-                } else {
-                    // Try any internal link
-                    const yyyLink = iframe.locator('a:has-text("yyy")').first();
-                    if ((await yyyLink.count()) > 0) {
-                        await yyyLink.click({ timeout: 5000 });
-                        navigationWorked = true;
-                    }
-                }
-            } catch {
-                console.log('Navigation link click failed, skipping navigation test');
+                await checkSite(tab.frameLocator('iframe[sandbox]'));
+            } finally {
+                await tab.close();
             }
-
-            if (navigationWorked) {
-                await popup.waitForTimeout(500);
-
-                // Check that CSS is preserved after navigation
-                const standaloneAfterNav = await popup.evaluate(() => {
-                    const outerIframe = document.querySelector('iframe') as HTMLIFrameElement;
-                    if (!outerIframe) return { error: 'No outer iframe' };
-
-                    try {
-                        const doc = outerIframe.contentDocument;
-                        if (!doc) return { error: 'No iframe document' };
-
-                        return {
-                            styleCount: doc.querySelectorAll('style').length,
-                            title: doc.title || '',
-                            hasNav: !!doc.querySelector('nav, #siteNav, .sidenav'),
-                            bodyText: doc.body?.innerText?.substring(0, 100) || '',
-                        };
-                    } catch (e) {
-                        return { error: (e as Error).message };
-                    }
-                });
-
-                console.log('Standalone after navigation:', standaloneAfterNav);
-
-                // CSS should still be present after navigation (key fix verification)
-                expect(standaloneAfterNav.styleCount).toBeGreaterThan(0);
-                expect(standaloneAfterNav.hasNav).toBe(true);
-            }
-
-            // Cleanup
-            await popup.close();
         });
     });
-
-    // NOTE: HTML asset links in preview
-    // The old blob-based preview showed warnings for HTML asset links because
-    // they couldn't be navigated within blob:// context. With the new SW-based
-    // preview, HTML files are served via proper HTTP URLs (/viewer/content/...)
-    // and can be navigated correctly. The warning mechanism was removed as it's
-    // no longer needed. HTML assets now work the same in preview as in export.
 });

@@ -456,7 +456,6 @@ test.describe('Image Gallery iDevice', () => {
 
             // Verify the href has been resolved (blob URL or relative path)
             const href = await galleryLink.getAttribute('href');
-            // With SW-based preview, assets are served via relative paths (content/resources/...)
             expect(href).toMatch(/^(blob:|content\/resources\/)/);
 
             // Click the image to open lightbox
@@ -547,7 +546,6 @@ test.describe('Image Gallery iDevice', () => {
             // Verify the href is resolved (blob, data URL, or relative path)
             const href = await previewGalleryLink.getAttribute('href');
             console.log('Preview gallery link href:', href);
-            // With SW-based preview, assets are served via relative paths (content/resources/...)
             expect(href).toMatch(/^(blob:|data:|content\/resources\/)/);
 
             await previewGalleryLink.click();
@@ -563,7 +561,6 @@ test.describe('Image Gallery iDevice', () => {
             // Verify the lightbox image element exists and has a valid src
             const imgSrc = await lightboxImage.getAttribute('src');
             expect(imgSrc).toBeTruthy();
-            // With SW-based preview, assets may be relative paths
             expect(imgSrc).toMatch(/^(blob:|content\/resources\/)/);
 
             // Verify close button is present (closing mechanism exists)

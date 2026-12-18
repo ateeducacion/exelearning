@@ -261,6 +261,11 @@ describe('snapshot entries', () => {
     });
 
     describe('decodeEntry', () => {
+        it('leaves missing references unresolved', () => {
+            expect(decodeEntry(null)).toBeNull();
+            expect(decodeEntry(undefined)).toBeNull();
+        });
+
         it('passes a string through untouched', () => {
             expect(decodeEntry('<p>ya text</p>')).toBe('<p>ya text</p>');
         });

@@ -17,7 +17,7 @@ async function loadBrowserExports() {
 }
 
 const api = await loadBrowserExports();
-const { generatePreviewForSW, generatePrintPreview } = api;
+const { generatePreviewFiles, generatePrintPreview } = api;
 function editorResources(themes: string[] = []) {
     const empty = async () => new Map<string, Blob>();
     return {
@@ -56,7 +56,7 @@ const project = {
 };
 
 it('registers the same exporter for source downloads and the editor, independently of preview mode', () => {
-    expect(browser.SharedExporters).toMatchObject({ generatePreviewForSW, generatePrintPreview });
+    expect(browser.SharedExporters).toMatchObject({ generatePreviewFiles, generatePrintPreview });
     expect(browser.ElpxExporter).toBe(api.ElpxExporter);
     const formats = {
         web: api.Html5Exporter,
@@ -136,10 +136,10 @@ it('resolves preview math from the editor bundle and shares its renderer with pr
     try {
         Object.assign(globals, { window: win, document });
         const assets = { getProjectAssets: async () => [] };
-        const fallback = await generatePreviewForSW(project, null, null, assets);
+        const fallback = await generatePreviewFiles(project, null, null, assets);
         expect(fallback.success).toBe(true);
         expect(loaded).toEqual(['/school/app/common/LatexPreRenderer.js']);
-        const preview = await generatePreviewForSW(project, null, null, assets);
+        const preview = await generatePreviewFiles(project, null, null, assets);
         expect(preview.files?.['index.html']).toBeInstanceOf(ArrayBuffer);
         expect(loaded.slice(1)).toEqual([
             '/school/app/common/LatexPreRenderer.js',
@@ -169,34 +169,43 @@ it('reports a project that closed during preview generation without returning pa
             throw new Error('Project closed');
         },
     };
-    const result = await generatePreviewForSW(closed, null, null);
+    const result = await generatePreviewFiles(closed, null, null);
     expect(result.success).toBe(false);
     expect(result.error).toContain('Project closed');
     expect(result.files).toBeUndefined();
 });
 
-it('keeps the original video handle only for browser previews and exports ordinary files as bytes', async () => {
+it('reuses the original image and video handles for previews and still exports documents as bytes', async () => {
     const video = new Blob(['video'], { type: 'video/mp4' });
     const image = new Blob(['photo'], { type: 'image/jpeg' });
+    const text = new Blob(['notes'], { type: 'text/plain' });
     const doc = { projectId: 'demo', getMetadata: () => new Map(), getNavigation: () => [] };
     const assets = {
         getProjectAssets: async () => [],
         getAllAssetsMetadata: () => [
             { id: 'clip', filename: 'clip.mp4', mime: video.type },
             { id: 'photo', filename: 'photo.jpg', mime: image.type },
+            { id: 'notes', filename: 'notes.txt', mime: text.type },
         ],
-        getBlobForExport: async (id: string) => (id === 'clip' ? video : image),
+        getBlobForExport: async (id: string) => (id === 'clip' ? video : id === 'photo' ? image : text),
     };
 
-    for (const nativeMedia of [true, false]) {
-        const result = await generatePreviewForSW(doc, null, null, assets, { nativeMedia });
+    for (const [nativeMedia, nativeImages] of [
+        [true, true],
+        [true, false],
+        [false, false],
+        [false, true],
+    ]) {
+        const result = await generatePreviewFiles(doc, null, null, assets, { nativeMedia, nativeImages });
         expect(result.success).toBe(true);
         const files = Object.entries(result.files ?? {});
         const clip = files.find(([name]) => name.endsWith('clip.mp4'))?.[1];
         const photo = files.find(([name]) => name.endsWith('photo.jpg'))?.[1];
         if (nativeMedia) expect(clip).toBe(video);
         else expect(clip).toBeInstanceOf(ArrayBuffer);
-        expect(photo).toBeInstanceOf(ArrayBuffer);
+        if (nativeImages) expect(photo).toBe(image);
+        else expect(photo).toBeInstanceOf(ArrayBuffer);
+        expect(files.find(([name]) => name.endsWith('notes.txt'))?.[1]).toBeInstanceOf(ArrayBuffer);
     }
 });
 
@@ -209,7 +218,7 @@ it('keeps custom theme resources in the isolated viewer and out of print and fil
     const themes: string[] = [];
     const resources = editorResources(themes);
     for (const allowCustomTheme of [false, true]) {
-        const result = await generatePreviewForSW(doc, null, resources, null, {
+        const result = await generatePreviewFiles(doc, null, resources, null, {
             previewContentPolicy: {
                 allowCustomTheme,
                 prepare: html => ({ html, activeContentFound: false, categories: [], actions: [] }),

@@ -465,10 +465,7 @@ export default class PreviewPanelManager {
      * Schedule a debounced refresh
      */
     scheduleRefresh() {
-        if (this.refreshDebounceTimer) {
-            clearTimeout(this.refreshDebounceTimer);
-        }
-
+        clearTimeout(this.refreshDebounceTimer);
         this.refreshDebounceTimer = setTimeout(() => {
             if (this._isPreviewVisible()) this.refresh();
         }, this.refreshDebounceDelay);
@@ -616,6 +613,8 @@ export default class PreviewPanelManager {
             return;
         }
 
+        // This export already includes every edit that scheduled a refresh.
+        clearTimeout(this.refreshDebounceTimer);
         this.isLoading = true;
         this.showLoadingState();
         const generation = this._isolationGeneration;

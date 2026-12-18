@@ -1313,6 +1313,23 @@ describe('PreviewPanelManager', () => {
       expect(manager._inlinedTabs.size).toBe(0);
     });
 
+    it('consumes pending edits when an export starts and still refreshes for later edits', async () => {
+      vi.useFakeTimers();
+      try {
+        manager.isOpen = true;
+        const generate = vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files: snapshotFiles() });
+        manager.scheduleRefresh();
+        await manager.refresh();
+        await vi.advanceTimersByTimeAsync(manager.refreshDebounceDelay);
+        expect(generate).toHaveBeenCalledOnce();
+        manager.scheduleRefresh();
+        await vi.advanceTimersByTimeAsync(manager.refreshDebounceDelay);
+        expect(generate).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('coalesces overlapping refreshes and shows the most recent export', async () => {
       manager.isOpen = true;
       const files = snapshotFiles();

@@ -16,8 +16,7 @@ const {
 const { checkLink } = require('./link-check');
 const { extractZipEntries } = require('./zip-extract');
 const { createFileReadGrants } = require('./file-read-grants');
-const { guardIpcMain } = require('./ipc-sender-guard');
-const { createPreviewSnapshotStore, SCHEME: PREVIEW_SCHEME } = require('./preview-snapshot-scheme');
+const { guardIpcMain, isEditorUrl } = require('./ipc-sender-guard');
 const { savePrintPreviewAsPdf } = require('./print-to-pdf');
 const { printPreview } = require('./print-preview');
 const {
@@ -39,20 +38,6 @@ protocol.registerSchemesAsPrivileged([
             supportFetchAPI: true,    // Allows fetch() requests
             corsEnabled: true,        // Allows CORS
             stream: true,             // Enables streaming for media
-        },
-    },
-    {
-        // The enabled preview: author content served by the main process from an
-        // in-memory snapshot. `standard` makes `preview://{id}` a real origin — distinct
-        // from app://localhost by scheme and by host — so the same-origin policy, not a
-        // sanitizer, separates it from the editor. No Service Workers, no CORS: nothing
-        // outside the snapshot's own frame has any business fetching it.
-        scheme: PREVIEW_SCHEME,
-        privileges: {
-            standard: true,
-            secure: true,
-            supportFetchAPI: true,
-            stream: true,
         },
     },
 ]);
@@ -119,12 +104,7 @@ const MIME_TYPES = {
     '.dtd': 'application/xml-dtd',
 };
 
-// Opaque preview snapshots served on preview:// (one per window, see preview-snapshot-scheme.js)
-const previewSnapshots = createPreviewSnapshotStore({ mimeTypes: MIME_TYPES });
-
-// Every IPC handler refuses events that do not come from the main frame of a window this
-// app loaded (ipc-sender-guard.js). The enabled preview runs author code in the renderer
-// process family, and the preload is deliberately never injected where that code lives.
+// The detached shell is also an app: window. Only the editor main frame may call IPC.
 const ipc = guardIpcMain(ipcMain);
 
 /**
@@ -138,13 +118,6 @@ function registerProtocolHandler() {
     }
 
     const staticDir = getStaticPath();
-
-    // preview://{id}/{path}: the enabled preview's snapshot, hardening headers and the
-    // sandbox-first CSP on every scriptable type included (the store builds them all).
-    protocol.handle(PREVIEW_SCHEME, request => {
-        const { status, headers, body } = previewSnapshots.serve(request.url);
-        return new Response(body, { status, headers });
-    });
 
     protocol.handle('app', async (request) => {
         const url = new URL(request.url);
@@ -195,12 +168,6 @@ function registerProtocolHandler() {
             // Build headers
             const headers = { 'Content-Type': mimeType };
 
-            // Special headers for Service Worker
-            if (pathname === '/preview-sw.js') {
-                headers['Service-Worker-Allowed'] = '/';
-                headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
-            }
-
             return new Response(await response.arrayBuffer(), {
                 status: 200,
                 headers,
@@ -212,46 +179,7 @@ function registerProtocolHandler() {
     });
 
     protocolHandlerRegistered = true;
-    console.log(`[Electron] Protocol handlers registered for app:// and ${PREVIEW_SCHEME}://`);
-}
-
-/** Whether a URL names an enabled-preview snapshot (preview://{id}/…). */
-function isPreviewSnapshotUrl(url) {
-    return typeof url === 'string' && url.startsWith(`${PREVIEW_SCHEME}://`);
-}
-
-/**
- * Open a preview snapshot in its own window ("open in a new tab" while author scripts are
- * allowed). The window is created here, never through the default `window.open` path, so it
- * carries NO preload whatever opened it: the document is author content and must never see
- * `electronAPI`. It is sandboxed, may only navigate inside the scheme, and sends external
- * links to the system browser.
- */
-function openPreviewSnapshotWindow(ownerWindow, url) {
-    const { width, height } = ownerWindow.getBounds();
-    const [x, y] = ownerWindow.getPosition();
-    const win = new BrowserWindow({
-        x: x + 10,
-        y: y + 10,
-        width,
-        height,
-        webPreferences: {
-            nodeIntegration: false,
-            contextIsolation: true,
-            sandbox: true,
-        },
-    });
-    win.webContents.setWindowOpenHandler(({ url: target }) => {
-        if (isExternalUrl(target)) shell.openExternal(target);
-        return { action: 'deny' };
-    });
-    win.webContents.on('will-navigate', (event, target) => {
-        if (isPreviewSnapshotUrl(target)) return;
-        event.preventDefault();
-        if (isExternalUrl(target)) shell.openExternal(target);
-    });
-    win.loadURL(url);
-    return win;
+    console.log('[Electron] Registered app:// protocol handler');
 }
 
 // Optional: force a predictable path/name
@@ -596,86 +524,47 @@ function applyCombinedEnvToProcess() {
 // Detecta si una URL es externa (debe abrirse en navegador del sistema)
 function isExternalUrl(url) {
     try {
-        const parsed = new URL(url);
-        // URLs blob: y about: son internas (usadas por preview)
-        if (parsed.protocol === 'blob:' || parsed.protocol === 'about:') {
-            return false;
-        }
-        // app:// protocol is internal (our custom protocol)
-        if (parsed.protocol === 'app:') {
-            return false;
-        }
-        // URLs http/https que no sean localhost son externas
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-            const host = parsed.hostname.toLowerCase();
-            if (host === 'localhost' || host === '127.0.0.1') {
-                return false;
-            }
-            return true;
-        }
-        return false;
+        const { protocol, hostname, username, password } = new URL(url);
+        return (protocol === 'https:' || protocol === 'http:') &&
+            !username && !password && hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '[::1]';
     } catch {
         return false;
     }
 }
 
-// Handler factory: creates an identical handler for any window
-function attachOpenHandler(win) {
-    // Get parent size & position
-    const { width, height } = win.getBounds();
-    const [mainX, mainY] = win.getPosition();
-
-    win.webContents.setWindowOpenHandler(({ url, referrer }) => {
-        // URLs externas → abrir en navegador del sistema
+function attachOpenHandler(win, childUrl = null) {
+    const editor = childUrl === null || isEditorUrl(childUrl);
+    const contents = win.webContents;
+    contents.setWindowOpenHandler(({ url }) => {
         if (isExternalUrl(url)) {
             shell.openExternal(url);
             return { action: 'deny' };
         }
+        // Only File > New needs an editor. The detached shell, PDF viewer and print tabs have no IPC bridge.
+        const newEditor = isEditorUrl(url);
+        if (!editor || !(newEditor || url === 'app://localhost/app/preview.html' ||
+            url === 'about:blank' || url.startsWith('blob:app://localhost/'))) return { action: 'deny' };
 
-        // The enabled preview in its own window: created by us, without the preload.
-        if (isPreviewSnapshotUrl(url)) {
-            openPreviewSnapshotWindow(win, url);
-            return { action: 'deny' };
-        }
-
-        // Anything the opaque preview itself tries to open (about:blank, blob:, …) must not
-        // get a window that carries the editor's preload — that would hand author code the
-        // IPC bridge. The referrer names the opener document.
-        if (isPreviewSnapshotUrl(referrer?.url)) {
-            return { action: 'deny' };
-        }
-
-        // For internal URLs (blob:, about:blank, localhost), let Electron handle automatically
-        // This ensures window.open() returns a proper reference so fallback code doesn't run
+        const { x, y, width, height } = win.getBounds();
         return {
             action: 'allow',
             overrideBrowserWindowOptions: {
-                x: mainX + 10,
-                y: mainY + 10,
-                width,
-                height,
-                modal: false,
+                x: x + 10, y: y + 10, width, height,
                 webPreferences: {
                     nodeIntegration: false,
                     contextIsolation: true,
-                    preload: path.join(__dirname, 'preload.js'),
+                    sandbox: true,
+                    ...(newEditor ? { preload: path.join(__dirname, 'preload.js') } : {}),
                 },
                 tabbingIdentifier: 'mainGroup',
             },
         };
     });
-
-    // Attach open handler to child windows when they're created
-    win.webContents.on('did-create-window', (childWindow) => {
-        attachOpenHandler(childWindow);
-    });
-
-    // Interceptar navegación a URLs externas (enlaces sin target="_blank")
-    win.webContents.on('will-navigate', (event, url) => {
-        if (isExternalUrl(url)) {
-            event.preventDefault();
-            shell.openExternal(url);
-        }
+    contents.on('did-create-window', (child, { url }) => attachOpenHandler(child, url));
+    contents.on('will-navigate', (event, url) => {
+        if (editor ? isEditorUrl(url) : url === childUrl) return;
+        event.preventDefault();
+        if (isExternalUrl(url)) shell.openExternal(url);
     });
 }
 
@@ -701,11 +590,10 @@ function configureYouTubeEmbedHeaders() {
         const headers = details.requestHeaders || {};
         const referer = headers.Referer || headers.referer || '';
 
-        // app://, preview:// and file:// referers are not accepted by YouTube embed checks.
+        // app:// and file:// referers are not accepted by YouTube embed checks.
         const hasInvalidReferer =
             !referer ||
             referer.startsWith('app://') ||
-            referer.startsWith(`${PREVIEW_SCHEME}://`) ||
             referer.startsWith('file://');
 
         if (hasInvalidReferer) {
@@ -829,12 +717,6 @@ async function createWindow() {
     registerProtocolHandler();
     configureYouTubeEmbedHeaders();
 
-    // A window's preview snapshot must not outlive the window that owns it.
-    app.on('web-contents-created', (_event, contents) => {
-        const ownerId = contents.id;
-        contents.once('destroyed', () => previewSnapshots.disposeOwner(ownerId));
-    });
-
     const isDev = determineDevMode();
 
     // Create the main window (no server needed - load static files directly)
@@ -845,6 +727,7 @@ async function createWindow() {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             preload: path.join(__dirname, 'preload.js'),
         },
         tabbingIdentifier: 'mainGroup',
@@ -853,6 +736,7 @@ async function createWindow() {
 
     // Show the menu bar in development mode, hide it in production
     mainWindow.setMenuBarVisibility(isDev);
+    attachOpenHandler(mainWindow);
     attachEditorWindowCloseGuard(mainWindow);
 
     // Maximize the window and open it
@@ -1362,11 +1246,6 @@ ipc.handle('app:openProjectFolder', async (e) => {
     }
 });
 
-// Every time any window is created, we apply the handler to it
-app.on('browser-window-created', (_event, window) => {
-    attachOpenHandler(window);
-});
-
 bootstrapFileOpenHandlers();
 
 /**
@@ -1440,6 +1319,7 @@ app.on('new-window-for-tab', () => {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             preload: path.join(__dirname, 'preload.js'),
         },
         tabbingIdentifier: 'mainGroup',
@@ -1594,16 +1474,6 @@ ipc.handle('app:openElp', async e => {
 
 // Read file contents as base64 for upload (renderer builds a File), only for granted paths
 ipc.handle('app:readFile', async (_e, { filePath } = {}) => fileReadGrants.read(filePath));
-
-// Opaque preview snapshot (preview:// scheme) for the enabled preview: the renderer hands over
-// the generated file map and gets a capability URL for a sandboxed iframe. One per window;
-// a replace keeps the id so the iframe URL stays valid; the snapshot dies with its window.
-ipc.handle('app:previewSnapshot:replace', async (e, { previewId = null, files } = {}) =>
-    previewSnapshots.replace(e.sender.id, previewId, files),
-);
-ipc.handle('app:previewSnapshot:dispose', async (e, { previewId } = {}) =>
-    previewSnapshots.dispose(e.sender.id, previewId),
-);
 
 // Check an external link from the main process, where CORS does not apply,
 // and report the real HTTP status — same outcome as server-side validation.
@@ -1784,6 +1654,7 @@ ipc.handle('app:printPreview', (e, { url } = {}) =>
                 },
             });
             win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+            win.webContents.on('will-navigate', event => event.preventDefault());
             return win;
         },
     }),
@@ -1841,6 +1712,7 @@ function createNewProjectWindow(filePath) {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             preload: path.join(__dirname, 'preload.js'),
         },
         tabbingIdentifier: 'mainGroup', // macOS native tabs support

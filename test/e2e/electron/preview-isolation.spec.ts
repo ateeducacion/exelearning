@@ -4,11 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 /**
- * The Electron row of the preview trust boundary: enabling author active content serves the
- * snapshot from the main process on `preview://{id}`, a different origin from the editor's
- * `app://localhost`, in an iframe sandboxed without `allow-same-origin`. The author's code
- * RUNS (that is the point) and reaches neither the editor nor the IPC bridge; the same holds
- * for the snapshot opened in its own window.
+ * The desktop editor owns the IPC bridge. Both preview surfaces run the same browser
+ * loader in a sandboxed subframe. The detached shell has no preload.
  *
  * Needs `dist/static` (make build-static) and the `electron` package.
  */
@@ -23,7 +20,11 @@ const PROBE_COMPONENT_HTML = `
     const r = {};
     const attempt = (k, fn) => { try { r[k] = String(fn()); } catch (e) { r[k] = 'THROWS:' + e.name; } };
     attempt('origin', () => window.origin);
-    attempt('href', () => location.href);
+    attempt('scheme', () => location.protocol);
+    attempt('referrer', () => document.referrer);
+    attempt('require', () => typeof require);
+    attempt('process', () => typeof process);
+    attempt('Buffer', () => typeof Buffer);
     attempt('electronAPI', () => typeof window.electronAPI);
     attempt('topElectronAPI', () => typeof top.electronAPI);
     attempt('parentDocument', () => (parent.document ? 'ACCESSIBLE' : 'no'));
@@ -67,11 +68,7 @@ test.beforeAll(async () => {
     await page.waitForFunction(() => Boolean((window as any).eXeLearning?.app?.project?._yjsBridge), undefined, {
         timeout: 60_000,
     });
-    await page
-        .waitForFunction(() => !document.querySelector('#load-screen-main, .load-screen:not(.hidden)'), undefined, {
-            timeout: 60_000,
-        })
-        .catch(() => {});
+    await page.locator('#head-bottom-preview').waitFor({ state: 'visible', timeout: 60_000 });
 });
 
 test.afterAll(async () => {
@@ -86,12 +83,13 @@ test.afterAll(async () => {
     await app.close();
 });
 
-test('the enabled preview runs author code in a preview:// origin that cannot reach the editor or the bridge', async () => {
+test('the local viewer isolates author scripts from the desktop editor from first paint', async () => {
     test.setTimeout(180_000);
 
     // The editor itself is app://localhost and holds the bridge.
     expect(await page.evaluate(() => window.origin)).toBe('app://localhost');
-    expect(await page.evaluate(() => typeof (window as any).electronAPI?.previewSnapshot?.replace)).toBe('function');
+    expect(await page.evaluate(() => typeof (window as any).electronAPI?.readFile)).toBe('function');
+    expect(await page.evaluate(() => 'previewSnapshot' in (window as any).electronAPI)).toBe(false);
 
     await page.evaluate(
         async ({ html, secret }) => {
@@ -125,26 +123,12 @@ test('the enabled preview runs author code in a preview:// origin that cannot re
     const frame = page.frameLocator('#preview-iframe');
     await frame.locator('#custom-content').waitFor({ state: 'attached', timeout: 60_000 });
 
-    // Default: filtered, same-origin Service Worker preview, no author code.
-    expect(await frame.locator('body').getAttribute('data-marker')).toBeNull();
     const warning = page.locator('#preview-active-content-button');
     await expect(warning).toBeVisible();
-    await expect(warning).toHaveAttribute('aria-pressed', 'false');
-
-    // Enable: the dialog offers isolation.
-    await warning.click();
-    const modal = page.locator('#modalConfirm');
-    await expect(modal).toBeVisible();
-    await expect(modal).not.toContainText('desktop application');
-    await expect(modal).toContainText('isolated context');
-    await modal.getByRole('button', { name: 'Allow external scripts' }).click();
-    await expect(warning).toHaveAttribute('aria-pressed', 'true');
-
+    await expect(warning).not.toHaveAttribute('aria-pressed');
+    await expect(page.locator('#modalConfirm')).toBeHidden();
     const iframe = page.locator('#preview-iframe');
-    await expect
-        .poll(async () => (await iframe.getAttribute('src')) ?? '')
-        .toMatch(/^preview:\/\/[0-9a-f]{32}\/index\.html$/);
-    const capabilityUrl = (await iframe.getAttribute('src')) ?? '';
+    await expect(iframe).toHaveAttribute('src', /^data:text\/html/);
     const sandbox = (await iframe.getAttribute('sandbox')) ?? '';
     expect(sandbox).toContain('allow-scripts');
     expect(sandbox).not.toContain('allow-same-origin');
@@ -158,8 +142,13 @@ test('the enabled preview runs author code in a preview:// origin that cannot re
     // … and reaches nothing of the editor's.
     await frame.locator('#probe-result').waitFor({ state: 'attached' });
     const probe = JSON.parse((await frame.locator('#probe-result').textContent()) ?? '{}');
-    // Served from preview://{id}, and opaque on top of that (the sandbox has no allow-same-origin).
-    expect(probe.href).toMatch(/^preview:\/\/[0-9a-f]{32}\/index\.html$/);
+    expect(probe).toMatchObject({
+        scheme: 'data:',
+        referrer: '',
+        require: 'undefined',
+        process: 'undefined',
+        Buffer: 'undefined',
+    });
     expect(probe.origin).toBe('null');
     expect(probe.electronAPI).toBe('undefined');
     expect(probe.topElectronAPI).toMatch(/^THROWS:/);
@@ -169,50 +158,61 @@ test('the enabled preview runs author code in a preview:// origin that cannot re
     expect(probe.localStorage).toBe('null');
     expect(probe.indexedDB).not.toContain(SENTINEL);
 
-    // Process placement (informational): with site isolation the preview:// frame runs in
-    // another renderer process than the editor.
+    // Record renderer placement without depending on Chromium's process model.
     const placement = await app.evaluate(({ webContents }) => {
         const editor = webContents.getAllWebContents().find(wc => wc.getURL().startsWith('app://localhost'));
         if (!editor) return null;
         const main = editor.mainFrame;
         return main.framesInSubtree
-            .filter(f => f.url.startsWith('preview://') || f === main)
+            .filter(f => f.url.startsWith('data:text/html') || f === main)
             .map(f => ({ url: f.url.slice(0, 40), processId: f.processId }));
     });
     test.info().annotations.push({ type: 'process-placement', description: JSON.stringify(placement) });
     console.log('PROCESS_PLACEMENT ' + JSON.stringify(placement));
 
-    // "Open in a new tab": a window the main process creates WITHOUT the preload; the document
-    // stays preview:// and sandboxed by its CSP, and still has no bridge.
-    const popupPromise = app.waitForEvent('window');
+    const opened = app.waitForEvent('window');
     await page.locator('#preview-extract-button').click();
-    const popup = await popupPromise;
-    // The window exists before its navigation does: wait for the snapshot URL, not for a load.
-    await popup.waitForURL(/^preview:\/\/[0-9a-f]{32}\/index\.html$/, { timeout: 30_000 });
-    expect(popup.url()).toMatch(/^preview:\/\/[0-9a-f]{32}\/index\.html$/);
-    await expect.poll(() => popup.locator('body').getAttribute('data-marker'), { timeout: 30_000 }).toBe('ran');
-    const popupState = await popup.evaluate(() => ({
-        href: location.href,
-        origin: window.origin,
-        electronAPI: typeof (window as any).electronAPI,
-        opener: window.opener === null ? 'null' : typeof window.opener,
-    }));
-    expect(popupState.href).toMatch(/^preview:\/\//);
-    // The response CSP (`sandbox …`) keeps the top-level document opaque too.
-    expect(popupState.origin).toBe('null');
-    expect(popupState.electronAPI).toBe('undefined');
-    expect(popupState.opener).toBe('null');
-    await popup.close();
+    const popup = await opened;
+    await popup.waitForURL('app://localhost/app/preview.html');
+    const detached = popup.frameLocator('body > iframe[sandbox]');
+    await expect(detached.locator('body')).toHaveAttribute('data-marker', 'ran');
+    expect(
+        await popup.evaluate(() => [window.opener === null, typeof (window as any).electronAPI, typeof require]),
+    ).toEqual([true, 'undefined', 'undefined']);
+    const prefs = await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map(w => {
+            // Electron exposes this diagnostic in the main process but omits it from its public types.
+            const contents = w.webContents as typeof w.webContents & {
+                getLastWebPreferences(): Electron.WebPreferences;
+            };
+            const { sandbox, contextIsolation, nodeIntegration, webSecurity } = contents.getLastWebPreferences();
+            return { sandbox, contextIsolation, nodeIntegration, webSecurity };
+        }),
+    );
+    expect(prefs.length).toBeGreaterThanOrEqual(2);
+    for (const settings of prefs) {
+        expect(settings).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true });
+    }
+    await page.locator('#previewsidenavclose').click();
+    const second = JSON.parse((await detached.locator('#probe-result').textContent()) ?? '{}');
+    expect(second).toEqual(probe);
+    expect(await popup.evaluate(() => window.open('about:blank') === null)).toBe(true);
+    // A canceled native navigation never commits, so observe it at the Electron boundary.
+    const shell = await app.browserWindow(popup);
+    const denied = await shell.evaluate(
+        win =>
+            new Promise<boolean>(resolve => {
+                win.webContents.once('will-navigate', (event: Electron.Event) => resolve(event.defaultPrevented));
+                void win.webContents.executeJavaScript("location.href = 'app://localhost/'");
+            }),
+    );
+    expect(denied).toBe(true);
+    expect(await popup.evaluate(() => location.href)).toBe('app://localhost/app/preview.html');
+    const child = popup.frames().find(frame => frame.parentFrame() === popup.mainFrame());
+    expect(await child?.evaluate(() => document.getElementById('probe-result')?.textContent)).toBe(
+        JSON.stringify(probe),
+    );
 
-    // Disable: back to the filtered Service Worker preview with the template sandbox.
-    await warning.click();
-    await page.locator('#modalConfirm').getByRole('button', { name: 'Block external scripts' }).click();
-    await expect(warning).toHaveAttribute('aria-pressed', 'false');
-    await expect.poll(async () => (await iframe.getAttribute('sandbox')) ?? '').toContain('allow-same-origin');
-    await expect.poll(async () => (await iframe.getAttribute('src')) ?? '').toContain('/viewer/index.html');
-    await expect.poll(() => frame.locator('body').getAttribute('data-marker')).toBeNull();
-
-    // The disposed snapshot is gone from the main process: the capability URL now 404s.
-    const status = await app.evaluate(async ({ net }, url) => (await net.fetch(url)).status, capabilityUrl);
-    expect(status).toBe(404);
+    await page.evaluate(() => (window as any).eXeLearning.app.interface.previewButton.getPanel().resetToDefaultState());
+    await expect.poll(() => popup.isClosed()).toBe(true);
 });

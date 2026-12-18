@@ -1,44 +1,28 @@
 /**
  * Which renderer frames may call the main process.
  *
- * The preload — and with it `ipcRenderer` — is injected only into the main frame of the
- * windows this app creates, so by DOM rules a preview iframe never holds the bridge. The
- * guard closes the remaining path: a compromised renderer process can still address IPC
- * channels directly, and the enabled preview (`preview://`, ADR on the preview trust
- * boundary) runs author code in that process family. Every handler therefore refuses an
- * event whose sender is not the main frame of a window loaded from the app's own origin.
+ * Only the editor entry point in its own main frame holds the desktop bridge.
+ * The detached viewer also has an app: URL and must never be treated as an editor.
  *
  * Pure module: no Electron import, so it is unit-tested with plain objects.
  */
 
 const DEFAULT_TRUSTED_ORIGINS = Object.freeze(['app://localhost']);
 
-/**
- * Whether the frame that sent an IPC event is one the app loaded itself.
- *
- * @param {{ sender?: { mainFrame?: unknown } | null, senderFrame?: { url?: string } | null }} event
- * @param {{ trustedOrigins?: readonly string[] }} [options]
- * @returns {boolean}
- */
-function isTrustedSender(event, { trustedOrigins = DEFAULT_TRUSTED_ORIGINS } = {}) {
-    const frame = event?.senderFrame;
-    const sender = event?.sender;
-    if (!frame || !sender) return false;
-    // Only the window's own top document carries the preload; a subframe never does, and
-    // a message claiming to come from one is not ours.
-    if (sender.mainFrame && frame !== sender.mainFrame) return false;
-    if (typeof frame.url !== 'string') return false;
-    let origin;
+function isEditorUrl(value, trustedOrigins = DEFAULT_TRUSTED_ORIGINS) {
     try {
-        // Not `URL#origin`: the WHATWG parser answers "null" for every non-special scheme,
-        // and `app:` is one. Scheme plus host is the origin the browser enforces for a
-        // `standard` custom scheme.
-        const url = new URL(frame.url);
-        origin = `${url.protocol}//${url.host}`;
+        // URL.origin is "null" for custom schemes in Node.
+        const url = new URL(value);
+        return !url.username && !url.password && trustedOrigins.includes(`${url.protocol}//${url.host}`) &&
+            (url.protocol !== 'app:' || url.pathname === '/' || url.pathname === '/index.html');
     } catch {
         return false;
     }
-    return trustedOrigins.includes(origin);
+}
+
+function isTrustedSender(event, { trustedOrigins } = {}) {
+    const frame = event?.senderFrame;
+    return !!frame && frame === event.sender?.mainFrame && isEditorUrl(frame.url, trustedOrigins);
 }
 
 /**
@@ -93,4 +77,4 @@ function guardIpcMain(ipcMain, { isTrusted = isTrustedSender, log = console.warn
     };
 }
 
-module.exports = { DEFAULT_TRUSTED_ORIGINS, isTrustedSender, guardIpcMain };
+module.exports = { DEFAULT_TRUSTED_ORIGINS, isEditorUrl, isTrustedSender, guardIpcMain };

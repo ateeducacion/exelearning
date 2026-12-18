@@ -8,29 +8,36 @@ const sender = { mainFrame };
 describe('isTrustedSender', () => {
     it('accepts the main frame of a window loaded from the app origin', () => {
         expect(isTrustedSender({ sender, senderFrame: mainFrame })).toBe(true);
-        expect(isTrustedSender({ sender, senderFrame: { url: 'app://localhost/viewer/index.html' } })).toBe(false);
+        expect(isTrustedSender({ sender, senderFrame: { url: 'app://localhost/app/preview.html' } })).toBe(false);
     });
 
     it('rejects a subframe even when it carries the app origin', () => {
-        const subframe = { url: 'app://localhost/viewer/index.html' };
+        const subframe = { url: 'app://localhost/app/preview.html' };
         expect(isTrustedSender({ sender, senderFrame: subframe })).toBe(false);
     });
 
     it('rejects the opaque preview document and anything not loaded by the app', () => {
         for (const url of [
-            'preview://0123456789abcdef0123456789abcdef/index.html',
+            'app://localhost/app/preview.html',
+            'app://example@localhost/index.html',
+            'app://localhost:9000/index.html',
+            'app://localhost/other',
+            'data:text/html,preview',
+            'file:///index.html',
             'https://localhost/',
             'about:srcdoc',
             'blob:app://localhost/123',
             'not a url',
         ]) {
-            expect(isTrustedSender({ sender: { mainFrame: { url } }, senderFrame: { url } }), url).toBe(false);
+            const frame = { url };
+            expect(isTrustedSender({ sender: { mainFrame: frame }, senderFrame: frame }), url).toBe(false);
         }
     });
 
     it('rejects an event without a frame or a sender', () => {
         expect(isTrustedSender({ sender, senderFrame: null })).toBe(false);
         expect(isTrustedSender({ sender: null, senderFrame: mainFrame })).toBe(false);
+        expect(isTrustedSender({ sender: {}, senderFrame: mainFrame })).toBe(false);
         expect(isTrustedSender(undefined)).toBe(false);
     });
 
@@ -69,7 +76,7 @@ describe('guardIpcMain', () => {
         const listener = mock(() => 'secret');
         const log = mock(() => {});
         guardIpcMain(ipcMain, { log }).handle('app:readFile', listener);
-        const preview = { url: 'preview://0123456789abcdef0123456789abcdef/index.html' };
+        const preview = { url: 'app://localhost/app/preview.html' };
 
         expect(() => ipcMain.handlers.get('app:readFile')!({ sender: { mainFrame: preview }, senderFrame: preview })).toThrow(
             /not available to this frame/,

@@ -1280,6 +1280,19 @@ describe('PreviewPanelManager', () => {
     });
 
 
+    it('coalesces overlapping refreshes and shows the most recent export', async () => {
+      manager.isOpen = true;
+      const files = snapshotFiles();
+      files['index.html'] = '<p>Latest edit</p>';
+      files['content/resources/picture.png'] = new Blob(['image'], { type: 'image/png' });
+      const generate = vi.spyOn(manager, '_generatePreviewFiles')
+        .mockResolvedValueOnce({ success: true, files: snapshotFiles() })
+        .mockResolvedValue({ success: true, files });
+      await Promise.all([manager.refresh(), manager.refresh(), manager.refresh()]);
+      expect(generate).toHaveBeenCalledTimes(2);
+      expect(receivePage(manager.iframe)).toContain('Latest edit');
+    });
+
     it('discards an old snapshot if the project changes while rendering', async () => {
       vi.spyOn(manager, '_generatePreviewFiles').mockImplementation(async () => {
         manager._endOpaquePreview();
@@ -1658,6 +1671,25 @@ describe('PreviewPanelManager', () => {
       for (const path of ['site2/index.html', 'site/unknown.html', 'site/styles.css', {}, null]) {
         expect(child(path)).toBeUndefined();
       }
+    });
+
+    it('resolves CSS in style blocks and either attribute quote relative to the HTML page', () => {
+      const files = { 'site/icon.svg': '<svg/>' };
+      const html = `<style media="all">.a{background:url(../icon.svg)}</style>
+        <b style='background:url("../icon.svg")'></b><i style="background:url('../icon.svg')"></i>`;
+      const assets = new Map();
+      const result = manager._inlineResources(html, files, assets, 'site/sub/index.html');
+      expect(result).toContain('<style media="all">.a{background:url("exe-preview-asset:0")}</style>');
+      expect(result).toContain(`<b style='background:url("exe-preview-asset:0")'></b>`);
+      expect(result).toContain(`<i style="background:url('exe-preview-asset:0')"></i>`);
+      expect(assets.size).toBe(1);
+    });
+
+    it('resolves literal fetch and import calls, leaving computed and unknown references alone', () => {
+      const files = { 'data.json': '{}', 'html/item.mjs': 'export default 1;' };
+      const html = `<script>fetch('../data.json', {}); import("./item.mjs"); fetch(name); import('./missing.js')</script>`;
+      const result = manager._inlineResources(html, files, new Map(), 'html/page.html');
+      expect(result).toBe(`<script>fetch('exe-preview-asset:0', {}); import("exe-preview-asset:1"); fetch(name); import('./missing.js')</script>`);
     });
 
     it('keeps module scripts and resolves imports from the same package directory', () => {

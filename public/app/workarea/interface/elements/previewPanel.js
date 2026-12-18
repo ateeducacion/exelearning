@@ -890,6 +890,11 @@ export default class PreviewPanelManager {
             (_, name) => 'data-idevice-path="' + installedResource('files/perm/idevices/base/' + name + '/export/') + '"',
         );
 
+        // Inline styles resolve against the document. Linked sheets have their own directory.
+        html = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|\sstyle\s*=\s*(["']).*?\1/gis,
+            (style, quote) => this._inlineCssUrls(style, page, files, assets, quote === '"' ? "'" : '"'),
+        );
+
         // Inline CSS: <link rel="stylesheet" href="path"> (any attribute order)
         html = html.replace(
             /<link\s+(?=[^>]*rel=["']stylesheet["'])(?=[^>]*href=["']([^"']+)["'])[^>]*\/?>/gi,
@@ -963,14 +968,6 @@ export default class PreviewPanelManager {
             },
         );
 
-        // Inline url() references inside style="…" attributes (author backgrounds), which the
-        // stylesheet pass above never sees. Single-quoted URLs, so the attribute's own
-        // double quotes survive.
-        html = html.replace(
-            /(\sstyle=")([^"]*url\([^"]*)(")/gi,
-            (_match, prefix, css, suffix) => `${prefix}${this._inlineCssUrls(css, page, files, assets, "'")}${suffix}`,
-        );
-
         // Inline local media: <video|audio|source|track src="path"> and <video poster="path">.
         // A tag may carry both src and poster, so the attributes are rewritten inside the tag.
         html = html.replace(/<(?:video|audio|source|track)\b[^>]*>/gi, tag =>
@@ -987,7 +984,7 @@ export default class PreviewPanelManager {
 
     /**
      * Rewrite relative url(...) references in an inlined stylesheet to blob URLs.
-     * Once the CSS sits inside a blob: document, a reference such as the theme's
+     * Once the CSS sits inside an opaque document, a reference such as the theme's
      * url(img/icons.png) can no longer resolve against the stylesheet's folder.
      * Absolute, external, data:, blob: and fragment references, and files missing
      * from the map, are left untouched.

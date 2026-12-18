@@ -726,7 +726,7 @@ export default class PreviewPanelManager {
     _showActiveContentDialog() {
         eXeLearning.app.modals.alert.show({
             title: _('Author scripts'),
-            body: _('This resource contains scripts added by the author. They run in an isolated preview and can send data to other sites.'),
+            body: _('This resource contains scripts added by the author. They run in an isolated preview without direct access to the editor. They can still send data to other sites, including answers you enter here.'),
             contentId: 'info',
         });
     }

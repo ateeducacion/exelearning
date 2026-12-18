@@ -67,10 +67,6 @@ $preview-transition: 0.3s ease;
             padding: 16px 20px;
             border-bottom: 1px solid #EAECF0;
             flex-shrink: 0;
-            // Lets the active-content pill drop its label when the header is
-            // narrow. A viewport query would not do: pinned mode is a narrow
-            // column on a wide screen.
-            container: preview-header / inline-size;
 
             .preview-title {
                 font-size: 18px;
@@ -137,9 +133,6 @@ $preview-transition: 0.3s ease;
         border-bottom: 1px solid #EAECF0;
         flex-shrink: 0;
         background-color: var(--gray-50);
-        // Same container as the panel header: pinned is the narrow case even on
-        // a wide screen, so the pill collapses to its shield here first.
-        container: preview-header / inline-size;
 
         .preview-pinned-title {
             font-size: 14px;
@@ -269,7 +262,7 @@ $preview-transition: 0.3s ease;
 .preview-active-content-button:not([hidden]) {
     display: inline-flex;
     align-items: center;
-    padding-inline: 10px;
+    justify-content: center;
     border: 1.5px solid #e0a94a;
     background-color: #fdf7e8;
     color: #6f531c;
@@ -280,25 +273,6 @@ $preview-transition: 0.3s ease;
         background-color: #fbeecb !important;
         border-color: #d49b3a;
         color: #6f531c;
-    }
-
-    .active-content-icon {
-        flex: none;
-    }
-
-    .active-content-label {
-        font-size: 12px;
-        font-weight: 600;
-        line-height: 1;
-        white-space: nowrap;
-    }
-
-    @container preview-header (max-width: 30rem) {
-        padding-inline: 7px;
-
-        .active-content-label {
-            display: none;
-        }
     }
 }
 

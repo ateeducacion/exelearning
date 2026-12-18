@@ -1103,7 +1103,7 @@ describe('PreviewPanelManager', () => {
       manager._showActiveContentDialog();
       expect(window.eXeLearning.app.modals.confirm.show).not.toHaveBeenCalled();
       expect(window.eXeLearning.app.modals.alert.show).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Author scripts', body: expect.stringContaining('other sites') }),
+        expect.objectContaining({ title: 'Author scripts', body: expect.stringMatching(/without direct access to the editor.*other sites/) }),
       );
       manager._updateActiveContentIndicator(null);
       for (const button of buttons) expect(button.hidden).toBe(true);

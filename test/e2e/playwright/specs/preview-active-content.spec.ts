@@ -102,7 +102,10 @@ test('browser preview isolates author content from the first paint without uploa
     expect(await iframe.getAttribute('srcdoc')).toBeNull();
     expect(await iframe.evaluate(element => (element as HTMLIFrameElement).contentDocument === null)).toBe(true);
     expect(await frame.locator('body').evaluate(() => [window.origin, document.referrer])).toEqual(['null', '']);
-    await expect(page.locator('#preview-active-content-button')).toHaveAccessibleName(/about author scripts/i);
+    const shield = page.locator('#preview-active-content-button');
+    await expect(shield).toHaveAccessibleName(/about author scripts/i);
+    await expect(shield).toHaveText('');
+    await expect(shield.locator('svg')).toBeVisible();
     await expect(page.locator('#modalConfirm')).toBeHidden();
     await expect
         .poll(() =>

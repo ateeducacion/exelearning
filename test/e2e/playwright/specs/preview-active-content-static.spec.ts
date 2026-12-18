@@ -125,13 +125,16 @@ test.describe('Static browser preview isolation', () => {
         const frame = getPreviewFrame(page);
         await expect(frame.locator('body')).toHaveAttribute('data-marker', 'ran');
         const warning = page.locator('#preview-active-content-button');
-        await expect(warning).toBeVisible();
+        await expect(warning).toHaveAccessibleName(/about author scripts/i);
+        await expect(warning).toHaveText('');
+        await expect(warning.locator('svg')).toBeVisible();
         await expect(warning).not.toHaveAttribute('aria-pressed');
         const iframe = page.locator('#preview-iframe');
         const initial = await iframe.getAttribute('src');
-        await warning.click();
+        await warning.press('Enter');
         const dialog = page.locator('#modalAlert');
         await expect(dialog).toContainText('Author scripts');
+        await expect(dialog).toContainText('without direct access to the editor');
         await expect(dialog).toContainText('other sites');
         await expect(page.locator('#modalConfirm')).toBeHidden();
         await dialog.getByRole('button').last().click();
@@ -218,6 +221,10 @@ test.describe('Static browser preview isolation', () => {
 
         // Pinned mode uses the same transport on the pinned frame.
         await page.locator('#preview-pin-button').click();
+        const shield = page.locator('#preview-pinned-active-content-button');
+        await expect(shield).toHaveAccessibleName(/about author scripts/i);
+        await expect(shield).toHaveText('');
+        await expect(shield.locator('svg')).toBeVisible();
         const pinned = page.locator('#preview-pinned-iframe');
         await expect(pinned).toHaveAttribute('src', /^data:text\/html/);
         await expect(page.frameLocator('#preview-pinned-iframe').locator('#page-two-marker')).toBeVisible();

@@ -2212,16 +2212,6 @@ test.describe('Text iDevice', () => {
         });
     });
 
-    /**
-     * Test that HTML iframe asset resolution code exists and functions
-     *
-     * This is a simplified test that verifies the asset resolution infrastructure is in place.
-     * It inserts an iframe with an asset:// URL pattern and verifies the preview handles it.
-     *
-     * The full E2E flow (upload ZIP, extract, insert HTML) is complex due to TinyMCE's media
-     * dialog creating video elements instead of iframes. The core implementation is tested
-     * via unit tests in AssetManager.test.js, modalFileManager.test.js, and previewPanel tests.
-     */
     test.describe('HTML iframe asset resolution', () => {
         test('should handle iframe with asset URL pattern in TinyMCE content', async ({
             authenticatedPage,
@@ -2314,7 +2304,6 @@ test.describe('Text iDevice', () => {
             // Wait for Yjs to be ready
             await waitForAppReady(page);
 
-            // 2. Add a text iDevice
             await addTextIdevice(page);
 
             // Wait for iDevice to be visible
@@ -2332,7 +2321,6 @@ test.describe('Text iDevice', () => {
             // Wait for TinyMCE to load
             await page.waitForSelector('.tox-menubar', { timeout: 15000 });
 
-            // 3. Click multimedia button to open media dialog
             const multimediaBtn = page
                 .locator(
                     '.tox-tbtn[aria-label*="media" i], .tox-tbtn[aria-label*="multimedia" i], .tox-tbtn[title*="media" i]',
@@ -2354,21 +2342,17 @@ test.describe('Text iDevice', () => {
                 timeout: 10000,
             });
 
-            // 4. Upload ZIP file
             const fileInput = page.locator('#modalFileManager .media-library-upload-input');
             await fileInput.setInputFiles('test/fixtures/aaa_web.zip');
 
             // Wait for upload to complete and ZIP item to appear
-            await page.waitForTimeout(500);
             const zipItem = page
                 .locator('#modalFileManager .media-library-item')
                 .filter({ hasText: /aaa_web\.zip/i })
                 .first();
             await expect(zipItem).toBeVisible({ timeout: 10000 });
 
-            // 5. Select ZIP and extract it
             await zipItem.click();
-            await page.waitForTimeout(500);
 
             // Wait for dropdown toggle to be enabled (happens when file is selected)
             const moreBtn = page.locator('#modalFileManager .media-library-more-btn.dropdown-toggle');
@@ -2376,7 +2360,6 @@ test.describe('Text iDevice', () => {
 
             // Click dropdown to show extract option
             await moreBtn.click();
-            await page.waitForTimeout(300);
 
             // Wait for dropdown menu to be visible
             await page.waitForSelector('#modalFileManager .dropdown-menu.show', { timeout: 5000 });
@@ -2393,44 +2376,14 @@ test.describe('Text iDevice', () => {
             await page.locator('#modalFileManager .rename-dialog-confirm').click();
 
             // Wait for extraction to complete - the folder "aaa_web" should appear
-            // (success is shown via toast, no dialog to dismiss)
-            await page.waitForFunction(
-                () => {
-                    const items = document.querySelectorAll('#modalFileManager .media-library-item');
-                    // Look for the extracted folder (aaa_web) - files are inside the folder
-                    return Array.from(items).some(
-                        item =>
-                            item.textContent?.toLowerCase().includes('aaa_web') &&
-                            !item.textContent?.toLowerCase().includes('.zip'),
-                    );
-                },
-                undefined,
-                { timeout: 20000 },
-            );
+            const extractedFolder = page.locator('#modalFileManager .media-library-folder[data-folder-name="aaa_web"]');
+            await expect(extractedFolder).toBeVisible({ timeout: 20000 });
 
             // Close any dropdown menu that may still be open (Firefox leaves it open after extract)
             // Click on the modal header to close any dropdown and deselect items
             await page.click('#modalFileManager .modal-header', { force: true });
-            await page.waitForTimeout(500);
 
-            // 6. Navigate into the extracted folder to find index.html
-            // Folder items have class "media-library-folder" and data-folder-name attribute
-            const extractedFolder = page.locator('#modalFileManager .media-library-folder[data-folder-name="aaa_web"]');
-
-            // Double-click to navigate into the folder
-            await expect(extractedFolder).toBeVisible({ timeout: 5000 });
             await extractedFolder.dblclick();
-            await page.waitForTimeout(500);
-
-            // Wait for index.html to be visible inside the folder
-            await page.waitForFunction(
-                () => {
-                    const items = document.querySelectorAll('#modalFileManager .media-library-item');
-                    return Array.from(items).some(item => item.textContent?.toLowerCase().includes('index.html'));
-                },
-                undefined,
-                { timeout: 15000 },
-            );
 
             // Find and select index.html
             const htmlFile = page
@@ -2439,16 +2392,13 @@ test.describe('Text iDevice', () => {
                 .first();
             await expect(htmlFile).toBeVisible({ timeout: 5000 });
             await htmlFile.click();
-            await page.waitForTimeout(500);
 
-            // 7. Insert HTML file
             const insertBtn = page.locator('#modalFileManager .media-library-insert-btn').first();
             await insertBtn.click();
-            await page.waitForTimeout(500);
 
-            const dialog = page.locator('.tox-dialog');
-            if (await dialog.isVisible())
-                await dialog.locator('.tox-button:not(.tox-button--secondary)').last().click();
+            // The HTML picker inserts the iframe and closes both dialogs itself.
+            await expect(page.locator('#modalFileManager')).toBeHidden();
+            await expect(page.locator('.tox-dialog')).toBeHidden();
             await expect(editorBody.contentFrame().locator('iframe, [data-mce-html]').first()).toBeAttached();
             await block.locator('.btn-save-idevice').click();
             await expect(block).not.toHaveAttribute('mode', 'edition');

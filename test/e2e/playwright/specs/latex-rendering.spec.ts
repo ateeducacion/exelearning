@@ -1130,13 +1130,10 @@ test.describe('LaTeX Rendering', () => {
                 { timeout: 15000 },
             );
 
-            // Open Preview and wait for content using helper
-            // Open Preview and wait for content
             await waitForPreviewContent(page);
             const iframe = getPreviewFrame(page);
-
-            // Additional wait for MathJax to process at runtime
-            await page.waitForTimeout(500);
+            // MathJax loads additional glyph ranges before it finishes both formulas.
+            await expect(iframe.locator('mjx-assistive-mml math').nth(1)).toBeAttached({ timeout: 15000 });
 
             // When addMathJax is enabled, MathJax should render the content at runtime
             const mathRendered = await iframe.locator('body').evaluate(body => {

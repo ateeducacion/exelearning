@@ -38,6 +38,12 @@ opaque iframe from the first interactive preview. Never grant the lesson
    Refresh discards stale generations. Navigation releases document URLs and
    ports. A missing renderer or failed export must never enable trusted execution.
 
+Pinning, unpinning and detaching start a new document at the current lesson
+and anchor. On refresh the editor's newly selected page takes precedence.
+Otherwise the exporter maps the current page ID to its new filename. A deleted
+page falls back to the start. Only reader parameters survive navigation.
+Script state belongs to the old document and is discarded.
+
 The installed PWA still uses `service-worker.js` for the application. Older
 preview registrations are retired by script URL and scope. Load the installed
 app online after installation, then visit the relevant project pages before
@@ -45,6 +51,12 @@ disconnecting. The initial shell cache is incomplete. An opaque frame cannot
 use the editor's worker for arbitrary dynamic requests.
 
 ## Resources and limits
+
+`previewResources.js` resolves known package entries and prepares the HTML
+and CSS for each document. Some activities select an image at run time, so
+each export indexes the images under `content/resources/` and `theme/` once.
+Each page starts with its own copy of this map and adds only its own resources.
+Detached tabs keep their original export until the tab or project closes.
 
 Keep native audio, video and image handles where available. Local seeking
 uses the browser's Blob support. Importing and exporting large archives can

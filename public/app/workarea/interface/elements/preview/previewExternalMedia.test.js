@@ -4,10 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     EXTERNAL_MEDIA_CHILD_PATH,
     addExternalMediaChild,
-    decodeEntry,
     attachPreviewMedia,
     fetchExternalMediaChild,
-    isHtmlEntry,
     loadExternalMediaHost,
 } from './previewExternalMedia.js';
 
@@ -251,42 +249,6 @@ describe('attachPreviewMedia', () => {
             expect(typeof attached.detach).toBe('function');
             expect(() => attached.detach()).not.toThrow();
             expect(panel.childElementCount).toBe(0);
-        });
-    });
-});
-
-describe('snapshot entries', () => {
-    describe('isHtmlEntry', () => {
-        it.each(['index.html', 'html/page.htm', 'page.xhtml', 'HTML/PAGE.HTML'])('accepts %s', path => {
-            expect(isHtmlEntry(path)).toBe(true);
-        });
-
-        it.each(['style.css', 'script.js', 'image.png', 'page.html.bak'])('rejects %s', path => {
-            expect(isHtmlEntry(path)).toBe(false);
-        });
-    });
-
-    describe('decodeEntry', () => {
-        it('leaves missing references unresolved', () => {
-            expect(decodeEntry(null)).toBeNull();
-            expect(decodeEntry(undefined)).toBeNull();
-        });
-
-        it('passes a string through untouched', () => {
-            expect(decodeEntry('<p>ya text</p>')).toBe('<p>ya text</p>');
-        });
-
-        /** Snapshot entries arrive as bytes or as text depending on where they came from. */
-        it('decodes bytes as UTF-8', () => {
-            const bytes = new TextEncoder().encode('<p>café</p>');
-
-            expect(decodeEntry(bytes)).toBe('<p>café</p>');
-        });
-
-        it('decodes an ArrayBuffer, not just a view of one', () => {
-            const bytes = new TextEncoder().encode('<p>café</p>');
-
-            expect(decodeEntry(bytes.buffer)).toBe('<p>café</p>');
         });
     });
 });

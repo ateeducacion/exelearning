@@ -18,20 +18,11 @@
  * is the host bundle's to say (`deferProviderFrames`); nothing else an author wrote changes.
  */
 
+import { decodeEntry, isHtmlEntry } from './previewResources.js';
+
 const DIST_PATH = '/app/common/exe_external_media/dist/';
 const CHILD_FILE = 'exe-external-media-child.min.js';
 const HOST_FILE = 'exe-external-media-host.min.js';
-
-/** Whether a snapshot entry is an HTML document, by path. */
-export function isHtmlEntry(path) {
-    return /\.x?html?$/i.test(path);
-}
-
-/** A snapshot entry as text: entries arrive as strings or as bytes, depending on the transport. */
-export function decodeEntry(content) {
-    if (content == null) return null;
-    return typeof content === 'string' ? content : new TextDecoder().decode(content);
-}
 
 /** Where the child lives in a snapshot. */
 export const EXTERNAL_MEDIA_CHILD_PATH = `libs/${CHILD_FILE}`;

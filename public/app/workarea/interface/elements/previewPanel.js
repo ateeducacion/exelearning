@@ -5,34 +5,30 @@
  */
 
 import { createReportingPreviewContentPolicy, shouldInvalidatePreview } from '../../../utils/previewContentPolicy.js';
+import { escapeHtml } from '../../project/missingAssetsNotice.js';
 import { cancelPreviewDocument, loadPreviewDocument, PREVIEW_SANDBOX } from './preview/previewDocument.js';
 import {
-    addExternalMediaChild,
+    collectImages,
     decodeEntry,
+    inlineResources,
+    isHtmlEntry,
+    packageEntry,
+    replacePdfEmbedsWithLinks,
+} from './preview/previewResources.js';
+import {
+    addExternalMediaChild,
     attachPreviewMedia,
     fetchExternalMediaChild,
-    isHtmlEntry,
     loadExternalMediaHost,
 } from './preview/previewExternalMedia.js';
 
 // Use global AppLogger for debug-controlled logging
 const Logger = window.AppLogger || console;
 
-// Types for packaged resources.
-const PREVIEW_MIME_TYPES = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml',
-    webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', bmp: 'image/bmp',
-    woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
-    eot: 'application/vnd.ms-fontobject', css: 'text/css', json: 'application/json', js: 'text/javascript', mjs: 'text/javascript',
-    html: 'text/html', htm: 'text/html', glb: 'model/gltf-binary', stl: 'model/stl',
-    mp3: 'audio/mpeg', mp4: 'video/mp4', m4v: 'video/mp4', m4a: 'audio/mp4', webm: 'video/webm',
-    ogg: 'audio/ogg', oga: 'audio/ogg', ogv: 'video/ogg', wav: 'audio/wav', vtt: 'text/vtt',
-};
-
 // A data: page and a blob: viewer cannot resolve relative paths to installed resources.
-function installedResource(path) {
+function installedRoot() {
     const base = (window.eXeLearning?.app?.getBasePath?.() || '') + '/';
-    return new URL(base + path, window.location.origin).href;
+    return new URL(base, window.location.origin).href;
 }
 
 function isCustomTheme(theme) {
@@ -264,9 +260,9 @@ export default class PreviewPanelManager {
 
             // Handle document open requests from the inlined preview iframe
             if (event.data?.type === 'exe-blob-open-document' && typeof event.data.href === 'string') {
-                const targetPath = this._packageEntry(event.data.href, page?.path)?.path;
-                const fileContent = targetPath && Object.hasOwn(files, targetPath) && files[targetPath];
-                if (fileContent) {
+                const entry = packageEntry(files, event.data.href, page?.path);
+                if (entry?.content) {
+                    const { path: targetPath, content: fileContent } = entry;
                     // Browsers require activation on the opening tab. Desktop delegates local windows to the editor.
                     const opener = location.protocol === 'app:' ? window : host;
                     const bytes = fileContent instanceof Blob ? fileContent : fileContent instanceof ArrayBuffer
@@ -306,7 +302,7 @@ export default class PreviewPanelManager {
                         const pdfBlobUrl = URL.createObjectURL(blob);
                         const rawName = targetPath.split('/').pop() || 'document.pdf';
                         const fileName = rawName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                        const bp = installedResource('');
+                        const bp = installedRoot();
                         const wrapperHtml = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
                             '<title>' + fileName + '</title>' +
                             '<style>' +
@@ -404,7 +400,7 @@ export default class PreviewPanelManager {
                         setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
                     }
                 } else {
-                    Logger.warn(`[PreviewPanel] Document not found in files: ${targetPath}`);
+                    Logger.warn(`[PreviewPanel] Document not found in files: ${event.data.href}`);
                 }
                 return;
             }
@@ -416,8 +412,8 @@ export default class PreviewPanelManager {
                     viewer.page = { ...page, url: new URL(href, page.url ?? 'https://preview.invalid/') };
                     return;
                 }
-                const entry = this._packageEntry(href, page?.path);
-                if (entry) this._loadInlinedPage(entry, viewer);
+                const entry = packageEntry(files, href, page?.path);
+                if (entry) this._loadInlinedPage({ path: entry.path, url: entry.url }, viewer);
             }
         };
         window.addEventListener('message', this._previewMessage, { signal });
@@ -634,7 +630,7 @@ export default class PreviewPanelManager {
             const { pagePaths = new Map() } = result;
             const selection = eXeLearning.app.project.structure?.getSelectNodeNavId?.();
             const page = refreshedPage(this._preview, selection, pagePaths);
-            this._preview = { files, pagePaths, selection };
+            this._preview = { files, pagePaths, selection, ...collectImages(files) };
             this._updateActiveContentIndicator(result.activeContentReport);
             this._loadInlinedPage(page && Object.hasOwn(files, page.path) ? page : undefined);
         } catch (error) {
@@ -751,17 +747,11 @@ export default class PreviewPanelManager {
         }
 
         viewer.page = position;
-        const assets = new Map();
-        html = this._inlineResources(html, files, assets, pagePath);
-        html = this._replacePdfEmbedsWithLinks(html, files, pagePath);
+        const assets = new Map(viewer.assets);
+        html = inlineResources(html, files, assets, pagePath, installedRoot());
+        html = replacePdfEmbedsWithLinks(html, files, pagePath, _('Open the PDF in a new tab'));
         html = this._injectInlinedNavigationHandler(html);
-        const images = [];
-        for (const name of Object.keys(files)) {
-            if (!/^(?:content\/resources|theme)\//.test(name) || !this._inlineMime(name).startsWith('image/')) continue;
-            this._inlineUrl(files[name], name, assets);
-            images.push([name, assets.get(files[name]).index]);
-        }
-        this.injectHtmlToIframe(html, viewer.frame, assets, { page: pagePath, images, url });
+        this.injectHtmlToIframe(html, viewer.frame, assets, { page: pagePath, images: viewer.images, url });
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
     }
@@ -825,242 +815,6 @@ export default class PreviewPanelManager {
         return html + script;
     }
 
-    /** Resolve within the exported package. Never substitute a different file with the same basename. */
-    _packageEntry(ref, page = 'index.html') {
-        if (typeof ref !== 'string' || /^(?:[a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref)) return;
-        try {
-            const url = new URL(ref, 'https://preview.invalid/' + page);
-            if (url.origin === 'https://preview.invalid') return { path: decodeURIComponent(url.pathname.slice(1)), url };
-        } catch {
-            // Invalid escapes do not name a packaged resource.
-        }
-    }
-
-    _findFileContent(files, ref, page) {
-        const path = this._packageEntry(ref, page)?.path;
-        if (path && Object.hasOwn(files, path)) return files[path];
-    }
-
-    /**
-     * Inline CSS and JS resources into HTML.
-     * Replaces <link rel="stylesheet" href="..."> with <style> blocks
-     * and <script src="..."> with inline <script> blocks.
-     * Also converts <img src="..."> and url(...) references inside the inlined CSS
-     * to local URLs when the file is available.
-     * @param {string} html - The HTML content
-     * @param {Object} files - Map of file paths to content
-     * @param {Map} assets - Page-local blobs for an opaque document
-     * @returns {string} HTML with inlined resources
-     */
-    _inlineResources(html, files, assets, page = 'index.html', nested = false) {
-        const local = ref => this._findFileContent(files, ref, page);
-        // A nested frame cannot read a blob URL minted by its opaque parent.
-        if (!nested) {
-            html = html.replace(/(<iframe\b[^>]*?\ssrc=["'])([^"']+)(["'])/gi, (match, prefix, ref, suffix) => {
-                const path = this._packageEntry(ref, page)?.path;
-                if (!path || !isHtmlEntry(path) || !Object.hasOwn(files, path)) return match;
-                if (!assets.has(path)) {
-                    // Render just the requested document of an extracted website, within its own directory.
-                    const root = path.slice(0, path.lastIndexOf('/') + 1);
-                    const child = (requested = path) => {
-                        if (typeof requested !== 'string' || !requested.startsWith(root) ||
-                            !isHtmlEntry(requested) || !Object.hasOwn(files, requested)) return;
-                        const inner = new Map();
-                        const body = this._inlineResources(decodeEntry(files[requested]), files, inner, requested, true);
-                        return { html: body, page: requested, blobs: Array.from(inner.values(), item => item.blob) };
-                    };
-                    assets.set(path, { index: assets.size, child });
-                }
-                return prefix + 'exe-preview-asset:' + assets.get(path).index + suffix;
-            });
-        }
-        // Some iDevices also store URLs in data attributes and escaped JSON.
-        html = html.replace(/(\s(?:href|src|data|data-model-src|data-magnifysrc)=["']|&quot;)((?:\.\.?\/)*content\/resources\/[^"'&<>]+)/gi,
-            (match, prefix, path) => {
-                // JSON iDevices can offer any packaged file for download. Ordinary document links open in the viewer.
-                if (prefix !== '&quot;') {
-                    const mime = this._inlineMime(path);
-                    const embedded = !/^\shref/i.test(prefix);
-                    if (!/^(image|audio|video)\//.test(mime) && !(embedded && /^(text\/html|model\/)/.test(mime))) return match;
-                }
-                const file = local(path);
-                return file ? prefix + this._inlineUrl(file, path, assets) : match;
-            },
-        );
-        html = html.replace(
-            /(data-idevice-path="((?:\.\.?\/)*idevices\/[\w-]+\/)"[^>]*?data-idevice-template=")([\w.-]+\.html)"/gi,
-            (match, prefix, dir, file) => {
-                const template = decodeEntry(local(dir + file));
-                if (!template) return match;
-                return prefix + this.escapeHtml(template).replace(/"/g, '&quot;') + '"';
-            },
-        );
-        // Games build icon URLs at runtime. Only installed iDevices have a public directory.
-        html = html.replace(/data-idevice-path="(?:\.\.?\/)*idevices\/([\w-]+)\/"/gi,
-            (_, name) => 'data-idevice-path="' + installedResource('files/perm/idevices/base/' + name + '/export/') + '"',
-        );
-
-        // Inline styles resolve against the document. Linked sheets have their own directory.
-        html = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|\sstyle\s*=\s*(["']).*?\1/gis,
-            (style, quote) => this._inlineCssUrls(style, page, files, assets, quote === '"' ? "'" : '"'),
-        );
-
-        // Inline CSS: <link rel="stylesheet" href="path"> (any attribute order)
-        html = html.replace(
-            /<link\s+(?=[^>]*rel=["']stylesheet["'])(?=[^>]*href=["']([^"']+)["'])[^>]*\/?>/gi,
-            (match, href) => {
-                let content = decodeEntry(local(href));
-                if (content) {
-                    content = this._inlineCssUrls(content, this._packageEntry(href, page)?.path, files, assets);
-                    const escaped = content.replace(/<\/style/gi, '<\\/style');
-                    const safeHref = href.replace(/\*\//g, '* /');
-                    return `<style>/* ${safeHref} */\n${escaped}</style>`;
-                }
-                return match;
-            },
-        );
-
-        // Inline JS: <script src="path"> </script> (note: space inside tag is common)
-        html = html.replace(
-            /<script\s+[^>]*src=["']([^"']+)["'][^>]*>[^<]*<\/script>/gi,
-            (match, src) => {
-                // MathJax locates its own extensions and glyph ranges relative to its script.
-                if (/^(?:\.\.?\/)*libs\/exe_math\/tex-mml-svg\.js$/i.test(src)) {
-                    return '<script src="' + installedResource('app/common/exe_math/tex-mml-svg.js') + '"></script>';
-                }
-                // An opaque document cannot fetch the export manifest's relative paths.
-                if (src.endsWith('libs/exe_elpx_download/exe_elpx_download.js')) {
-                    return "<script>window.downloadElpx = () => parent.postMessage({type:'exe-download-elpx'},'*');</script>";
-                }
-                let content = decodeEntry(local(src));
-                if (content) {
-                    if (/^(?:\.\.?\/)*libs\/common\.js$/i.test(src)) {
-                        content = 'window.MATHJAX_BASE_PATH=' + JSON.stringify(installedResource('app/common/exe_math')) + ';\n' + content;
-                    }
-                    // Relative imports have no directory in a data document. Resolve packaged module siblings.
-                    const module = /\stype=["']module["']/i.test(match);
-                    if (module) {
-                        const dir = src.slice(0, src.lastIndexOf('/') + 1);
-                        content = content.replace(/(\b(?:from|import)\s*(?:\(\s*)?["'])\.\/([\w.-]+\.m?js)(["'])/g, (original, prefix, name, suffix) => {
-                            const file = local(dir + name);
-                            return file ? prefix + this._inlineUrl(file, name, assets) + suffix : original;
-                        });
-                    }
-                    // Escape </script> inside JS to prevent premature tag closing
-                    const escaped = content.replace(/<\/script/gi, '<\\/script');
-                    const safeSrc = src.replace(/\*\//g, '* /');
-                    return `<script${module ? ' type="module"' : ''}>/* ${safeSrc} */\n${escaped}</script>`;
-                }
-                return match;
-            },
-        );
-
-        // Only exact, literal package references can be resolved before execution.
-        html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => script.replace(
-            /(\b(?:fetch|import)\s*\(\s*)(["'])([^"'\s]+)\2(?=\s*[,)])/g,
-            (match, prefix, quote, ref) => {
-                const file = local(ref);
-                return file ? prefix + quote + this._inlineUrl(file, ref, assets) + quote : match;
-            },
-        ));
-
-        // Inline images: <img src="path">
-        html = html.replace(
-            /(<img\s+[^>]*src=["'])([^"']+)(["'][^>]*>)/gi,
-            (match, prefix, src, suffix) => {
-                // Skip data URIs and blob URLs
-                if (src.startsWith('data:') || src.startsWith('blob:')) return match;
-                const content = local(src);
-                if (content && (content instanceof ArrayBuffer || content instanceof Uint8Array || content instanceof Blob)) {
-                    return `${prefix}${this._inlineUrl(content, src, assets)}${suffix}`;
-                }
-                return match;
-            },
-        );
-
-        // Inline local media: <video|audio|source|track src="path"> and <video poster="path">.
-        // A tag may carry both src and poster, so the attributes are rewritten inside the tag.
-        html = html.replace(/<(?:video|audio|source|track)\b[^>]*>/gi, tag =>
-            tag.replace(/(\s(?:src|poster)=["'])([^"']+)(["'])/gi, (match, prefix, src, suffix) => {
-                if (/^(data:|blob:|[a-z][a-z0-9+.-]*:\/\/)/i.test(src)) return match;
-                const content = local(src);
-                if (!(content instanceof ArrayBuffer || content instanceof Uint8Array || content instanceof Blob)) return match;
-                return `${prefix}${this._inlineUrl(content, src, assets)}${suffix}`;
-            }),
-        );
-
-        return html;
-    }
-
-    /**
-     * Rewrite relative url(...) references in an inlined stylesheet to blob URLs.
-     * Once the CSS sits inside an opaque document, a reference such as the theme's
-     * url(img/icons.png) can no longer resolve against the stylesheet's folder.
-     * Absolute, external, data:, blob: and fragment references, and files missing
-     * from the map, are left untouched.
-     * @param {string} css - Stylesheet content
-     * @param {string} cssPath - Stylesheet path inside the export (e.g. 'theme/style.css')
-     * @param {Object} files - Map of file paths to content
-     * @param {Map} assets - Page-local blobs
-     * @param {string} [quote] - Quote character around the URL (`'` inside a style attribute)
-     * @returns {string} CSS with resolvable references replaced by URL placeholders
-     */
-    _inlineCssUrls(css, cssPath, files, assets, quote = '"') {
-        const baseDir = cssPath.substring(0, cssPath.lastIndexOf('/') + 1);
-        return css.replace(/url\(\s*(["']?)([^"')]+?)\1\s*\)/gi, (match, _quote, ref) => {
-            if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(ref)) return match;
-            const path = this._packageEntry(baseDir + ref)?.path;
-            const content = path && Object.hasOwn(files, path) && files[path];
-            return content ? `url(${quote}${this._inlineUrl(content, path, assets)}${quote})` : match;
-        });
-    }
-
-    // A native media Blob keeps its backing store through structured clone.
-    _inlineUrl(content, path, assets) {
-        if (!assets.has(content)) {
-            const type = this._inlineMime(path);
-            let blob = content instanceof Blob ? content : new Blob([content], { type });
-            if (type.startsWith('image/') && blob.type !== type) blob = blob.slice(0, blob.size, type);
-            assets.set(content, { index: assets.size, blob });
-        }
-        return 'exe-preview-asset:' + assets.get(content).index;
-    }
-
-    _inlineMime(path) {
-        return PREVIEW_MIME_TYPES[path.split(/[?#]/)[0].split('.').pop().toLowerCase()] || 'application/octet-stream';
-    }
-
-    // PDF.js runs in its own trusted tab. Only rewrite PDFs present in this export.
-    _replacePdfEmbedsWithLinks(html, files, page) {
-        const replace = (original, _pre, _q, src) => {
-            if (!this._findFileContent(files, src, page)) return original;
-            const rawName = src.split('/').pop()?.split(/[?#]/)[0] || 'document.pdf';
-            let name = rawName;
-            try {
-                name = decodeURIComponent(rawName);
-            } catch {
-                name = rawName;
-            }
-            return (
-                `<p class="exe-preview-pdf-link"><a href="${this.escapeHtml(src)}">` +
-                `${this.escapeHtml(_('Open the PDF in a new tab'))}: ${this.escapeHtml(name)}</a></p>`
-            );
-        };
-        html = html.replace(
-            /<object([^>]*?)data=(["'])([^"']*\.pdf(?:[?#][^"']*)?)\2([^>]*)>[\s\S]*?<\/object>/gi,
-            replace,
-        );
-        html = html.replace(
-            /<embed([^>]*?)src=(["'])([^"']*\.pdf(?:[?#][^"']*)?)\2([^>]*?)\/?>/gi,
-            replace,
-        );
-        html = html.replace(
-            /<iframe([^>]*?)src=(["'])([^"']*\.pdf(?:[?#][^"']*)?)\2([^>]*)>[\s\S]*?<\/iframe>/gi,
-            replace,
-        );
-        return html;
-    }
-
     /** The outer window is trusted. Only its sandboxed frame receives author markup. */
     extractToNewTab() {
         if (!this._preview) return;
@@ -1068,7 +822,7 @@ export default class PreviewPanelManager {
         const win = window.open(desktop ? '/app/preview.html' : '', '_blank');
         if (!win) return;
         // Capture at the click, not when the detached shell eventually signals readiness.
-        const tab = { files: this._preview.files, page: this._preview.page };
+        const tab = { ...this._preview };
         this._inlinedTabs.set(win, tab);
         if (!desktop && navigator.onLine === false) {
             win.opener = null;
@@ -1184,23 +938,12 @@ export default class PreviewPanelManager {
             <body>
                 <div class="error">
                     <h2>Preview Error</h2>
-                    <p>${this.escapeHtml(message)}</p>
+                    <p>${escapeHtml(message)}</p>
                 </div>
             </body>
             </html>
         `;
         this.injectHtmlToIframe(errorHtml, undefined, new Map());
-    }
-
-    /**
-     * Escape HTML special characters
-     * @param {string} text - Text to escape
-     * @returns {string} Escaped text
-     */
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
     }
 
     /**

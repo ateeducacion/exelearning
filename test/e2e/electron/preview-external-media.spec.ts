@@ -13,9 +13,7 @@ import {
 /**
  * External and interactive video in the desktop app's isolated preview.
  *
- * Enabled, the preview is a snapshot the main process serves on `preview://{id}`, sandboxed
- * without an origin (preview-scheme.spec.ts). No provider's player works in there, so the
- * snapshot carries the shared external-media child and the editor page (`app://localhost`)
+ * The opaque frame contains the shared child. The editor page (app://localhost)
  * is its host. The video plays in place for an ordinary embed. The Interactive Video
  * iDevice uses a separate panel so its questions remain visible in the course.
  *
@@ -31,7 +29,7 @@ const LIVE = process.env.EXE_LIVE_PROVIDERS === '1';
 const EMBED = 'M7lc1UVf-VE';
 const VIDEO = 'aqz-KE-bpKQ';
 
-/** An embed as an author pastes one, and a script: what makes the editor offer isolation. */
+/** An authored embed and a marker for script execution. */
 const TEXT_HTML = `
 <div id="media-content">
 <script>document.body.setAttribute('data-marker', 'ran');</script>
@@ -58,11 +56,7 @@ test.beforeAll(async () => {
     await page.waitForFunction(() => Boolean((window as any).eXeLearning?.app?.project?._yjsBridge), undefined, {
         timeout: 60_000,
     });
-    await page
-        .waitForFunction(() => !document.querySelector('#load-screen-main, .load-screen:not(.hidden)'), undefined, {
-            timeout: 60_000,
-        })
-        .catch(() => {});
+    await page.locator('#head-bottom-preview').waitFor({ state: 'visible', timeout: 60_000 });
 
     // One page: the pasted embed, and the stored interactive video, whose single-choice
     // question ("1+1 =") is at its fifth second.
@@ -94,19 +88,15 @@ test.afterAll(async () => {
     await app.close();
 });
 
-/** Open the preview, switch it to the isolated snapshot on `preview://`, and start the video. */
+/** Open the isolated preview and start the interactive video. */
 async function isolateAndStart(): Promise<void> {
     await page.locator('#head-bottom-preview').click();
     await expect(page.locator('#previewsidenav')).toHaveClass(/active/);
     const warning = page.locator('#preview-active-content-button');
     await expect(warning).toBeVisible({ timeout: 60_000 });
-    await warning.click();
-    // By its role in the dialog, not its label: the desktop app speaks the system's language.
-    await page.locator('#modalConfirm button.confirm').click();
-    await expect(warning).toHaveAttribute('aria-pressed', 'true');
-    await expect
-        .poll(async () => (await page.locator('#preview-iframe').getAttribute('src')) ?? '')
-        .toMatch(/^preview:\/\/[0-9a-f]{32}\/index\.html$/);
+    await expect(warning).not.toHaveAttribute('aria-pressed');
+    await expect(page.locator('#preview-iframe')).toHaveAttribute('src', /^data:text\/html/);
+    await expect(page.locator('#preview-iframe')).not.toHaveAttribute('sandbox', /allow-same-origin/);
     await expect.poll(() => preview().locator('body').getAttribute('data-marker'), { timeout: 30_000 }).toBe('ran');
 
     // In the snapshot nothing is a provider's frame, and the editor page shows no player.
@@ -122,6 +112,7 @@ async function isolateAndStart(): Promise<void> {
                 .evaluate(() => typeof (window as any).$interactivevideo.player?.playVideo),
         )
         .toBe('function');
+    await expect(preview().locator('script[src*="youtube.com/iframe_api"]')).toHaveCount(0);
     await video().locator('#start-link').click();
     await expect(page.locator(PLAYER)).toHaveCount(1);
     expect(await page.evaluate(() => window.origin)).toBe('app://localhost');
@@ -134,7 +125,7 @@ test('the editor keeps embeds in place and interactive video questions visible',
     await page.route('https://www.youtube.com/iframe_api', route =>
         route.fulfill({ contentType: 'text/javascript', body: '' }),
     );
-    // The embed as authored, which the default preview frames before isolation is enabled.
+    // Avoid loading a live player in the authoring area.
     await page.route('https://www.youtube.com/embed/**', route =>
         route.fulfill({ contentType: 'text/html; charset=utf-8', body: 'inline embed' }),
     );

@@ -751,6 +751,22 @@ describe('trueorfalse iDevice export', () => {
     });
   });
 
+  it.each([false, true])('requests icons only for questions with hints (slider %s)', showSlider => {
+    const html = $trueorfalse.generateTrueFalseQuizHtml({
+      id: 'quiz',
+      showSlider,
+      idevicePath: 'icons/',
+      msgs: { msgSuggestion: 'Hint' },
+      questionsGame: [{ suggestion: '  ' }, { suggestion: 'Look closer' }],
+    });
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    const questions = container.querySelectorAll('.TOFP-QuestionDiv');
+    expect(questions[0].querySelector('.TOFP-ShowSuggestion')).toBeNull();
+    expect(questions[1].querySelector('img').getAttribute('src')).toBe('icons/tofshowsuggestion.png');
+    expect(questions[1].querySelector('.TOFP-Suggestion').textContent).toBe('Look closer');
+  });
+
   describe('createInterfaceTrueOrFalse', () => {
     const options = () => ({
       id: 'tof-1',

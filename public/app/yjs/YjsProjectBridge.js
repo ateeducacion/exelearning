@@ -4067,6 +4067,14 @@ class YjsProjectBridge {
       return;
     }
 
+    // A background export has no one to answer the install prompt. Keep the
+    // package files in this frame's resource cache, outside the installed themes.
+    if (eXeLearning.app.runtimeConfig?.embeddingConfig?.usePackageTheme === true && cachedZip?.['theme/config.xml']) {
+      const theme = this._extractThemeFilesFromZip(cachedZip);
+      await this.resourceFetcher.setUserThemeFiles(themeName, theme.files);
+      return;
+    }
+
     // 1. Check if theme is installed on server (base/site themes)
     const installedThemes = eXeLearning.app.themes?.list?.installed || {};
     if (Object.keys(installedThemes).includes(themeName)) {
@@ -4241,13 +4249,13 @@ class YjsProjectBridge {
   }
 
   /**
-   * Extract theme files from stored ZIP
+   * Extract theme files from a package or a pending installation.
+   * @param {Record<string, Uint8Array>} [zip] - Already extracted entries
    * @returns {{files: Object<string, Uint8Array>, configXml: string|null}|null}
    * @private
    */
-  _extractThemeFilesFromZip() {
+  _extractThemeFilesFromZip(zip = this._pendingThemeZip) {
     try {
-      const zip = this._pendingThemeZip;
       if (!zip) {
         console.error('[YjsProjectBridge] No pending theme ZIP available');
         return null;

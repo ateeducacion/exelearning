@@ -55,6 +55,11 @@ The [bridge](../../../public/app/core/EmbeddingBridge.js) reports
 Block host save and export requests while a configured file has not loaded.
 Keep `OPEN_FILE` responses correlated and report cancellation as an error.
 
+A disposable export frame cannot answer the style installation prompt.
+When a host opts into `usePackageTheme`, the [project bridge](../../../public/app/yjs/YjsProjectBridge.js)
+keeps the permitted package style in memory for that frame. Interactive
+editing retains the installation prompt.
+
 ## Consequences
 
 ### Positive
@@ -77,7 +82,8 @@ delivery still requires separate confirmation from the host's storage layer.
 ## Validation
 
 Run the static regression above and the [bridge tests](../../../public/app/core/EmbeddingBridge.test.js)
-for cancellation, retries, message sources and save bytes.
+for cancellation, retries, message sources and save bytes. Compare the CSS
+and JavaScript in the background export against the original ZIP entries.
 
 ## Follow-up work
 

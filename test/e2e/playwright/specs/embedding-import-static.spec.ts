@@ -1,20 +1,28 @@
 import { expect, test, type Page } from '@playwright/test';
+import { unzipSync } from 'fflate';
+import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 const project = path.resolve(__dirname, '../../../fixtures/really-simple-test-project.elpx');
 
-async function embed(page: Page, initialProjectUrl?: string) {
+const styled = path.resolve(__dirname, '../../../fixtures/basic-example-with-custom-theme.elpx');
+
+async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = false) {
     await page.route('**/host.html', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }));
     await page.route('**/sample.elpx', route => route.fulfill({ path: project }));
+    await page.route('**/styled.elpx', route => route.fulfill({ path: styled }));
     await page.route('**/unavailable.elpx', route => route.fulfill({ status: 503 }));
-    await page.addInitScript(url => {
-        if (window === window.parent) return;
-        (window as any).__EXE_EMBEDDING_CONFIG__ = {
-            initialProjectUrl: url,
-            parentOrigin: location.origin,
-            trustedOrigins: [location.origin],
-        };
-    }, initialProjectUrl);
+    await page.addInitScript(
+        config => {
+            if (window === window.parent) return;
+            (window as any).__EXE_EMBEDDING_CONFIG__ = {
+                ...config,
+                parentOrigin: location.origin,
+                trustedOrigins: [location.origin],
+            };
+        },
+        { initialProjectUrl, usePackageTheme },
+    );
     await page.goto('/host.html');
     await page.evaluate(() => {
         const editor = document.createElement('iframe');
@@ -24,6 +32,13 @@ async function embed(page: Page, initialProjectUrl?: string) {
             if (type?.startsWith('DOCUMENT_LOAD')) {
                 document.body.dataset.load = type;
                 document.body.dataset.imported = String(projectImported);
+            }
+            if (requestId === 'export' && type === 'EXPORT_FILE') {
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(new Blob([bytes]));
+                link.download = 'course.zip';
+                link.click();
+                URL.revokeObjectURL(link.href);
             }
             if (requestId === 'open') document.body.dataset.open = type;
             if (requestId === 'save') {
@@ -73,4 +88,24 @@ test('a failed initial download cannot save an empty replacement', async ({ page
     await requestSave(page);
     await expect(page.locator('body')).toHaveAttribute('data-save', 'REQUEST_SAVE_ERROR');
     await expect(page.locator('body')).toHaveAttribute('data-load', 'DOCUMENT_LOAD_ERROR');
+});
+
+test('a background export includes the package style without installing it', async ({ page }) => {
+    await embed(page, '/styled.elpx', true);
+    await expect(page.locator('body')).toHaveAttribute('data-imported', 'true');
+    const download = page.waitForEvent('download');
+    await page.evaluate(() => {
+        document
+            .querySelector('iframe')!
+            .contentWindow!.postMessage(
+                { type: 'REQUEST_EXPORT', requestId: 'export', data: { format: 'html5' } },
+                location.origin,
+            );
+    });
+    const output = unzipSync(readFileSync(await (await download).path()));
+    const input = unzipSync(readFileSync(styled));
+    for (const name of ['theme/content.css', 'theme/default.js']) {
+        expect(output[name]).toBeDefined();
+        expect(output[name]).toEqual(input[name]);
+    }
 });

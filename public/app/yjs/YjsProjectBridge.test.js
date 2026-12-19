@@ -1169,6 +1169,35 @@ describe('YjsProjectBridge', () => {
       await bridge.initialize(123, 'test-token');
     });
 
+    it('uses the package style in a background export without installing it', async () => {
+      const setUserThemeFiles = mock(async () => {});
+      const setUserTheme = mock(async () => {});
+      bridge.resourceFetcher = { setUserThemeFiles };
+      bridge.resourceCache = { setUserTheme };
+      bridge._showThemeImportModal = mock(() => {});
+      global.eXeLearning = {
+        app: {
+          runtimeConfig: { embeddingConfig: { usePackageTheme: true } },
+          themes: { list: { installed: {} }, selectTheme: mock(() => {}) },
+        },
+        config: { userStyles: 1 },
+      };
+      const config = new TextEncoder().encode('<theme/>');
+      const script = new Uint8Array([1, 2]);
+      const zip = { 'theme/config.xml': config, 'theme/style.js': script, 'content.xml': new Uint8Array() };
+
+      await bridge._checkAndImportTheme('custom-theme', null, zip);
+      expect(setUserThemeFiles).toHaveBeenCalledWith('custom-theme', { 'config.xml': config, 'style.js': script });
+      expect(bridge._showThemeImportModal).not.toHaveBeenCalled();
+      expect(setUserTheme).not.toHaveBeenCalled();
+      expect(global.eXeLearning.app.themes.selectTheme).not.toHaveBeenCalled();
+
+      global.eXeLearning.config.userStyles = 0;
+      await bridge._checkAndImportTheme('blocked', null, zip);
+      expect(setUserThemeFiles).toHaveBeenCalledTimes(1);
+      expect(global.eXeLearning.app.themes.selectTheme).toHaveBeenCalledWith('blocked', true);
+    });
+
     it('should select installed theme when available', async () => {
       // Setup mock for installed themes
       const mockSelectTheme = mock(() => Promise.resolve());

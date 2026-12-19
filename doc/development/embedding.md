@@ -80,6 +80,7 @@ Set `window.__EXE_EMBEDDING_CONFIG__` on the **iframe's** `contentWindow` before
 |-----|------|---------|-------------|
 | `basePath` | `string` | `'.'` | Base URL for static files. Overrides auto-detection. |
 | `initialProjectUrl` | `string` | unset | Load an existing package at startup. Wait for explicit import confirmation before replacing it. |
+| `usePackageTheme` | `boolean` | `false` | In a disposable export iframe, use the bundled style without asking to install it. The site's theme policy still applies. |
 | `parentOrigin` | `string` | `null` | Origin of the parent window (used for initial response). |
 | `trustedOrigins` | `string[]` | `[]` | Allowed message origins. Empty = accept all. |
 | `locale` | `string` | auto | Override locale (e.g., `'es'`, `'en'`). Takes precedence over the user's saved language preference on every load, so a language change made in the editor is not kept across reloads while the host keeps passing `locale`. |
@@ -143,6 +144,12 @@ window.addEventListener('message', (event) => {
     }
 });
 ```
+
+For a background export, create a fresh iframe with `initialProjectUrl` and
+`usePackageTheme: true`. The editor reads the style from the imported package
+into the frame's resource cache without installing it in the user's library.
+Remove the iframe after the export or a load error. Leave this option off
+during interactive editing so the author can choose whether to install the style.
 
 ### Typical Lifecycle
 

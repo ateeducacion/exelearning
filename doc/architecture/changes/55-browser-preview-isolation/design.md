@@ -6,7 +6,7 @@ date: 2026-12-17
 authors: ["https://github.com/ateeducacion/exelearning/pull/55"]
 reviewers: []
 implementation_prs: [55]
-related_adrs: [ADR-55-01, ADR-55-02, ADR-55-03]
+related_adrs: [ADR-55-01, ADR-55-02, ADR-55-03, ADR-55-04]
 supersedes: []
 superseded_by: []
 ai_assistance:
@@ -39,6 +39,11 @@ The embedded editors in [WordPress](https://github.com/ateeducacion/wp-exelearni
 same local path as the web, static, PWA and Electron editors. The packaged
 desktop test used the browser renderer before the main-process transport was
 removed. The editor needs no host endpoint for temporary previews.
+
+[Procomún](https://github.com/INTEF-Proyectos/procomun/pull/317) uses the same
+local preview. Editing or exporting an existing file requires
+[confirmation of its import](../../adr/ADR-55-04-confirm-embedded-imports-before-saving.md).
+Viewing a published package requires no editor.
 
 For publication, WordPress and Omeka S vendor the namespace-isolated
 [AssetResponse helper](https://github.com/ateeducacion/exelearning-content-delivery/pull/2).

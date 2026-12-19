@@ -34,7 +34,8 @@ The embedded static editor communicates with its parent window via a `postMessag
 
 ## Quick Start
 
-Minimal HTML to embed the editor:
+For a same-origin installation, inject this configuration into the editor's
+HTML before the editor starts.
 
 ```html
 <script>
@@ -49,7 +50,11 @@ window.__EXE_EMBEDDING_CONFIG__ = {
     },
 };
 </script>
+```
 
+In the host page, check the sending frame and origin before acting on a message.
+
+```html
 <iframe
     id="exe-editor"
     src="/path/to/exelearning/static/index.html"
@@ -57,7 +62,9 @@ window.__EXE_EMBEDDING_CONFIG__ = {
 ></iframe>
 
 <script>
+const editor = document.getElementById('exe-editor');
 window.addEventListener('message', (event) => {
+    if (event.source !== editor.contentWindow || event.origin !== location.origin) return;
     if (event.data?.type === 'EXELEARNING_READY') {
         console.log('Editor ready!', event.data.version);
     }
@@ -72,6 +79,7 @@ Set `window.__EXE_EMBEDDING_CONFIG__` on the **iframe's** `contentWindow` before
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `basePath` | `string` | `'.'` | Base URL for static files. Overrides auto-detection. |
+| `initialProjectUrl` | `string` | unset | Load an existing package at startup. Wait for explicit import confirmation before replacing it. |
 | `parentOrigin` | `string` | `null` | Origin of the parent window (used for initial response). |
 | `trustedOrigins` | `string[]` | `[]` | Allowed message origins. Empty = accept all. |
 | `locale` | `string` | auto | Override locale (e.g., `'es'`, `'en'`). Takes precedence over the user's saved language preference on every load, so a language change made in the editor is not kept across reloads while the host keeps passing `locale`. |
@@ -114,19 +122,24 @@ window.addEventListener('message', (event) => {
 
 ### Stage 2: `DOCUMENT_LOADED`
 
-Fires when the project document is fully loaded and ready for interaction. After this event, the parent can safely call `REQUEST_SAVE`, `REQUEST_EXPORT`, `GET_STATE`, and `GET_PROJECT_INFO`.
+If the host supplies `initialProjectUrl`, enable save and export only when
+`projectImported === true`. An older editor may omit this field even when
+the requested file failed to load. Keep the original file in that case.
+
+Without a startup file the editor announces `DOCUMENT_LOADED` with
+`projectImported: false`. A host can start a new project or send `OPEN_FILE`
+and await its matching `OPEN_FILE_SUCCESS` before editing an existing file.
 
 ```javascript
-// From within the iframe (editor code):
-window.eXeLearning.documentReady.then(() => {
-    // Project document is fully loaded, all operations available
-});
-
-// From the parent window (LMS plugin):
+// Same-origin host opening an existing project through initialProjectUrl.
 window.addEventListener('message', (event) => {
-    if (event.data?.type === 'DOCUMENT_LOADED') {
-        const { projectId, isDirty, pageCount } = event.data;
-        // Document is ready — enable save/export buttons, query state, etc.
+    if (event.source !== editor.contentWindow || event.origin !== location.origin) return;
+    const message = event.data;
+    if (message?.type === 'DOCUMENT_LOAD_ERROR') {
+        showImportError();
+    } else if (message?.type === 'DOCUMENT_LOADED') {
+        if (message.projectImported === true) enableSaveAndExport();
+        else showImportError();
     }
 });
 ```
@@ -137,7 +150,7 @@ window.addEventListener('message', (event) => {
 1. Editor loads in iframe
 2. EXELEARNING_READY fires → parent can send OPEN_FILE, CONFIGURE
 3. Project document loads (Yjs, IndexedDB, structure)
-4. DOCUMENT_LOADED fires → parent can use REQUEST_SAVE, GET_STATE, etc.
+4. DOCUMENT_LOADED reports the import result, or DOCUMENT_LOAD_ERROR reports failure
 ```
 
 ## postMessage Protocol
@@ -169,21 +182,30 @@ Sent when the editor infrastructure is initialized (Stage 1). The project docume
 
 #### `DOCUMENT_LOADED` (editor -> parent)
 
-Sent when the project document is fully loaded and ready for interaction (Stage 2). After receiving this, the parent can safely call `REQUEST_SAVE`, `REQUEST_EXPORT`, `GET_STATE`, etc.
+Sent when the document is ready (Stage 2). Check the import result before replacing a stored project.
 
 ```javascript
 // Received by parent:
 {
     type: 'DOCUMENT_LOADED',
+    projectImported: true,
     projectId: 'uuid-...',
     isDirty: false,
     pageCount: 5
 }
 ```
 
+#### `DOCUMENT_LOAD_ERROR` (editor -> parent)
+
+A configured project could not be downloaded or imported, or the user cancelled
+the import. The message carries a generic error without the project URL.
+The editor rejects `REQUEST_SAVE` and `REQUEST_EXPORT` until an import succeeds.
+A host can reload the editor to retry or send `OPEN_FILE` with the intended file.
+
 #### `OPEN_FILE` (parent -> editor)
 
-Open a `.elpx` file from bytes.
+Open a `.elpx` file from bytes. Cancellation and ZIP limit rejections return
+`OPEN_FILE_ERROR` with the same `requestId`. Keep the previous project identity.
 
 ```javascript
 // Send to editor:
@@ -227,7 +249,9 @@ iframe.contentWindow.postMessage({
 
 Sending `SAVE_FILE` completes the embedded save. The editor marks the open
 document clean and emits `PROJECT_SAVED`. The next edit emits `PROJECT_DIRTY`
-again. `REQUEST_SAVE_ERROR` leaves the document dirty.
+again. `REQUEST_SAVE_ERROR` leaves the document dirty. The host must wait for
+its own storage operation to succeed before closing the editor. If storage
+fails, keep the editor open, warn about unsaved changes and allow a retry.
 
 #### `REQUEST_EXPORT` (parent -> editor)
 

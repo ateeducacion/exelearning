@@ -15,6 +15,8 @@ Read `public/app/core/RuntimeConfig.js`, `Capabilities.js`, `EmbeddingBridge.js`
 - Inspect actual origin/source validation and trusted-origin setup before claiming messages are authenticated.
   An empty trusted-origin list currently has permissive semantics; documentation must not claim an
   unconditional origin restriction. Treat any security-contract change as a separate implementation decision.
+- Distinguish blank startup from a failed `initialProjectUrl`. Check `projectImported` on
+  `DOCUMENT_LOADED`, handle `DOCUMENT_LOAD_ERROR` and preserve correlated `OPEN_FILE` replies.
 - Preserve explicit save state, cancellation, failed import recovery and unsaved-change warnings. A host
   request finishing is not proof the package was stored; report the actual bridge outcome.
 - Keep the static resource manifest, bundles, service worker and path/base URL handling consistent.

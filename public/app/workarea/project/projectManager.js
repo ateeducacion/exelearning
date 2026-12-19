@@ -663,6 +663,7 @@ export default class projectManager {
             // Import cancelled/rejected (over-limit archive or declined
             // confirmation): the project is unchanged, so skip the save. #2198
             const importCancelled = isImportCancelled(stats);
+            if (!fromUrlParam && stats && !importCancelled) this.embeddedProjectLoaded = true;
 
             // Save to server so other users can access the document
             if (!importCancelled) {

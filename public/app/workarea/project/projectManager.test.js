@@ -1331,7 +1331,18 @@ describe('ProjectManager', () => {
 
             expect(global.fetch).toHaveBeenCalledTimes(1);
             expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledTimes(1);
+            expect(projectManager.embeddedProjectLoaded).toBe(true);
             expect(window.__exeInitialProjectImported).toBe('https://cdn.example.com/course.elpx');
+        });
+
+        it('a rejected initial import leaves the embedded editor without a loaded project', async () => {
+            projectManager.app.runtimeConfig = { embeddingConfig: { initialProjectUrl: '/course.elpx' } };
+            global.fetch = vi.fn().mockResolvedValue(new Response('sample'));
+            projectManager.importFromElpxViaYjs.mockResolvedValue({ cancelled: true, error: 'zip-limit' });
+            await projectManager.checkAndImportElp();
+            expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledOnce();
+            expect(projectManager.embeddedProjectLoaded).not.toBe(true);
+            expect(projectManager._yjsBridge.documentManager.saveToServer).not.toHaveBeenCalled();
         });
 
         it('imports from URL param, prefixes basePath and executes cleanup', async () => {
@@ -1396,6 +1407,7 @@ describe('ProjectManager', () => {
 
             await projectManager.checkAndImportElp();
 
+            expect(projectManager.embeddedProjectLoaded).not.toBe(true);
             expect(projectManager.app.modals.loader.hide).toHaveBeenCalled();
             expect(projectManager.app.modals.alert.show).toHaveBeenCalledWith(
                 expect.objectContaining({

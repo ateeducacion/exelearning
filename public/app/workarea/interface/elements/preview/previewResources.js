@@ -221,7 +221,7 @@ function inlineUrl(content, path, assets) {
     return 'exe-preview-asset:' + assets.get(content).index;
 }
 
-function inlineMime(path) {
+export function inlineMime(path) {
     const ext = path.split(/[?#]/)[0].split('.').pop().toLowerCase();
     return Object.hasOwn(PREVIEW_MIME_TYPES, ext) ? PREVIEW_MIME_TYPES[ext] : 'application/octet-stream';
 }

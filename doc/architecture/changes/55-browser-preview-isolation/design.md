@@ -6,7 +6,7 @@ date: 2026-12-17
 authors: ["https://github.com/ateeducacion/exelearning/pull/55"]
 reviewers: []
 implementation_prs: [55]
-related_adrs: [ADR-55-01, ADR-55-02, ADR-55-03, ADR-55-04]
+related_adrs: [ADR-55-01, ADR-55-02, ADR-55-03, ADR-55-04, ADR-55-05]
 supersedes: []
 superseded_by: []
 ai_assistance:
@@ -44,6 +44,10 @@ removed. The editor needs no host endpoint for temporary previews.
 local preview. Editing or exporting an existing file requires
 [confirmation of its import](../../adr/ADR-55-04-confirm-embedded-imports-before-saving.md).
 Viewing a published package requires no editor.
+
+[Optional host modules](../../adr/ADR-55-05-distribute-the-editor-client-and-local-reader.md)
+let Drive, Nextcloud and Omeka share editor requests. Only Drive and
+Omeka Playground need the complete ZIP reader.
 
 For publication, WordPress and Omeka S vendor the namespace-isolated
 [AssetResponse helper](https://github.com/ateeducacion/exelearning-content-delivery/pull/2).

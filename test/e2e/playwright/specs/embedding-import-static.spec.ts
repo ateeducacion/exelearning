@@ -7,7 +7,7 @@ const project = path.resolve(__dirname, '../../../fixtures/really-simple-test-pr
 
 const styled = path.resolve(__dirname, '../../../fixtures/basic-example-with-custom-theme.elpx');
 
-async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = false) {
+async function prepareHost(page: Page, initialProjectUrl?: string, usePackageTheme = false) {
     await page.route('**/host.html', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }));
     await page.route('**/sample.elpx', route => route.fulfill({ path: project }));
     await page.route('**/styled.elpx', route => route.fulfill({ path: styled }));
@@ -27,6 +27,10 @@ async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = f
             hideUI: { saveButton: true },
         },
     );
+}
+
+async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = false) {
+    await prepareHost(page, initialProjectUrl, usePackageTheme);
     await page.evaluate(() => {
         const editor = document.createElement('iframe');
         window.addEventListener('message', event => {
@@ -65,6 +69,39 @@ async function requestSave(page: Page) {
             .contentWindow!.postMessage({ type: 'REQUEST_SAVE', requestId: 'save' }, location.origin);
     });
 }
+
+test('the distributed client opens and confirms a save without loading the optional reader', async ({ page }) => {
+    await prepareHost(page);
+    const requests: string[] = [];
+    page.on('request', request => requests.push(request.url()));
+    const result = await page.evaluate(async () => {
+        const url = '/app/embedding/EmbeddingClient.js';
+        const { EmbeddingClient } = await import(url);
+        const manifest = await (await fetch('/app/embedding/manifest.json')).json();
+        const iframe = document.createElement('iframe');
+        const client = new EmbeddingClient(iframe);
+        try {
+            const ready = client.ready();
+            iframe.src = '/index.html';
+            document.body.append(iframe);
+            const { capabilities } = await ready;
+            const bytes = await (await fetch('/sample.elpx')).arrayBuffer();
+            await client.openFile({ bytes, filename: 'sample.elpx' });
+            const project = await client.requestSave();
+            const clean = await project.confirm();
+            return { manifest, capabilities, clean, size: project.bytes.byteLength };
+        } finally {
+            client.destroy();
+            iframe.remove();
+        }
+    });
+    expect(result.manifest.capabilities).toEqual(result.capabilities);
+    expect(result.manifest.version).toBeTruthy();
+    expect(result.manifest.build).toBeTruthy();
+    expect(result.size).toBeGreaterThan(0);
+    expect(result.clean).toBe(true);
+    expect(requests.some(url => url.includes('package-reader.min.js'))).toBe(false);
+});
 
 test('a blank embedded editor still signals that it can receive OPEN_FILE', async ({ page }) => {
     await embed(page);

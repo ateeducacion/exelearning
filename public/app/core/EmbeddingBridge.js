@@ -20,6 +20,16 @@
 import { applyHideUI } from './ui-visibility.js';
 import { isImportCancelled } from '../workarea/interface/importResult.js';
 
+export const EMBEDDING_CAPABILITIES = Object.freeze([
+    'OPEN_FILE',         // Open .elpx file from bytes
+    'REQUEST_SAVE',      // Get current project as bytes
+    'CONFIRM_SAVE',      // Acknowledge persistence and return STATE
+    'GET_PROJECT_INFO',  // Get project metadata
+    'REQUEST_EXPORT',    // Export project in any format
+    'GET_STATE',         // Get editor state (dirty, page count)
+    'CONFIGURE',         // Runtime UI configuration
+]);
+
 // Use global AppLogger for debug-controlled logging
 const getLogger = () => window.AppLogger || console;
 
@@ -168,15 +178,7 @@ export default class EmbeddingBridge {
      * @returns {string[]}
      */
     getCapabilities() {
-        return [
-            'OPEN_FILE',         // Open .elpx file from bytes
-            'REQUEST_SAVE',      // Get current project as bytes
-            'CONFIRM_SAVE',      // Acknowledge persistence and return STATE
-            'GET_PROJECT_INFO',  // Get project metadata
-            'REQUEST_EXPORT',    // Export project in any format
-            'GET_STATE',         // Get editor state (dirty, page count)
-            'CONFIGURE',         // Runtime UI configuration
-        ];
+        return [...EMBEDDING_CAPABILITIES];
     }
 
     /**

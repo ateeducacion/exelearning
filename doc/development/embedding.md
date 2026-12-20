@@ -160,6 +160,67 @@ during interactive editing so the author can choose whether to install the style
 4. DOCUMENT_LOADED reports the import result, or DOCUMENT_LOAD_ERROR reports failure
 ```
 
+## Optional host modules
+
+The static ZIP includes `app/embedding/manifest.json`. Its `version` and
+`build` identify the editor. Its `capabilities` come from the same list as
+`EXELEARNING_READY`. Verify the downloaded ZIP's checksum separately. Older
+ZIPs can lack this file. Check the actual frame's messages before saving.
+
+### Same-origin editor client
+
+The parent can import `app/embedding/EmbeddingClient.js` without a framework.
+Use it with a trusted editor that has the embedding configuration above.
+Subscribe before navigating the iframe. In this example the host owns
+`frame`, `editorUrl`, `bytes`, `filename` and the storage operation.
+
+```js
+import { EmbeddingClient } from './app/embedding/EmbeddingClient.js';
+
+const editor = new EmbeddingClient(frame);
+const ready = editor.ready();
+frame.src = editorUrl;
+await ready;
+await editor.openFile({ bytes, filename }); // transfers the ArrayBuffer
+
+async function save() {
+    const project = await editor.requestSave();
+    await storeProject(project.bytes); // resolve only on a confirmed write
+    return project.confirm(); // false means keep editing
+}
+```
+
+For a configured `initialProjectUrl`, call `editor.ready('DOCUMENT_LOADED')`
+before navigating instead. Require `projectImported === true` for that
+file. A blank editor can still receive `openFile`. Use `editor.onMessage`
+for shortcuts or dirty events and `editor.destroy()` when closing the frame.
+
+Keep a single write in flight. A timed-out export produced no bytes for
+the host to store. If a write loses its response, check the stored revision
+before retrying. If confirmation times out after a successful write, keep
+the editor open and report that the file was stored. Never retry a write
+automatically. Older bridges without `CONFIRM_SAVE` only report dirty events.
+
+### Local ELPX reader
+
+A host that already has the complete ELPX in memory can import
+`app/embedding/package-reader.min.js`. It exports `readPackage(buffer)`,
+`PREVIEW_SANDBOX` and `renderPackage(frame, input, options)`. Give the frame
+the sandbox before mounting it. Pass the decoded `entries`, the validated
+`indexEntry`, original `bytes` and `filename` as input. The host supplies
+the external-media host and child, an editor asset root and optional
+`teacher` and `retryLabel` settings. Call the returned cleanup function
+before replacing the frame.
+
+The reader checks paths, entry count and byte limits before returning
+binary entries. Audio and video use a reusable `Blob` per entry. Other
+entries are `Uint8Array` values. The host can still download the original
+ELPX or pass it to the editor. Budget for both the original and expanded
+data. Published content can continue using HTTP and range requests
+without this module.
+Rebuild the distributed file with `bun scripts/build-package-reader.ts`
+after changing its source, preview helpers or fflate.
+
 ## postMessage Protocol
 
 All messages follow this structure:

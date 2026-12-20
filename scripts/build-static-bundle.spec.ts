@@ -12,6 +12,7 @@ import {
     parseIdeviceConfig,
     processNjkTemplateContent,
     buildApiParameters,
+    generateEmbeddingManifest,
     generatePwaManifestContent,
     generateServiceWorkerContent,
     appendVersionToUrls,
@@ -32,6 +33,15 @@ import { runInNewContext } from 'node:vm';
 import os from 'os';
 import path from 'path';
 import * as zlib from 'zlib';
+
+it('identifies the editor build and the capabilities used by embedding hosts', () => {
+    const manifest = JSON.parse(generateEmbeddingManifest('v4.1.0', 'abc1234'));
+    expect(manifest).toEqual({
+        version: 'v4.1.0',
+        build: 'abc1234',
+        capabilities: expect.arrayContaining(['OPEN_FILE', 'REQUEST_SAVE', 'CONFIRM_SAVE']),
+    });
+});
 
 // =============================================================================
 // appendVersionToUrls tests

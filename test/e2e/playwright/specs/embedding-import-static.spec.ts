@@ -19,7 +19,13 @@ async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = f
         config => {
             if (window !== window.parent) (window as any).__EXE_EMBEDDING_CONFIG__ = config;
         },
-        { initialProjectUrl, usePackageTheme, parentOrigin, trustedOrigins: [parentOrigin] },
+        {
+            initialProjectUrl,
+            usePackageTheme,
+            parentOrigin,
+            trustedOrigins: [parentOrigin],
+            hideUI: { saveButton: true },
+        },
     );
     await page.evaluate(() => {
         const editor = document.createElement('iframe');
@@ -119,6 +125,28 @@ test('only a durable save of the latest edit clears the embedded document', asyn
     await post('CONFIRM_SAVE', 'retry');
     await post('GET_STATE', 'stored');
     await expect(host).toHaveAttribute('data-stored', 'false');
+});
+
+test('the host receives the save shortcut without a local export', async ({ page }) => {
+    await embed(page, '/sample.elpx');
+    await expect(page.locator('body')).toHaveAttribute('data-imported', 'true');
+    const editor = page.frameLocator('iframe');
+    const body = editor.locator('body');
+    await expect(body).toHaveAttribute('data-exe-hide-save', 'true');
+    await body.evaluate(element => {
+        document.querySelector('#navbar-button-save-offline')!.addEventListener('click', () => {
+            element.dataset.download = 'true';
+        });
+        document.addEventListener('keydown', event => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                event.preventDefault();
+                element.dataset.hostSave = 'true';
+            }
+        });
+    });
+    await editor.locator('#head-bottom-preview').press('ControlOrMeta+s');
+    await expect(body).not.toHaveAttribute('data-download', 'true');
+    await expect(body).toHaveAttribute('data-host-save', 'true');
 });
 
 test('a failed initial download cannot save an empty replacement', async ({ page }) => {

@@ -91,7 +91,7 @@ Set `window.__EXE_EMBEDDING_CONFIG__` on the **iframe's** `contentWindow` before
 | Key | Type | Effect |
 |-----|------|--------|
 | `fileMenu` | `boolean` | Hides the File dropdown menu |
-| `saveButton` | `boolean` | Hides the Save button |
+| `saveButton` | `boolean` | Hides Save and leaves Ctrl/Cmd+S and Ctrl/Cmd+Shift+S to the host. Register a keydown listener in the trusted editor document to handle them. |
 | `shareButton` | `boolean` | Hides the Share button |
 | `userMenu` | `boolean` | Hides the user menu |
 | `downloadButton` | `boolean` | Hides the Download button |

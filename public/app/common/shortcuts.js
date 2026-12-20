@@ -213,6 +213,12 @@ onKeyDown(e) {
   const combo = this.comboFromEvent(e);
   if (!combo) return;
 
+  // The host handles Save in the embedded document. Let the event reach it.
+  if ((combo === 'mod+s' || combo === 'mod+shift+s') && document.body.dataset.exeHideSave === 'true') {
+    e.preventDefault();
+    return;
+  }
+
   // If the target is inside an input/textarea/contenteditable:
   // - Allow shortcuts that include "mod+" (⌘/Ctrl)
   // - Block all other keys to avoid interfering with typing

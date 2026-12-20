@@ -12,18 +12,15 @@ async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = f
     await page.route('**/sample.elpx', route => route.fulfill({ path: project }));
     await page.route('**/styled.elpx', route => route.fulfill({ path: styled }));
     await page.route('**/unavailable.elpx', route => route.fulfill({ status: 503 }));
+    await page.goto('/host.html');
+    // Firefox can run the iframe's init script before its own location is settled.
+    const parentOrigin = new URL(page.url()).origin;
     await page.addInitScript(
         config => {
-            if (window === window.parent) return;
-            (window as any).__EXE_EMBEDDING_CONFIG__ = {
-                ...config,
-                parentOrigin: location.origin,
-                trustedOrigins: [location.origin],
-            };
+            if (window !== window.parent) (window as any).__EXE_EMBEDDING_CONFIG__ = config;
         },
-        { initialProjectUrl, usePackageTheme },
+        { initialProjectUrl, usePackageTheme, parentOrigin, trustedOrigins: [parentOrigin] },
     );
-    await page.goto('/host.html');
     await page.evaluate(() => {
         const editor = document.createElement('iframe');
         window.addEventListener('message', event => {

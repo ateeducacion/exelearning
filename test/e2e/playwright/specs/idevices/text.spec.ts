@@ -1,6 +1,7 @@
 import type { FrameLocator } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '../../fixtures/auth.fixture';
+import { getTinyMCEContent, insertTextInTinyMCE } from '../../helpers/editor-helpers';
 import { waitForAppReady, reloadPage, gotoWorkarea } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import { addTextIdevice, listZipContents } from '../../helpers/workarea-helpers';
@@ -2240,29 +2241,12 @@ test.describe('Text iDevice', () => {
                 await page.waitForTimeout(500);
             }
 
-            // Wait for TinyMCE to load
-            await page.waitForSelector('.tox-menubar', { timeout: 15000 });
-
-            // 3. Insert iframe with asset:// URL pattern directly into TinyMCE
-            // This tests that the asset URL pattern is preserved in editor content
-            await page.evaluate(() => {
-                const editor = (window as any).tinymce?.activeEditor;
-                if (editor) {
-                    // Insert iframe with asset:// URL pattern - the UUID doesn't need to exist
-                    // since we're just testing that the pattern is preserved and handled
-                    editor.insertContent(
-                        `<iframe src="asset://00000000-0000-0000-0000-000000000000.html" data-mce-html="true" style="width:100%; height:400px; border:1px solid #ccc;"></iframe>`,
-                    );
-                }
-            });
-
-            await page.waitForTimeout(500);
-
-            // 4. Verify the iframe is in TinyMCE content
-            const editorContent = await page.evaluate(() => {
-                const editor = (window as any).tinymce?.activeEditor;
-                return editor?.getContent() || '';
-            });
+            // Wait for the editor to initialize before inserting the asset reference.
+            await insertTextInTinyMCE(
+                page,
+                `<iframe src="asset://00000000-0000-0000-0000-000000000000.html" data-mce-html="true" style="width:100%; height:400px; border:1px solid #ccc;"></iframe>`,
+            );
+            const editorContent = await getTinyMCEContent(page);
 
             // The iframe with asset:// URL should be preserved in editor content
             expect(editorContent).toContain('iframe');

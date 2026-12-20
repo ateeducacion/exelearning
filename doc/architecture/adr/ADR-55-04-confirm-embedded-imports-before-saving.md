@@ -45,7 +45,9 @@ viewer independent of the installed editor.
 In [Procomún #317](https://github.com/INTEF-Proyectos/procomun/pull/317) an
 over-limit media entry left the editor open with an empty document.
 The [static regression test](../../../test/e2e/playwright/specs/embedding-import-static.spec.ts)
-also reproduces the failure with an unavailable URL.
+also reproduces the failure with an unavailable URL. In both Drive and
+Procomún a rejected write could leave the editor marked clean. A successful
+write after another edit could close the editor with changes still pending.
 
 ## Decision
 
@@ -54,6 +56,12 @@ The [bridge](../../../public/app/core/EmbeddingBridge.js) reports
 `DOCUMENT_LOADED` with `projectImported` or `DOCUMENT_LOAD_ERROR`.
 Block host save and export requests while a configured file has not loaded.
 Keep `OPEN_FILE` responses correlated and report cancellation as an error.
+
+Advertise `CONFIRM_SAVE` on the existing bridge. Opted-in hosts confirm
+the matching request only after storage succeeds. Compare the document
+manager and its change counter with those at the start of export. Only
+a matching revision becomes clean. Return the current dirty flag in `STATE`.
+Keep the delivery behavior for hosts that have not opted in.
 
 A disposable export frame cannot answer the style installation prompt.
 When a host opts into `usePackageTheme`, the [project bridge](../../../public/app/yjs/YjsProjectBridge.js)
@@ -82,7 +90,7 @@ delivery still requires separate confirmation from the host's storage layer.
 ## Validation
 
 Run the static regression above and the [bridge tests](../../../public/app/core/EmbeddingBridge.test.js)
-for cancellation, retries, message sources and save bytes. Compare the CSS
+for cancellation, retries, message sources and edits during a pending save. Compare the CSS
 and JavaScript in the background export against the original ZIP entries.
 
 ## Follow-up work

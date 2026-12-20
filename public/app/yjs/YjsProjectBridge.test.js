@@ -9,6 +9,8 @@
 
  
 
+import { isThemeImportBlocked } from '../workarea/themes/themeList.js';
+
 const YjsProjectBridge = require('./YjsProjectBridge');
 const { JSDOM } = require('jsdom');
 
@@ -167,10 +169,11 @@ describe('YjsProjectBridge', () => {
       ResourceFetcher: MockResourceFetcher,
       ResourceCache: MockResourceCache,
       eXeLearning: {
-        config: { basePath: '' },
+        config: { basePath: '', userStyles: 1 },
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               loadUserThemesFromIndexedDB: mock(async () => {}),
             },
           },
@@ -1178,7 +1181,7 @@ describe('YjsProjectBridge', () => {
       global.eXeLearning = {
         app: {
           runtimeConfig: { embeddingConfig: { usePackageTheme: true } },
-          themes: { list: { installed: {} }, selectTheme: mock(() => {}) },
+          themes: { list: { isImportBlocked: isThemeImportBlocked, installed: {} }, selectTheme: mock(() => {}) },
         },
         config: { userStyles: 1 },
       };
@@ -1206,6 +1209,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: { 'test-theme': { id: 'test-theme', name: 'test-theme' } },
             },
             selectTheme: mockSelectTheme,
@@ -1232,6 +1236,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // No themes installed
             },
             selectTheme: mockSelectTheme,
@@ -1271,7 +1276,7 @@ describe('YjsProjectBridge', () => {
       global.eXeLearning = {
         app: {
           themes: {
-            list: { installed: {} }, // No themes installed
+            list: { isImportBlocked: isThemeImportBlocked, installed: {} }, // No themes installed
             selectTheme: mockSelectTheme,
           },
         },
@@ -1299,6 +1304,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // No themes installed
             },
             selectTheme: mockSelectTheme,
@@ -1345,6 +1351,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // Theme not installed
             },
             selectTheme: mockSelectTheme,
@@ -1382,7 +1389,7 @@ describe('YjsProjectBridge', () => {
       global.eXeLearning = {
         app: {
           themes: {
-            list: { installed: {} },
+            list: { isImportBlocked: isThemeImportBlocked, installed: {} },
             selectTheme: mockSelectTheme,
           },
         },
@@ -1401,6 +1408,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // Theme not installed
             },
             selectTheme: mockSelectTheme,
@@ -1427,6 +1435,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: { 'custom-theme': { id: 'custom-theme' } },
             },
             selectTheme: mockSelectTheme,
@@ -1452,6 +1461,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: { 'custom-theme': { id: 'custom-theme' } },
             },
             selectTheme: mockSelectTheme,
@@ -6433,6 +6443,21 @@ describe('YjsProjectBridge', () => {
     });
 
     describe('_loadUserThemeFromYjs - extended', () => {
+      it.each([{}, { userStyles: 0 }, { userStyles: true, themeRegistryOverride: { blockImportInstall: true } }])(
+        'blocks both package and collaborative theme installation for %j', async config => {
+          global.eXeLearning.config = config;
+          const themes = global.eXeLearning.app.themes;
+          themes.selectTheme = mock();
+          bridge._decompressThemeFromYjs = mock();
+          bridge._showThemeImportModal = mock();
+          await bridge._checkAndImportTheme('custom', new Blob(), { 'theme/config.xml': new Uint8Array() });
+          await bridge._loadUserThemeFromYjs('custom', 'theme', true);
+          expect(themes.selectTheme).toHaveBeenCalledWith('custom', true);
+          expect(bridge._showThemeImportModal).not.toHaveBeenCalled();
+          expect(bridge._decompressThemeFromYjs).not.toHaveBeenCalled();
+        },
+      );
+
       it('does not install a synchronized theme when the host blocks it', async () => {
         global.eXeLearning = { app: { themes: { list: { isImportBlocked: () => true } } } };
         bridge._decompressThemeFromYjs = mock();

@@ -1342,7 +1342,7 @@ describe('PreviewPanelManager', () => {
       const doc = document.implementation.createHTMLDocument();
       doc.body.innerHTML = '<div id="preview-media"></div>';
       const tab = Object.assign(new EventTarget(), {
-        opener: null, document: doc, exeExternalMediaHost: host,
+        opener: null, document: doc, exeExternalMediaHost: host, setTimeout, clearTimeout,
         close: vi.fn(),
       });
       Object.defineProperty(doc, 'defaultView', { value: tab });
@@ -1605,7 +1605,7 @@ describe('PreviewPanelManager', () => {
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
       const doc = document.implementation.createHTMLDocument();
       Object.defineProperty(doc, 'URL', { value: 'about:blank' });
-      const tab = Object.assign(new EventTarget(), { document: doc, opener: window, close: vi.fn() });
+      const tab = Object.assign(new EventTarget(), { document: doc, opener: window, close: vi.fn(), setTimeout, clearTimeout });
       Object.defineProperty(doc, 'defaultView', { value: tab });
       vi.spyOn(window, 'open').mockReturnValue(tab);
       await manager.extractToNewTab();

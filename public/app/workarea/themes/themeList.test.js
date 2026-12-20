@@ -43,6 +43,7 @@ describe('ThemeList', () => {
     window.eXeLearning = {
       config: {
         defaultTheme: 'default-theme',
+        userStyles: 1,
       },
     };
 
@@ -568,6 +569,19 @@ describe('ThemeList', () => {
     themeList.installed.base = { id: 'base' };
     expect(themeList.addUserTheme({ name: 'base', dirName: 'base' })).toBeNull();
     expect(themeList.installed.base.isUserTheme).toBeUndefined();
+  });
+
+  it.each([
+    [{ userStyles: true }, false],
+    [{ userStyles: 1 }, false],
+    [{ userStyles: false }, true],
+    [{}, true],
+    [{ isOfflineInstallation: true }, false],
+    [{ userStyles: 1, themeRegistryOverride: { blockImportInstall: true } }, true],
+    [{ isOfflineInstallation: true, themeRegistryOverride: { blockImportInstall: true } }, true],
+  ])('applies the host installation policy for %j', (config, blocked) => {
+    window.eXeLearning.config = config;
+    expect(themeList.isImportBlocked()).toBe(blocked);
   });
 
   it('respects disabled online imports on startup and selection, preserving offline installation', async () => {

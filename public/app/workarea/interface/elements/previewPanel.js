@@ -5,9 +5,10 @@
  */
 
 import { createReportingPreviewContentPolicy, shouldInvalidatePreview } from '../../../utils/previewContentPolicy.js';
-import { escapeHtml } from '../../project/missingAssetsNotice.js';
+import { escapeHtml } from '../../utils/escapeHtml.js';
 import { cancelPreviewDocument, loadPreviewDocument, PREVIEW_SANDBOX } from './preview/previewDocument.js';
 import {
+    addExternalMediaChild,
     collectImages,
     decodeEntry,
     inlineResources,
@@ -16,7 +17,6 @@ import {
     replacePdfEmbedsWithLinks,
 } from './preview/previewResources.js';
 import {
-    addExternalMediaChild,
     attachPreviewMedia,
     fetchExternalMediaChild,
     loadExternalMediaHost,
@@ -892,7 +892,11 @@ export default class PreviewPanelManager {
         }
 
         targetIframe.setAttribute('sandbox', PREVIEW_SANDBOX);
-        loadPreviewDocument(targetIframe, html, assets, options);
+        loadPreviewDocument(targetIframe, html, assets, {
+            ...options,
+            teacher: true,
+            retryLabel: _('Preview failed to load. Try again.'),
+        });
 
     }
 

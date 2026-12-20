@@ -15,7 +15,9 @@ function installSaveStatus(documentManager) {
     documentManager.off = vi.fn((event, callback) => {
         if (event === 'saveStatus') listeners.delete(callback);
     });
+    documentManager.changeRevision = 0;
     documentManager.markDirty = () => {
+        documentManager.changeRevision++;
         if (documentManager.isDirty) return;
         documentManager.isDirty = true;
         for (const callback of listeners) callback({ status: 'dirty', isDirty: true });
@@ -213,6 +215,7 @@ describe('EmbeddingBridge', () => {
 
             expect(capabilities).toContain('OPEN_FILE');
             expect(capabilities).toContain('REQUEST_SAVE');
+            expect(capabilities).toContain('CONFIRM_SAVE');
             expect(capabilities).toContain('GET_PROJECT_INFO');
             expect(capabilities).toContain('REQUEST_EXPORT');
             expect(capabilities).toContain('GET_STATE');
@@ -578,6 +581,75 @@ describe('EmbeddingBridge', () => {
         beforeEach(() => {
             bridge.init();
             bridge.parentOrigin = 'https://parent.com';
+        });
+
+        const send = (type, requestId, data) =>
+            messageHandler({ origin: 'https://parent.com', data: { type, requestId, data } });
+
+        it('keeps unsaved changes until storage confirms the latest delivery exactly once', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            bridge._watchDirtyState(manager);
+            manager.markDirty();
+            await send('REQUEST_SAVE', 'failed', { confirmSave: true });
+            expect(manager.isDirty).toBe(true);
+            await send('REQUEST_SAVE', 'retry', { confirmSave: true });
+            await send('CONFIRM_SAVE', 'failed');
+            expect(manager.isDirty).toBe(true);
+            await send('CONFIRM_SAVE', 'retry');
+            expect(manager.isDirty).toBe(false);
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'STATE', requestId: 'retry', isDirty: false }), 'https://parent.com'
+            );
+            manager.markDirty();
+            await send('CONFIRM_SAVE', 'retry');
+            expect(manager.isDirty).toBe(true);
+            expect(window.parent.postMessage.mock.calls.filter(([m]) => m.event === 'PROJECT_SAVED')).toHaveLength(1);
+        });
+
+        it('keeps changes made while exporting or while the host writes the package', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            manager.markDirty();
+            mockApp.project.exportToElpxBlob.mockImplementationOnce(async () => {
+                manager.markDirty();
+                return new Blob(['snapshot']);
+            });
+            await send('REQUEST_SAVE', 'first', { confirmSave: true });
+            await send('CONFIRM_SAVE', 'first');
+            expect(manager.isDirty).toBe(true);
+            await send('REQUEST_SAVE', 'second', { confirmSave: true });
+            manager.markDirty();
+            await send('CONFIRM_SAVE', 'second');
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'STATE', requestId: 'second', isDirty: true }), 'https://parent.com'
+            );
+        });
+
+        it('never confirms missing IDs, empty exports or a different document', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            manager.markDirty();
+            await send('REQUEST_SAVE', undefined, { confirmSave: true });
+            mockApp.project.exportToElpxBlob.mockResolvedValueOnce(new Blob([]));
+            await send('REQUEST_SAVE', 'empty', { confirmSave: true });
+            expect(window.parent.postMessage.mock.calls.filter(([m]) => m.type === 'REQUEST_SAVE_ERROR')).toHaveLength(2);
+            await send('CONFIRM_SAVE', 'empty');
+            await send('REQUEST_SAVE', 'old', { confirmSave: true });
+            await send('OPEN_FILE', 'open', { bytes: new Uint8Array([1]) });
+            await send('CONFIRM_SAVE', 'old');
+            expect(manager.isDirty).toBe(true);
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'CONFIRM_SAVE_ERROR', requestId: 'old' }), 'https://parent.com'
+            );
+        });
+
+        it('does not deliver an obsolete export after replacement or destruction', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            manager.markDirty();
+            const sending = send('REQUEST_SAVE', 'old', { confirmSave: true });
+            await send('CONFIRM_SAVE', 'old');
+            bridge.destroy();
+            await sending;
+            expect(manager.isDirty).toBe(true);
+            expect(window.parent.postMessage.mock.calls.some(([m]) => m.type === 'SAVE_FILE')).toBe(false);
         });
 
         it('should export project using exportToElpxBlob', async () => {
@@ -1327,6 +1399,16 @@ describe('EmbeddingBridge', () => {
     });
 
     describe('dirty state notifications', () => {
+        it('reports the first edit to a configured parent before its first request', () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            mockApp.runtimeConfig = { parentOrigin: 'https://portal.example' };
+            bridge._announceDocumentLoaded();
+            manager.markDirty();
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ event: 'PROJECT_DIRTY' }), 'https://portal.example'
+            );
+        });
+
         it('relays saveStatus transitions as PROJECT_DIRTY / PROJECT_SAVED events', async () => {
             const listeners = {};
             mockApp.project._yjsBridge.documentManager.on = vi.fn((event, callback) => {

@@ -26,6 +26,10 @@ async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = f
         window.addEventListener('message', event => {
             if (event.source !== editor.contentWindow || event.origin !== location.origin) return;
             const { type, requestId, projectImported, bytes } = event.data;
+            if (type === 'EXELEARNING_READY' && event.data.capabilities?.includes('CONFIRM_SAVE')) {
+                document.body.dataset.confirm = 'true';
+            }
+            if (type === 'STATE') document.body.dataset[requestId] = String(event.data.isDirty);
             if (type?.startsWith('DOCUMENT_LOAD')) {
                 document.body.dataset.load = type;
                 document.body.dataset.imported = String(projectImported);
@@ -38,7 +42,7 @@ async function embed(page: Page, initialProjectUrl?: string, usePackageTheme = f
                 URL.revokeObjectURL(link.href);
             }
             if (requestId === 'open') document.body.dataset.open = type;
-            if (requestId === 'save') {
+            if (requestId === 'save' || requestId === 'retry') {
                 document.body.dataset.save = type;
                 if (bytes) document.body.dataset.size = String(bytes.byteLength);
             }
@@ -77,6 +81,44 @@ test('the configured package must be imported before an embedded save', async ({
     await requestSave(page);
     await expect(page.locator('body')).toHaveAttribute('data-save', 'SAVE_FILE');
     await expect(page.locator('body')).toHaveAttribute('data-size', /^[1-9]\d+$/);
+});
+
+test('only a durable save of the latest edit clears the embedded document', async ({ page }) => {
+    await embed(page, '/sample.elpx');
+    const host = page.locator('body');
+    await expect(host).toHaveAttribute('data-imported', 'true');
+    await expect(host).toHaveAttribute('data-confirm', 'true');
+    const edit = () =>
+        page
+            .frameLocator('iframe')
+            .locator('body')
+            .evaluate(() => {
+                const { documentManager, structureBinding } = (window as any).eXeLearning.app.project._yjsBridge;
+                structureBinding.createBlock(documentManager.getNavigation().get(0).get('id'), 'Draft');
+            });
+    const post = (type: string, requestId: string) =>
+        page.evaluate(
+            message => {
+                document.querySelector('iframe')!.contentWindow!.postMessage(message, location.origin);
+            },
+            { type, requestId, data: { confirmSave: true } },
+        );
+
+    await edit();
+    await post('REQUEST_SAVE', 'save');
+    await expect(host).toHaveAttribute('data-save', 'SAVE_FILE');
+    await post('GET_STATE', 'pending');
+    await expect(host).toHaveAttribute('data-pending', 'true');
+    await edit();
+    await post('CONFIRM_SAVE', 'save');
+    await expect(host).toHaveAttribute('data-save', 'STATE');
+    await post('GET_STATE', 'newer');
+    await expect(host).toHaveAttribute('data-newer', 'true');
+    await post('REQUEST_SAVE', 'retry');
+    await expect(host).toHaveAttribute('data-save', 'SAVE_FILE');
+    await post('CONFIRM_SAVE', 'retry');
+    await post('GET_STATE', 'stored');
+    await expect(host).toHaveAttribute('data-stored', 'false');
 });
 
 test('a failed initial download cannot save an empty replacement', async ({ page }) => {

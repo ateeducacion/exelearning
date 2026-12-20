@@ -4053,13 +4053,8 @@ class YjsProjectBridge {
 
     Logger.log(`[YjsProjectBridge] Checking theme: ${themeName}`);
 
-    // Check if theme import is allowed (ONLINE_THEMES_INSTALL setting)
-    // In offline installations (Electron/desktop), always allow theme import
-    const isOfflineInstallation = eXeLearning.config?.isOfflineInstallation || false;
-    const userStylesEnabled = eXeLearning.config?.userStyles === 1 || eXeLearning.config?.userStyles === true;
-
-    if (eXeLearning.app.themes?.list?.isImportBlocked?.() || (!isOfflineInstallation && !userStylesEnabled)) {
-      Logger.log('[YjsProjectBridge] Theme import disabled (ONLINE_THEMES_INSTALL=0), using fallback theme');
+    if (eXeLearning.app.themes?.list?.isImportBlocked?.() !== false) {
+      Logger.log('[YjsProjectBridge] Theme import disabled, using fallback theme');
       // Pass the requested (uninstalled) theme so selectTheme runs its fallback chain
       // (user defaultTheme preference -> admin default -> base). Save=true persists the
       // resolved theme to Yjs metadata, replacing the imported theme.
@@ -4164,7 +4159,7 @@ class YjsProjectBridge {
       title: _('Import style'),
       body: text,
       confirmExec: async () => {
-        if (eXeLearning.app.themes.list.isImportBlocked?.()) {
+        if (eXeLearning.app.themes.list.isImportBlocked?.() !== false) {
           this._pendingThemeFile = null;
           this._pendingThemeZip = null;
           return;
@@ -4541,7 +4536,7 @@ class YjsProjectBridge {
   async _loadUserThemeFromYjs(themeName, themeData, replace = false) {
     const list = globalThis.eXeLearning?.app?.themes?.list;
     const installed = list?.installed?.[themeName];
-    if (list?.isImportBlocked?.() || (installed && !installed.isUserTheme)) return;
+    if (list?.isImportBlocked?.() !== false || (installed && !installed.isUserTheme)) return;
     try {
       // 1. Check if theme is already loaded in ResourceFetcher (memory)
       if (!replace && this.resourceFetcher?.hasUserTheme(themeName)) {

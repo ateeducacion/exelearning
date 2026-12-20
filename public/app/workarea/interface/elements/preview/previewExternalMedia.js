@@ -5,7 +5,7 @@
  * preview uses the shared external-media family, exactly as a host such as Moodle does
  * (doc/development/external-media-vendoring.md). Its two bundles are core's own assets:
  *
- *  - the CHILD goes into the snapshot, with one script tag in every HTML entry. There it
+ *  - the CHILD goes into the snapshot, with one script tag in every document. There it
  *    turns each external embed into a box with a button;
  *  - the HOST is loaded into the editor page, which frames the snapshot, and shows what
  *    the button asks for within the preview frame’s bounds.
@@ -18,14 +18,10 @@
  * is the host bundle's to say (`deferProviderFrames`); nothing else an author wrote changes.
  */
 
-import { decodeEntry, isHtmlEntry } from './previewResources.js';
+import { CHILD_FILE } from './previewResources.js';
 
 const DIST_PATH = '/app/common/exe_external_media/dist/';
-const CHILD_FILE = 'exe-external-media-child.min.js';
 const HOST_FILE = 'exe-external-media-host.min.js';
-
-/** Where the child lives in a snapshot. */
-export const EXTERNAL_MEDIA_CHILD_PATH = `libs/${CHILD_FILE}`;
 
 /** Load the runtime from the matching editor build. */
 function assetUrl(file) {
@@ -75,29 +71,4 @@ export function attachPreviewMedia(host, frame, panel) {
         ),
     };
     return host.attach(frame, { panel, inline: true, strings, policy: { strict: true } });
-}
-
-/**
- * Add the child to a snapshot file map (path → bytes/string): the file itself, and one
- * script tag for it in every HTML entry, relative to that entry's depth. Every HTML entry
- * also goes through `deferFrames`, the host bundle's `deferProviderFrames`. Entries that
- * are not HTML are returned by reference.
- */
-export function addExternalMediaChild(files, childSource, deferFrames = html => html) {
-    const output = { [EXTERNAL_MEDIA_CHILD_PATH]: childSource };
-    for (const [path, content] of Object.entries(files)) {
-        if (!isHtmlEntry(path)) {
-            output[path] = content;
-            continue;
-        }
-        const prefix = '../'.repeat(path.split('/').length - 1);
-        const tag = `<script src="${prefix}${EXTERNAL_MEDIA_CHILD_PATH}"></script>`;
-        const html = deferFrames(decodeEntry(content));
-        // First in <head>, before any script of the page; a document without one gets it
-        // at the end, where it still runs before DOMContentLoaded and cannot disturb a doctype.
-        output[path] = html.includes(tag)
-            ? html
-            : html.replace(/<head(?:\s[^>]*)?>|$/i, match => (match ? match + tag : tag));
-    }
-    return output;
 }

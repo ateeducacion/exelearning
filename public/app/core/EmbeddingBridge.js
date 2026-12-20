@@ -36,6 +36,7 @@ export default class EmbeddingBridge {
         this.version = window.eXeLearning?.version || 'unknown';
         this.messageHandler = null;
 
+        this._pendingSave = null;
         this._documentReadyHandler = null;
         this._watchedDocumentManager = null;
         this._saveStatusHandler = null;
@@ -96,7 +97,8 @@ export default class EmbeddingBridge {
      * @private
      */
     _announceDocumentLoaded() {
-        const origin = this.parentOrigin || this.app.runtimeConfig?.parentOrigin || '*';
+        this.parentOrigin ||= this.app.runtimeConfig?.parentOrigin || null;
+        const origin = this.parentOrigin || '*';
         if (this._awaitingInitialProject) {
             window.parent.postMessage({ type: 'DOCUMENT_LOAD_ERROR', error: 'Initial project was not imported' }, origin);
             return;
@@ -149,6 +151,7 @@ export default class EmbeddingBridge {
      * Cleanup resources
      */
     destroy() {
+        this._pendingSave = null;
         this._unwatchDirtyState();
         if (this.messageHandler) {
             window.removeEventListener('message', this.messageHandler);
@@ -168,6 +171,7 @@ export default class EmbeddingBridge {
         return [
             'OPEN_FILE',         // Open .elpx file from bytes
             'REQUEST_SAVE',      // Get current project as bytes
+            'CONFIRM_SAVE',      // Acknowledge persistence and return STATE
             'GET_PROJECT_INFO',  // Get project metadata
             'REQUEST_EXPORT',    // Export project in any format
             'GET_STATE',         // Get editor state (dirty, page count)
@@ -216,7 +220,12 @@ export default class EmbeddingBridge {
                     break;
 
                 case 'REQUEST_SAVE':
-                    await this.handleSaveRequest(requestId);
+                    await this.handleSaveRequest(requestId, data?.confirmSave === true);
+                    break;
+
+                case 'CONFIRM_SAVE':
+                    this.confirmSave(requestId);
+                    this.handleGetState(requestId);
                     break;
 
                 case 'GET_PROJECT_INFO':
@@ -273,6 +282,7 @@ export default class EmbeddingBridge {
      * @param {string} requestId
      */
     async handleOpenFile(data, requestId) {
+        this._pendingSave = null;
         if (!data?.bytes) {
             throw new Error('Missing file bytes');
         }
@@ -315,9 +325,14 @@ export default class EmbeddingBridge {
      * Handle REQUEST_SAVE message
      * Exports current project and sends bytes to parent
      * @param {string} requestId
+     * @param {boolean} confirmSave Wait for a matching CONFIRM_SAVE after storage succeeds.
      */
-    async handleSaveRequest(requestId) {
+    async handleSaveRequest(requestId, confirmSave = false) {
+        if (confirmSave && !requestId) throw new Error('Missing save request ID');
         const project = this.app.project;
+        const manager = project?._yjsBridge?.documentManager;
+        const save = { requestId, manager, revision: manager?.changeRevision, origin: this.parentOrigin };
+        this._pendingSave = save;
 
         // Try to export using available methods
         let data;
@@ -352,21 +367,27 @@ export default class EmbeddingBridge {
         // WebKit can fail to read a large Blob rebuilt from already available ZIP bytes.
         const { bytes } = await this.normalizeExportData(data);
 
-        // Handing the package to the host is the embedded save. Clear the dirty
-        // flag only after SAVE_FILE is delivered, so this transition emits
-        // PROJECT_SAVED and the next edit emits PROJECT_DIRTY. A failed export
-        // throws before this point and leaves the document dirty.
-        const delivered = this.postToParent({
+        if (!bytes.byteLength) throw new Error('Empty project export');
+        if (save !== this._pendingSave || save.origin !== this.parentOrigin) return;
+        save.delivered = this.postToParent({
             type: 'SAVE_FILE',
             requestId,
             bytes,
             filename,
             size: bytes.byteLength,
         });
-        const documentManager = project?._yjsBridge?.documentManager;
-        if (delivered && typeof documentManager?.markClean === 'function') {
-            documentManager.markClean();
+        // Existing hosts acknowledge delivery. Opt-in hosts acknowledge a successful write.
+        if (save.delivered && !confirmSave) this.confirmSave(requestId);
+    }
+
+    confirmSave(requestId) {
+        const save = this._pendingSave;
+        const manager = this.app.project?._yjsBridge?.documentManager;
+        if (!save?.delivered || save.requestId !== requestId || save.origin !== this.parentOrigin || save.manager !== manager) {
+            throw new Error('No matching save');
         }
+        this._pendingSave = null;
+        if (save.revision === manager?.changeRevision) manager?.markClean?.();
     }
 
     /**

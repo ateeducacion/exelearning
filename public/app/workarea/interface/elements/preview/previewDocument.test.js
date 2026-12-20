@@ -18,6 +18,7 @@ describe('isolated preview document', () => {
         }));
 
     afterEach(() => {
+        vi.useRealTimers();
         document.querySelectorAll('iframe').forEach(iframe => {
             cancelPreviewDocument(iframe);
             iframe.remove();
@@ -27,7 +28,7 @@ describe('isolated preview document', () => {
     it('serves the current frame and port only once, without embedding the author HTML in the loader', () => {
         const iframe = frame();
         const port = { postMessage: vi.fn(), close: vi.fn() };
-        loadPreviewDocument(iframe, html, assets);
+        loadPreviewDocument(iframe, html, assets, { teacher: true });
         expect(iframe.hasAttribute('srcdoc')).toBe(false);
         expect(iframe.src).toMatch(/^data:text\/html/);
         expect(new URL(iframe.src).searchParams.get('exe-teacher')).toBe('1');
@@ -51,9 +52,54 @@ describe('isolated preview document', () => {
         expect(port.close).toHaveBeenCalledOnce();
     });
 
+    it('only lets the host select teacher mode', () => {
+        const iframe = frame();
+        loadPreviewDocument(iframe, html, assets, { url: new URL('https://example.org/?exe-teacher=1&q=word') });
+        expect(new URL(iframe.src).search).toBe('?q=word');
+    });
+
+    it('expires the first handshake and retries with a new ticket, ignoring the old reply', () => {
+        vi.useFakeTimers();
+        const iframe = frame();
+        const port = { postMessage: vi.fn(), close: vi.fn() };
+        loadPreviewDocument(iframe, html, assets, { retryLabel: 'Retry loading' });
+        const old = ticket(iframe);
+        vi.advanceTimersByTime(15000);
+        const retry = iframe.previousElementSibling;
+        expect(retry?.textContent).toBe('Retry loading');
+        request(iframe, old, port);
+        retry.click();
+        expect(retry.isConnected).toBe(false);
+        expect(ticket(iframe)).not.toBe(old);
+        request(iframe, old, port);
+        expect(port.postMessage).not.toHaveBeenCalled();
+        request(iframe, ticket(iframe), port);
+        expect(port.postMessage).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(15000);
+        expect(iframe.previousElementSibling).toBeNull();
+    });
+
+    it('cancels the timer or the retry when the frame closes or navigates', () => {
+        vi.useFakeTimers();
+        const iframe = frame();
+        loadPreviewDocument(iframe, html, assets);
+        vi.advanceTimersByTime(10000);
+        loadPreviewDocument(iframe, html, assets);
+        vi.advanceTimersByTime(5000);
+        expect(iframe.previousElementSibling).toBeNull();
+        cancelPreviewDocument(iframe);
+        vi.advanceTimersByTime(15000);
+        expect(iframe.previousElementSibling).toBeNull();
+        loadPreviewDocument(iframe, html, assets);
+        vi.advanceTimersByTime(15000);
+        cancelPreviewDocument(iframe);
+        expect(iframe.previousElementSibling).toBeNull();
+    });
+
     it('serves only known nested sites on that page’s channel and closes it on replacement', () => {
         const iframe = frame();
         const port = { postMessage: vi.fn(), close: vi.fn() };
+        vi.useFakeTimers();
         const child = vi.fn(page => page === 'site/next.html' ? { html: 'Next', page, blobs: [] } : undefined);
         const entries = new Map(assets);
         entries.set('site/index.html', { index: 1, child });
@@ -61,6 +107,8 @@ describe('isolated preview document', () => {
         request(iframe, ticket(iframe), port);
         const reply = { postMessage: vi.fn(), close: vi.fn() };
         const send = (index, page, ports = [reply]) => port.onmessage({ data: { index, page }, ports });
+        vi.advanceTimersByTime(60000);
+        expect(iframe.previousElementSibling).toBeNull();
         send('1', 'site/next.html');
         send(1, 'site/next.html', []);
         send(0, 'site/next.html');

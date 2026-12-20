@@ -55,6 +55,7 @@ global.eXeLearning = {
     },
     config: {
         basePath: '',
+        userStyles: 1,
     },
 };
 

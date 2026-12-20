@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     EXTERNAL_MEDIA_CHILD_PATH,
     addExternalMediaChild,
+    inlineResources,
+} from './previewResources.js';
+import {
     attachPreviewMedia,
     fetchExternalMediaChild,
     loadExternalMediaHost,
@@ -15,6 +18,26 @@ const text = entry => (typeof entry === 'string' ? entry : new TextDecoder().dec
 const count = (haystack, needle) => haystack.split(needle).length - 1;
 
 describe('addExternalMediaChild', () => {
+    it('keeps form templates as fragments and the injected player under build control', () => {
+        const template = '<div class="exe-form-container">{content}</div>';
+        const page = '<div data-idevice-path="../idevices/form/" data-idevice-template="form.html"></div>';
+        const files = addExternalMediaChild({
+            'html/page.html': page,
+            'idevices/form/form.html': new TextEncoder().encode(template),
+            'idevices/form/help.html': '<html><head></head><body>Help</body></html>',
+            'content/resources/form.html': '<p>Standalone</p>',
+            [EXTERNAL_MEDIA_CHILD_PATH]: 'package copy',
+        }, CHILD);
+        expect(files[EXTERNAL_MEDIA_CHILD_PATH]).toBe(CHILD);
+        expect(files['idevices/form/form.html']).toBe(template);
+        for (const path of ['html/page.html', 'idevices/form/help.html', 'content/resources/form.html']) {
+            expect(count(files[path], EXTERNAL_MEDIA_CHILD_PATH)).toBe(1);
+        }
+        const html = inlineResources(files['html/page.html'], files, new Map(), 'html/page.html');
+        expect(html).toContain('data-idevice-template="&lt;div class=&quot;exe-form-container&quot;&gt;{content}&lt;/div&gt;"');
+        expect(html).not.toContain('package copy');
+    });
+
     it('adds the child file to the snapshot under libs/', () => {
         const output = addExternalMediaChild({ 'index.html': '<html><head></head><body></body></html>' }, CHILD);
 

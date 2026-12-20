@@ -1,9 +1,9 @@
 import Theme from './theme.js';
 
 export function isThemeImportBlocked() {
-    const { userStyles, isOfflineInstallation, themeRegistryOverride } = window.eXeLearning?.config || {};
+    const { userStyles, isOfflineInstallation, themeRegistryOverride } = globalThis.eXeLearning?.config || {};
     return Boolean(themeRegistryOverride?.blockImportInstall) ||
-        (!isOfflineInstallation && userStyles !== undefined && userStyles !== 1 && userStyles !== true);
+        (!isOfflineInstallation && userStyles !== 1 && userStyles !== true);
 }
 
 export default class ThemeList {

@@ -22,7 +22,9 @@ opaque iframe from the first interactive preview. Never grant the lesson
 2. `previewDocument.js` checks the sandbox before setting `src`. The fixed
    `data:` bootstrap creates a channel before author code runs. The parent
    requires the expected frame, the serialized opaque origin, a fresh random
-   token and one port. A serialized origin of `null` alone proves nothing.
+   token and one port. After 15 seconds without that handshake, retire the
+   bootstrap and offer a retry. Navigation and disposal cancel the wait.
+   The deadline never applies to a connected document.
 3. Send page markup and Blob handles through the port. The child creates
    its own object URLs, then runs the lesson. A page with an embedded
    website can request another known HTML page in that website's directory.
@@ -37,6 +39,12 @@ opaque iframe from the first interactive preview. Never grant the lesson
    replacement, remote changes and editor teardown retire old views.
    Refresh discards stale generations. Navigation releases document URLs and
    ports. A missing renderer or failed export must never enable trusted execution.
+
+The portable loader defaults to learner mode. The editor explicitly opts
+into teacher mode in panel, pinned and detached views. Lesson URLs cannot
+select it. Drive copies `previewDocument.js`, `previewResources.js` and
+their HTML escaping helper without edits. Its reader adds archive decoding.
+The media child belongs to standalone pages, never to iDevice fragments.
 
 Pinning, unpinning and detaching start a new document at the current lesson
 and anchor. On refresh the editor's newly selected page takes precedence.

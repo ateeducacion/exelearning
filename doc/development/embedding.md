@@ -183,7 +183,7 @@ Sent when the editor infrastructure is initialized (Stage 1). The project docume
 {
     type: 'EXELEARNING_READY',
     version: '4.0.0',
-    capabilities: ['OPEN_FILE', 'REQUEST_SAVE', 'GET_PROJECT_INFO', 'REQUEST_EXPORT', 'GET_STATE', 'CONFIGURE']
+    capabilities: ['OPEN_FILE', 'REQUEST_SAVE', 'CONFIRM_SAVE', 'GET_PROJECT_INFO', 'REQUEST_EXPORT', 'GET_STATE', 'CONFIGURE']
 }
 ```
 
@@ -254,11 +254,34 @@ iframe.contentWindow.postMessage({
 }
 ```
 
-Sending `SAVE_FILE` completes the embedded save. The editor marks the open
-document clean and emits `PROJECT_SAVED`. The next edit emits `PROJECT_DIRTY`
-again. `REQUEST_SAVE_ERROR` leaves the document dirty. The host must wait for
-its own storage operation to succeed before closing the editor. If storage
-fails, keep the editor open, warn about unsaved changes and allow a retry.
+`SAVE_FILE` delivers bytes. A host should enable saving only after the
+intended document has loaded, allow one save at a time and use a fresh
+`requestId` for each attempt. Check the editor origin, frame, reply type,
+request ID and non-empty bytes before writing. Keep the editor open on error.
+
+#### `CONFIRM_SAVE` (parent -> editor)
+
+If `EXELEARNING_READY.capabilities` includes `CONFIRM_SAVE`, send
+`data: { confirmSave: true }` with `REQUEST_SAVE`. The editor keeps the
+document dirty while the host writes the file. On success, send the original
+ID back to the same editor.
+
+```javascript
+iframe.contentWindow.postMessage({ type: 'CONFIRM_SAVE', requestId: 'save-1' }, editorOrigin);
+```
+
+The matching `STATE` reply includes `isDirty`. Close only when it is
+`false` and the host has seen no later edit. A new edit during export or
+storage stays dirty. The editor accepts a confirmation only once for the
+latest delivered save of the same document. Treat `CONFIRM_SAVE_ERROR` or
+a missing reply conservatively. Check the stored version before repeating a
+write that already succeeded.
+
+On failure or cancellation, omit confirmation and offer a retry with a new
+ID. `REQUEST_EXPORT` never acknowledges a save. Without opt-in, delivery
+retains the legacy clean transition for an unchanged document. Older editors
+can emit `PROJECT_SAVED` before storage finishes. In that case the host
+must track pending writes, subsequent edits and failures itself.
 
 #### `REQUEST_EXPORT` (parent -> editor)
 

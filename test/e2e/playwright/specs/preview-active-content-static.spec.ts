@@ -61,9 +61,12 @@ async function seedProject(page: import('@playwright/test').Page | import('@play
     await page.evaluate(
         async ({ html }) => {
             const bridge = (window as any).eXeLearning.app.project._yjsBridge;
-            // One millisecond of mono PCM exercises the same blob transport as a large video.
-            const samples = atob('UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA==');
-            const blob = new Blob([Uint8Array.from(samples, char => char.charCodeAt(0))], { type: 'audio/wav' });
+            // WebKit rounds a 1 ms clip to zero. Use 100 ms of silent 8-bit PCM at 8 kHz.
+            const header = atob('UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAAA=');
+            const blob = new Blob(
+                [Uint8Array.from(header, char => char.charCodeAt(0)), new Uint8Array(800).fill(128)],
+                { type: 'audio/wav' },
+            );
             await bridge.assetManager.putAsset({
                 id: '9e3237a3-e3eb-47cf-a986-9e076c730471',
                 filename: 'quiet.wav',

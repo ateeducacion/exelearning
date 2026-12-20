@@ -75,7 +75,8 @@ const dynamicWebServer = process.env.E2E_BASE_URL
 
 // Static server config (port 3002)
 const staticWebServer = {
-    command: 'bun x serve dist/static -p 3002 --no-request-logging',
+    // serve-handler opens a stream before returning an ETag 304. Use Last-Modified to avoid EMFILE on long runs.
+    command: 'bun x serve dist/static -p 3002 --no-request-logging --no-etag',
     url: 'http://localhost:3002',
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000, // 2 minutes to start

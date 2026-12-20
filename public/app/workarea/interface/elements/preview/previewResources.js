@@ -165,14 +165,18 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
                 if (/^(?:\.\.?\/)*libs\/common\.js$/i.test(src)) {
                     content = 'window.MATHJAX_BASE_PATH=' + JSON.stringify(root + 'app/common/exe_math') + ';\n' + content;
                 }
+                const dir = src.slice(0, src.lastIndexOf('/') + 1);
+                const sibling = (original, prefix, name, suffix) => {
+                    const file = local(dir + name);
+                    return file ? prefix + inlineUrl(file, name, assets) + suffix : original;
+                };
                 // Relative imports have no directory in a data document. Resolve packaged module siblings.
                 const module = /\stype=["']module["']/i.test(match);
-                if (module) {
-                    const dir = src.slice(0, src.lastIndexOf('/') + 1);
-                    content = content.replace(/(\b(?:from|import)\s*(?:\(\s*)?["'])\.\/([\w.-]+\.m?js)(["'])/g, (original, prefix, name, suffix) => {
-                        const file = local(dir + name);
-                        return file ? prefix + inlineUrl(file, name, assets) + suffix : original;
-                    });
+                if (module) content = content.replace(/(\b(?:from|import)\s*(?:\(\s*)?["'])\.\/([\w.-]+\.m?js)(["'])/g, sibling);
+                // In Playground the installed iDevice directory belongs to a worker the opaque frame cannot use.
+                if (/^(?:\.\.?\/)*idevices\/([\w-]+)\/\1\.js$/i.test(src)) {
+                    const icon = /(`|\bsrc=["'])\$\{(?:path|(?:[$\w]+\.)?idevicePath)\}([\w.-]+\.(?:png|svg|jpe?g|gif|webp))(["'`])/g;
+                    content = content.replace(icon, sibling);
                 }
                 // Escape </script> inside JS to prevent premature tag closing
                 const escaped = content.replace(/<\/script/gi, '<\\/script');

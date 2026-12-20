@@ -70,6 +70,32 @@ async function requestSave(page: Page) {
     });
 }
 
+test('the optional reader resolves a game icon inside the opaque document', async ({ page }) => {
+    await prepareHost(page);
+    await page.addScriptTag({ url: '/app/common/exe_external_media/dist/exe-external-media-host.min.js' });
+    await page.evaluate(async () => {
+        const url = '/app/embedding/package-reader.min.js';
+        const { renderPackage, PREVIEW_SANDBOX } = await import(url);
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', PREVIEW_SANDBOX);
+        document.body.append(frame);
+        const indexEntry = 'html/page.html';
+        const entries = new Map([
+            [indexEntry, '<body><script src="../idevices/game/game.js"></script>'],
+            [
+                'idevices/game/game.js',
+                'const path = "/missing/"; document.body.innerHTML = `<img src="${path}hint.svg">`;',
+            ],
+            ['idevices/game/hint.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="9"/>'],
+        ]);
+        const dispose = renderPackage(frame, { indexEntry, entries }, { child: '', root: '/' });
+        window.addEventListener('pagehide', dispose, { once: true });
+    });
+    const image = page.frameLocator('iframe').locator('img');
+    await expect(image).toHaveAttribute('src', /^blob:null\//);
+    await expect(image).toHaveJSProperty('naturalWidth', 17);
+});
+
 test('the distributed client opens and confirms a save without loading the optional reader', async ({ page }) => {
     await prepareHost(page);
     const requests: string[] = [];

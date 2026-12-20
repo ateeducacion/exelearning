@@ -66,6 +66,9 @@ use the editor's worker for arbitrary dynamic requests.
 and CSS for each document. Some activities select an image at run time, so
 each export indexes the images under `content/resources/` and `theme/` once.
 Each page starts with its own copy of this map and adds only its own resources.
+Game scripts with literal icon names use the image beside the packaged script.
+This also works in Playground where the opaque frame cannot use the host's
+Service Worker. Computed names still need the installed iDevice directory.
 Detached tabs keep their original export until the tab or project closes.
 
 Keep native audio, video and image handles where available. Local seeking

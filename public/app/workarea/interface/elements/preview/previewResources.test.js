@@ -327,6 +327,25 @@ describe('inlineResources', () => {
         expect(result).toBe(`<script>fetch('exe-preview-asset:0', {}); import("exe-preview-asset:1"); fetch(name); import('./missing.js')</script>`);
     });
 
+    it('uses packaged icons in game templates without changing theme scripts or computed names', () => {
+        const assets = new Map();
+        const script = '<img src="${path}hint.png"><img src="${data.idevicePath}hint.png">' +
+            '`${idevicePath}missing.svg` `${path}${name}.png` `${other}hint.png`';
+        const files = {
+            'idevices/game/game.js': script,
+            'idevices/game/hint.png': new Uint8Array([1]),
+            'theme/init.js': script,
+            'theme/hint.png': new Uint8Array([2]),
+        };
+        const html = '<script src="../idevices/game/game.js"></script><script src="../theme/init.js"></script>';
+        const result = inlineResources(html, files, assets, 'html/page.html');
+        expect(result).toContain('<img src="exe-preview-asset:0"><img src="exe-preview-asset:0">');
+        expect(result).toContain('`${idevicePath}missing.svg` `${path}${name}.png` `${other}hint.png`');
+        expect(result).toContain(script);
+        expect(assets.get(files['idevices/game/hint.png']).blob.type).toBe('image/png');
+        expect(assets.size).toBe(1);
+    });
+
     it('keeps module scripts and resolves imports from the same package directory', () => {
         const assets = new Map();
         const files = {

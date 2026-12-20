@@ -42,9 +42,11 @@ opaque iframe from the first interactive preview. Never grant the lesson
 
 The portable loader defaults to learner mode. The editor explicitly opts
 into teacher mode in panel, pinned and detached views. Lesson URLs cannot
-select it. Drive copies `previewDocument.js`, `previewResources.js` and
-their HTML escaping helper without edits. Its reader adds archive decoding.
-The media child belongs to standalone pages, never to iDevice fragments.
+select it. Drive and Omeka S Playground take the same optional
+[ELPX reader](embedding.md#local-elpx-reader) from the editor distribution.
+It bundles the loader, resource helpers and ZIP decoder. The editor does
+not load the reader for its own previews. The media child belongs to
+standalone pages, never to iDevice fragments.
 
 Pinning, unpinning and detaching start a new document at the current lesson
 and anchor. On refresh the editor's newly selected page takes precedence.

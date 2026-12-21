@@ -21,6 +21,7 @@ RUN bun install
 FROM deps AS builder
 ARG EXE_ENABLE_TEMML=false
 COPY tsconfig.json ./
+COPY LICENSE ./
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY views/ ./views/

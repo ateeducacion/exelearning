@@ -53,13 +53,31 @@ export function addExternalMediaChild(files, childSource, deferFrames = html => 
     return output;
 }
 
+// Legacy web exports used directory indexes and case-insensitive paths. Exact names always win.
+const legacyNames = new WeakMap();
+
+export function indexLegacyNames(files) {
+    const names = new Map();
+    for (const path of Object.keys(files)) {
+        const lower = path.toLowerCase();
+        if (!names.has(lower)) names.set(lower, path);
+    }
+    legacyNames.set(files, names);
+}
+
 /** Resolve within the exported package. Never substitute a different file with the same basename. */
 export function packageEntry(files, ref, page = 'index.html') {
     if (typeof ref !== 'string' || /^(?:[a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref)) return;
     try {
         const url = new URL(ref, 'https://preview.invalid/' + page);
         if (url.origin !== 'https://preview.invalid') return;
-        const path = decodeURIComponent(url.pathname.slice(1));
+        let path = decodeURIComponent(url.pathname.slice(1));
+        if (!Object.hasOwn(files, path)) {
+            const names = legacyNames.get(files);
+            if (!names) return;
+            const key = path.toLowerCase();
+            path = names.get(key) ?? names.get(key.replace(/\/?$/, '/') + 'index.html');
+        }
         if (path && Object.hasOwn(files, path)) return { path, url, content: files[path] };
     } catch {
         // Invalid escapes do not name a packaged resource.
@@ -67,15 +85,47 @@ export function packageEntry(files, ref, page = 'index.html') {
 }
 
 // Games may pick an image synchronously at run time. Share the inventory, never an object URL.
-export function collectImages(files) {
+export function collectImages(files, packagedIcons = false) {
     const assets = new Map();
     const images = [];
     for (const name of Object.keys(files)) {
-        if (!/^(?:content\/resources|theme)\//.test(name) || !inlineMime(name).startsWith('image/')) continue;
+        if (!/^(?:content\/resources|theme)\//.test(name) && !(packagedIcons && name.startsWith('idevices/'))) continue;
+        if (!inlineMime(name).startsWith('image/')) continue;
         inlineUrl(files[name], name, assets);
         images.push([name, assets.get(files[name]).index]);
     }
     return { assets, images };
+}
+
+/** Prepare the same local document for the editor and readers. Each host owns navigation and PDF UI. */
+export function preparePreviewPage(files, inventory, page, root, pdfLabel) {
+    const source = decodeEntry(files[page]);
+    if (!source) return;
+    const assets = new Map(inventory.assets);
+    const html = inlineResources(source, files, assets, page, root);
+    return { html: replacePdfEmbedsWithLinks(html, files, page, pdfLabel), assets };
+}
+
+// A standalone course cannot request an editor URL. Let MathJax resolve its own dependencies
+// and replace the final paths with URLs minted in this document, including lazy SVG glyphs.
+function packagedMath(files, assets) {
+    const main = 'libs/exe_math/tex-mml-svg.js';
+    const paths = {};
+    for (const [name, content] of Object.entries(files)) {
+        if (name.startsWith('libs/exe_math/') && name.endsWith('.js')) paths[name] = inlineUrl(content, name, assets);
+    }
+    if (!paths[main]) throw new Error('The package does not include MathJax');
+    const table = JSON.stringify(paths).replaceAll('<', '\\u003c');
+    return `<script>{
+        const files = ${table};
+        const loader = (window.MathJax ??= {}).loader ??= {};
+        loader.paths = { ...loader.paths, mathjax: 'https://preview.invalid/libs/exe_math', fonts: '[mathjax]/fonts' };
+        (loader.pathFilters ??= []).push([ref => {
+            const name = ref.name.replace('https://preview.invalid/', '');
+            if (Object.hasOwn(files, name)) ref.name = files[name];
+            return true;
+        }, 40]);
+    }</script><script src="${paths[main]}"></script>`;
 }
 
 /** Resolve local references into the page's own asset map. The installed root ends in a slash. */
@@ -122,8 +172,8 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
             return prefix + escapeHtml(template) + '"';
         },
     );
-    // Games build icon URLs at runtime. Only installed iDevices have a public directory.
-    html = html.replace(/data-idevice-path="(?:\.\.?\/)*idevices\/([\w-]+)\/"/gi,
+    // Standalone readers resolve dynamic icons from the package instead of an editor URL.
+    if (root) html = html.replace(/data-idevice-path="(?:\.\.?\/)*idevices\/([\w-]+)\/"/gi,
         (_, name) => 'data-idevice-path="' + root + 'files/perm/idevices/base/' + name + '/export/"',
     );
 
@@ -154,6 +204,7 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
         (match, src) => {
             // MathJax locates its own extensions and glyph ranges relative to its script.
             if (/^(?:\.\.?\/)*libs\/exe_math\/tex-mml-svg\.js$/i.test(src)) {
+                if (!root) return packagedMath(files, assets);
                 return '<script src="' + root + 'app/common/exe_math/tex-mml-svg.js"></script>';
             }
             // An opaque document cannot fetch the export manifest's relative paths.
@@ -162,7 +213,7 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
             }
             let content = decodeEntry(local(src));
             if (content) {
-                if (/^(?:\.\.?\/)*libs\/common\.js$/i.test(src)) {
+                if (root && /^(?:\.\.?\/)*libs\/common\.js$/i.test(src)) {
                     content = 'window.MATHJAX_BASE_PATH=' + JSON.stringify(root + 'app/common/exe_math') + ';\n' + content;
                 }
                 const dir = src.slice(0, src.lastIndexOf('/') + 1);

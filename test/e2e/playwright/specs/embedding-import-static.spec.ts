@@ -96,6 +96,48 @@ test('the optional reader resolves a game icon inside the opaque document', asyn
     await expect(image).toHaveJSProperty('naturalWidth', 17);
 });
 
+test('a standalone reader uses packaged game images and the host controls page history', async ({ page }) => {
+    await prepareHost(page);
+    await page.addScriptTag({ url: '/app/common/exe_external_media/dist/exe-external-media-host.min.js' });
+    await page.evaluate(async () => {
+        const url = '/app/embedding/package-reader.min.js';
+        const { renderPackage, PREVIEW_SANDBOX } = await import(url);
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', PREVIEW_SANDBOX);
+        document.body.append(frame);
+        const indexEntry = 'index.html';
+        const entries = new Map([
+            [
+                indexEntry,
+                '<body><img data-idevice-path="idevices/game/"><a href="part/?q=echo#two">Next</a>' +
+                    '<script>const img=document.images[0]; img.src=img.dataset.idevicePath+"level-"+2+".svg"</script>',
+            ],
+            ['idevices/game/level-2.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="9"/>'],
+            ['part/index.html', '<p id="two">Two</p>'],
+        ]);
+        const dispose = renderPackage(
+            frame,
+            { indexEntry, entries },
+            {
+                child: '',
+                initial: { path: indexEntry, search: '?exe-presentation=0' },
+                onNavigate: (position: { path: string }) => dispose.navigate(position),
+            },
+        );
+        window.addEventListener('pagehide', dispose, { once: true });
+    });
+    const course = page.frameLocator('iframe');
+    await expect(course.locator('img')).toHaveJSProperty('naturalWidth', 17);
+    expect(await course.locator('body').evaluate(() => location.search)).toBe('?exe-presentation=0');
+    await course.getByRole('link', { name: 'Next' }).click();
+    await expect(course.locator('#two')).toHaveText('Two');
+    expect(await course.locator('body').evaluate(() => [window.origin, location.search, location.hash])).toEqual([
+        'null',
+        '?q=echo',
+        '#two',
+    ]);
+});
+
 test('the distributed client opens and confirms a save without loading the optional reader', async ({ page }) => {
     await prepareHost(page);
     const requests: string[] = [];

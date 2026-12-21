@@ -10,11 +10,9 @@ import { cancelPreviewDocument, loadPreviewDocument, PREVIEW_SANDBOX } from './p
 import {
     addExternalMediaChild,
     collectImages,
-    decodeEntry,
-    inlineResources,
     isHtmlEntry,
     packageEntry,
-    replacePdfEmbedsWithLinks,
+    preparePreviewPage,
 } from './preview/previewResources.js';
 import {
     attachPreviewMedia,
@@ -747,18 +745,15 @@ export default class PreviewPanelManager {
             return;
         }
 
-        let html = decodeEntry(files[pagePath]);
-        if (!html) {
+        const prepared = preparePreviewPage(files, viewer, pagePath, installedRoot(), _('Open the PDF in a new tab'));
+        if (!prepared) {
             Logger.error(`[PreviewPanel] Page not found in files: ${pagePath}`);
             return;
         }
 
         viewer.page = position;
-        const assets = new Map(viewer.assets);
-        html = inlineResources(html, files, assets, pagePath, installedRoot());
-        html = replacePdfEmbedsWithLinks(html, files, pagePath, _('Open the PDF in a new tab'));
-        html = this._injectInlinedNavigationHandler(html);
-        this.injectHtmlToIframe(html, viewer.frame, assets, { page: pagePath, images: viewer.images, url });
+        const html = this._injectInlinedNavigationHandler(prepared.html);
+        this.injectHtmlToIframe(html, viewer.frame, prepared.assets, { page: pagePath, images: viewer.images, url });
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
     }

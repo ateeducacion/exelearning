@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
     collectImages,
     decodeEntry,
+    indexLegacyNames,
     inlineResources,
+    preparePreviewPage,
     isHtmlEntry,
     packageEntry,
     replacePdfEmbedsWithLinks,
@@ -54,6 +56,42 @@ describe('package paths', () => {
             expect(find(ref)).toBeUndefined();
         }
         expect(packageEntry({}, 'constructor')?.content).toBeUndefined();
+    });
+});
+
+describe('standalone resources', () => {
+    it('only enables directory and case lookup for a legacy index and keeps exact names first', () => {
+        const files = { 'dir/index.html': 'page', 'A.png': 'first', 'a.png': 'exact' };
+        expect(packageEntry(files, 'dir/')).toBeUndefined();
+        indexLegacyNames(files);
+        expect(packageEntry(files, 'DIR/')?.content).toBe('page');
+        expect(packageEntry(files, 'dir')?.content).toBe('page');
+        expect(packageEntry(files, 'a.png')?.content).toBe('exact');
+        expect(packageEntry(files, 'a.PNG')?.content).toBe('first');
+        expect(packageEntry(files, 'missing.png')).toBeUndefined();
+    });
+
+    it('keeps packaged game paths and resolves MathJax extensions and fonts inside the frame', () => {
+        const files = {
+            'index.html': '<script src="libs/exe_math/tex-mml-svg.js"></script><div data-idevice-path="idevices/game/"></div>',
+            'libs/exe_math/tex-mml-svg.js': 'main',
+            'libs/exe_math/input/tex/extensions/cancel.js': 'extension',
+            'libs/exe_math/fonts/dynamic/double-struck.js': 'glyph',
+            'libs/exe_math/<end>.js': 'angle',
+            'idevices/game/icon-3.svg': '<svg/>',
+        };
+        const inventory = collectImages(files, true);
+        expect(inventory.images).toEqual([['idevices/game/icon-3.svg', 0]]);
+        const { html, assets } = preparePreviewPage(files, inventory, 'index.html', '', 'PDF');
+        expect(html).toContain('data-idevice-path="idevices/game/"');
+        expect(html).toContain('src="exe-preview-asset:1"');
+        expect(html).toContain('cancel.js":"exe-preview-asset:2');
+        expect(html).toContain('double-struck.js":"exe-preview-asset:3');
+        expect(html).not.toContain('<end>');
+        expect(assets.size).toBe(5);
+        expect(preparePreviewPage({}, inventory, 'empty.html', '', 'PDF')).toBeUndefined();
+        delete files['libs/exe_math/tex-mml-svg.js'];
+        expect(() => preparePreviewPage(files, inventory, 'index.html', '', 'PDF')).toThrow('MathJax');
     });
 });
 

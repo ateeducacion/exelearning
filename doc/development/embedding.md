@@ -208,9 +208,26 @@ A host that already has the complete ELPX in memory can import
 `PREVIEW_SANDBOX` and `renderPackage(frame, input, options)`. Give the frame
 the sandbox before mounting it. Pass the decoded `entries`, the validated
 `indexEntry`, original `bytes` and `filename` as input. The host supplies
-the external-media host and child, an editor asset root and optional
-`teacher` and `retryLabel` settings. Call the returned cleanup function
-before replacing the frame.
+the external-media host and child, plus optional `teacher` and `retryLabel`
+settings. Pass an installed editor asset `root` ending in a slash to reuse
+its iDevices and MathJax. A standalone host uses `root: ''` (the default)
+to load packaged icons, MathJax extensions and fonts, with case-insensitive
+lookup for older web exports. It needs no editor or content service worker.
+An incomplete export must be fixed at its source.
+
+The editor calls `preparePreviewPage` with its in-memory export. The reader
+calls it with decoded entries, then uses the same opaque document loader.
+Only the reader imports the ZIP decoder. Neither host reads the course DOM.
+
+The optional `initial` position is `{ path, search, hash }`. The loader
+forwards `q`, `nav`, `exe-presentation` and the fragment. Only the host can
+enable teacher mode. By default the reader handles course links. Supply
+`onNavigate(position)` to own navigation, call `dispose.navigate(position)`
+to show a page or replay history, and store positions only after success.
+Set `openExternal: false` to retain native web links in the sandbox. Use
+`onMissing` to report unavailable links or a missing original archive for
+a legacy restored course. Call the returned `dispose()` and detach the
+media host before replacing the frame.
 
 The reader checks paths, entry count and byte limits before returning
 binary entries. Audio and video use a reusable `Blob` per entry. Other

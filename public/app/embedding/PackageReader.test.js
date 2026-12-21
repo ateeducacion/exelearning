@@ -100,6 +100,38 @@ describe('renderPackage', () => {
         expect(frame.src).toBe(next);
     });
 
+    it.each(['0', '1'])('hands logical navigation to the host without duplicating history (%s)', value => {
+        const onNavigate = vi.fn();
+        const initial = { path: input.indexEntry, search: '?exe-presentation=' + value };
+        dispose = renderPackage(frame, input, { child: '', initial, onNavigate, teacher: true });
+        const first = frame.src;
+        expect(first).toContain('?exe-teacher=1&exe-presentation=' + value);
+        send('html/NEXT.html?nav=1&q=two#section');
+        const next = { path: 'html/next.html', search: '?nav=1&q=two', hash: '#section' };
+        expect(onNavigate).toHaveBeenCalledWith(next);
+        expect(frame.src).toBe(first);
+        dispose.navigate(next);
+        expect(frame.src).toContain('?exe-teacher=1&q=two&nav=1#section');
+        dispose.navigate(initial);
+        expect(onNavigate).toHaveBeenCalledTimes(1);
+        expect(() => dispose.navigate({ path: 'notes.txt' })).toThrow('Missing course page');
+        const last = frame.src;
+        dispose();
+        dispose.navigate(next);
+        expect(frame.src).toBe(last);
+    });
+
+    it('reports unavailable attachments and never fabricates an original from expanded files', () => {
+        vi.stubGlobal('navigator', { userActivation: { isActive: true } });
+        const onMissing = vi.fn();
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        dispose = renderPackage(frame, { ...input, bytes: undefined }, { child: '', onMissing, openExternal: false });
+        send('unknown.html');
+        send(null, { data: { type: 'exe-download-elpx' } });
+        expect(onMissing).toHaveBeenCalledTimes(2);
+        expect(click).not.toHaveBeenCalled();
+    });
+
     it('requires activation for attachments, downloads and external links and releases object URLs', () => {
         const activation = { isActive: false };
         vi.stubGlobal('navigator', { userActivation: activation });

@@ -3,8 +3,7 @@
 import { unzipSync } from 'fflate';
 import { cancelPreviewDocument, loadPreviewDocument } from '../workarea/interface/elements/preview/previewDocument.js';
 import {
-    addExternalMediaChild, collectImages, decodeEntry, inlineMime, inlineResources,
-    isHtmlEntry, packageEntry, replacePdfEmbedsWithLinks,
+    addExternalMediaChild, collectImages, indexLegacyNames, inlineMime, isHtmlEntry, packageEntry, preparePreviewPage,
 } from '../workarea/interface/elements/preview/previewResources.js';
 
 export { PREVIEW_SANDBOX } from '../workarea/interface/elements/preview/previewDocument.js';
@@ -101,10 +100,11 @@ export async function readPackage(buffer, limits = DEFAULT_LIMITS) {
 }
 
 // Runs in the opaque document. The parent resolves links against the current package.
-const links = `<script>
+const links = openExternal => `<script>
 document.addEventListener('click', event => {
     const href = event.target.closest('a[href]')?.getAttribute('href');
     if (event.defaultPrevented || !href || /^(#|blob:|data:|javascript:)/i.test(href)) return;
+    if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return;
     event.preventDefault();
     parent.postMessage({ type: 'exe-package-link', href }, '*');
 });
@@ -126,48 +126,65 @@ function openAttachment(bytes, name) {
 }
 
 /** The host supplies an opaque frame and a verified external-media player. Dispose before replacing the package. */
-export function renderPackage(frame, input, { child, root, teacher = false, retryLabel }) {
+export function renderPackage(frame, input, {
+    child, root = '', teacher = false, retryLabel, initial, onNavigate, onMissing, openExternal = true,
+}) {
     const files = addExternalMediaChild(
         Object.fromEntries(input.entries), child, window.exeExternalMediaHost.deferProviderFrames,
     );
-    const inventory = collectImages(files);
-    let page = input.indexEntry;
+    if (root === '') indexLegacyNames(files);
+    const inventory = collectImages(files, root === '');
+    let page;
+    let closed = false;
 
-    function show(path, url) {
-        const assets = new Map(inventory.assets);
-        const html = inlineResources(decodeEntry(files[path]), files, assets, path, root);
-        const body = replacePdfEmbedsWithLinks(html, files, path, 'PDF');
+    function show({ path, search = '', hash = '' }) {
+        if (closed) return;
+        if (typeof path !== 'string' || !Object.hasOwn(files, path) || !isHtmlEntry(path)) throw new Error('Missing course page');
+        const result = preparePreviewPage(files, inventory, path, root, 'PDF');
+        if (!result) throw new Error('Empty course page');
+        const url = new URL('https://preview.invalid/');
+        url.search = search;
+        url.hash = hash;
         page = path;
-        loadPreviewDocument(frame, body + links, assets, { page, images: inventory.images, teacher, retryLabel, url });
+        loadPreviewDocument(frame, result.html + links(!!openExternal), result.assets, {
+            page, images: inventory.images, teacher, retryLabel, url,
+        });
     }
 
     function receive({ source, origin, data }) {
         if (!source || source !== frame.contentWindow || origin !== 'null') return;
         const { type, href } = data ?? {};
         if (type === 'exe-download-elpx' && navigator.userActivation.isActive) {
-            openAttachment(input.bytes, input.filename);
+            if (input.bytes) openAttachment(input.bytes, input.filename);
+            else onMissing?.();
             return;
         }
         if (type !== 'exe-package-link' || typeof href !== 'string') return;
         const entry = packageEntry(files, href, page);
         if (entry && isHtmlEntry(entry.path)) {
-            show(entry.path, entry.url);
+            const position = { path: entry.path, search: entry.url.search, hash: entry.url.hash };
+            if (onNavigate) onNavigate(position);
+            else show(position);
         } else if (navigator.userActivation.isActive) {
             if (entry && input.entries.has(entry.path)) {
                 openAttachment(entry.content, entry.path.split('/').pop() || 'download');
             } else if (/^(https?:\/\/|\/\/|mailto:|tel:)/i.test(href)) {
                 window.open(href, '_blank', 'noopener,noreferrer');
+            } else {
+                onMissing?.();
             }
         }
     }
 
     function dispose() {
+        closed = true;
         window.removeEventListener('message', receive);
         cancelPreviewDocument(frame);
     }
     window.addEventListener('message', receive);
     try {
-        show(page);
+        show(initial ?? { path: input.indexEntry });
+        dispose.navigate = show;
         return dispose;
     } catch (error) {
         dispose();

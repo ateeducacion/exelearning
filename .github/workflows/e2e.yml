@@ -135,6 +135,12 @@ jobs:
         if: matrix.browser == 'static'
         run: bun run bundle:vendor
 
+      # Same gap for the gitignored TypeScript iDevice bundles: the CLI export
+      # spec runs `src/cli` on the runner, which reads them from disk.
+      - name: Build TypeScript iDevice bundles
+        if: matrix.browser == 'static'
+        run: bun run bundle:idevices
+
       - name: Install Playwright Browsers
         run: |
           if [ "${{ matrix.browser }}" = "static" ]; then

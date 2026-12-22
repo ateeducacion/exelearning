@@ -1403,7 +1403,7 @@ describe('interactive-video iDevice export', () => {
   });
 });
 
-describe('interactive-video minimum score notice', () => {
+describe('interactive-video activity rendering', () => {
   let $interactivevideo;
   let previousScorm;
   let previousReport;
@@ -1475,6 +1475,27 @@ describe('interactive-video minimum score notice', () => {
       expect.objectContaining({ main: '.exe-interactive-video', isScorm: 1, passScoreCustom: 7 })
     );
     expect(playerWhenAsked).toBe(true);
+  });
+
+  it('displays the exported poster when the host belongs to another origin', () => {
+    global.InteractiveVideo = {
+      title: 'Wind',
+      slides: [],
+      coverType: 'poster',
+      poster: 'resources/cloud.svg',
+      i18n: $interactivevideo.i18n,
+    };
+    vi.stubGlobal('parent', {
+      get eXeLearning() { throw new DOMException('Cross-origin access', 'SecurityError'); },
+    });
+    try {
+      $interactivevideo.enable();
+      const poster = document.getElementById('exe-interactive-video-poster-img');
+      expect(poster.getAttribute('src')).toBe('content/resources/cloud.svg');
+      expect(poster.style.display).not.toBe('none');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // This iDevice keeps its custom texts in InteractiveVideo.i18n, not in msgs.

@@ -278,7 +278,13 @@ async function openVideoEditor(page: Page): Promise<FrameLocator> {
 /**
  * Helper to create a cover (frontpage) in the editor
  */
-async function createCover(page: Page, editorIframe: FrameLocator, title: string, intro: string): Promise<void> {
+async function createCover(
+    page: Page,
+    editorIframe: FrameLocator,
+    title: string,
+    intro: string,
+    poster = false,
+): Promise<void> {
     // Wait for the frontpage link to be ready and visible
     const coverLink = editorIframe.locator('#frontpage-link');
     await coverLink.waitFor({ state: 'visible', timeout: 10000 });
@@ -334,6 +340,17 @@ async function createCover(page: Page, editorIframe: FrameLocator, title: string
 
     // Give TinyMCE time to process the input
     await tinyMceBody.page().waitForTimeout(500);
+
+    if (poster) {
+        await editorIframe.locator('#frontpage-type-2').check();
+        const body = editorIframe.frameLocator('#frontpage-content-alt_ifr').locator('body');
+        await body.evaluate(el => {
+            const img = document.createElement('img');
+            img.alt = 'Video cover';
+            img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+            el.replaceChildren(img);
+        });
+    }
 
     // Submit the cover form
     const submitBtn = editorIframe.locator('#frontpage-submit');
@@ -705,9 +722,9 @@ test.describe('Interactive Video iDevice', () => {
             await addInteractiveVideoIdeviceFromPanel(page);
             await uploadVideoFile(page, TEST_DATA.videoFixture);
 
-            // Open editor and create cover with a slide
+            // Open editor and create an image cover with a slide
             const editorIframe = await openVideoEditor(page);
-            await createCover(page, editorIframe, TEST_DATA.coverTitle, TEST_DATA.coverIntro);
+            await createCover(page, editorIframe, TEST_DATA.coverTitle, TEST_DATA.coverIntro, true);
             await createTextSlide(editorIframe, TEST_DATA.textSlideContent);
             await saveAndCloseEditor(page, editorIframe);
 
@@ -730,6 +747,9 @@ test.describe('Interactive Video iDevice', () => {
             // Verify the interactive video container is visible in preview
             const videoContainer = previewIframe.locator('.exe-interactive-video').first();
             await expect(videoContainer).toBeAttached({ timeout: 10000 });
+            const poster = previewIframe.locator('#exe-interactive-video-poster-img');
+            await expect(poster).toBeVisible();
+            await expect(poster).toHaveJSProperty('naturalWidth', 1);
         });
     });
 

@@ -432,10 +432,16 @@ var $interactivevideo = {
                     posterImg.style.display = '';
                 };
                 
-                // Get AssetManager from parent/top context (for preview mode in iframe)
-                var assetManager = window.eXeLearning?.app?.project?._yjsBridge?.assetManager ||
-                                   parent?.eXeLearning?.app?.project?._yjsBridge?.assetManager ||
-                                   top?.eXeLearning?.app?.project?._yjsBridge?.assetManager;
+                // Isolated previews use the packaged image. Legacy editor frames can resolve live assets.
+                var assetManager;
+                for (const host of new Set([window, window.parent, window.top])) {
+                    try {
+                        assetManager = host?.eXeLearning?.app?.project?._yjsBridge?.assetManager;
+                        if (assetManager) break;
+                    } catch (error) {
+                        if (error.name !== 'SecurityError') throw error;
+                    }
+                }
                 
                 // If asset:// URL
                 if (posterUrl.indexOf('asset://') === 0) {

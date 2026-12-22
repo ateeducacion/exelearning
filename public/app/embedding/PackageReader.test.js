@@ -57,13 +57,20 @@ describe('renderPackage', () => {
     const options = { child: '', root: '/editor/' };
     let frame;
     let dispose;
+    let port;
     function send(href, overrides = {}) {
-        window.dispatchEvent(new MessageEvent('message', {
-            source: frame.contentWindow, origin: 'null', data: { type: 'exe-package-link', href }, ...overrides,
-        }));
+        if (overrides.data || !port?.onmessage) {
+            port = { postMessage: vi.fn(), close: vi.fn() };
+            const token = decodeURIComponent(frame.src).match(/\{ index, page \} : '([^']+)'/)?.[1];
+            window.dispatchEvent(new MessageEvent('message', {
+                source: frame.contentWindow, origin: 'null', data: token, ports: [port], ...overrides,
+            }));
+        }
+        port.onmessage?.({ data: { href }, ports: [] });
     }
 
     beforeEach(() => {
+        port = undefined;
         vi.useFakeTimers();
         vi.stubGlobal('exeExternalMediaHost', { deferProviderFrames: html => html });
         frame = document.body.appendChild(document.createElement('iframe'));
@@ -163,11 +170,15 @@ describe('renderPackage', () => {
         activation.isActive = true;
         send('missing.txt');
         send('sheet.pdf');
+        vi.stubGlobal('URL', class extends URL { static parse = undefined; });
         send('https://example.org/');
+        send('mailto:editor@example.org');
+        send('tel:+34123456789');
         send('https://user@example.org/');
         send('https://[');
         expect(open.mock.calls).toEqual([
             ['blob:file', '_blank', 'noopener,noreferrer'], ['https://example.org/', '_blank', 'noopener,noreferrer'],
+            ['mailto:editor@example.org', '_blank', 'noopener,noreferrer'], ['tel:+34123456789', '_blank', 'noopener,noreferrer'],
         ]);
         send('notes.txt');
         send(null, { data: { type: 'exe-download-elpx' } });

@@ -185,6 +185,15 @@ var $eXeTrivial = {
             $('#trivialMainContainer-' + i).show();
         });
 
+        // A course link can replace the document before pagehide, even before the first answer.
+        const save = () => $eXeTrivial.options.forEach((game, i) => {
+            if (game.gameStarted || game.gameOver) $eXeTrivial.saveDataStorage(i);
+        });
+        $(window).off('pagehide.eXeTrivial').on('pagehide.eXeTrivial', save);
+        $(document.body)
+            .off('click.eXeTrivial', 'a[href]')
+            .on('click.eXeTrivial', 'a[href]', save);
+
         let node = document.querySelector('.page-content');
         if (this.isInExe) {
             node = document.getElementById('node-content');
@@ -2576,11 +2585,6 @@ var $eXeTrivial = {
             .find('input')
             .eq(0)
             .focus();
-        $(window).on('pagehide.eXeTrivial', function () {
-            if (mOptions.gameStarted || mOptions.gameOver) {
-                $eXeTrivial.saveDataStorage(instance);
-            }
-        });
     },
 
     positionPointer: function (instance) {

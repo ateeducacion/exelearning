@@ -48,7 +48,8 @@ function httpStorage(win: Window, snapshot: () => string): string {
         if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
         if (link.origin !== root.origin || !link.pathname.startsWith(root.pathname)) return;
         const path = link.pathname.slice(root.pathname.length);
-        if (!/^(?:html\/)?[^/]+\.x?html?$/i.test(path) || link.pathname === here.pathname) return;
+        if (!/^(?:html\/)?[^/]+\.x?html?$/i.test(path)) return;
+        if (link.pathname === here.pathname && link.search === here.search) return;
         win.name = win.name.split(MARK)[0] + MARK + snapshot();
     });
     return state;

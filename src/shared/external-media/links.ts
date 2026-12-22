@@ -8,6 +8,17 @@ export type DownloadButton = (frame: HTMLIFrameElement) => HTMLElement | null;
 /** A mail or phone link opens an application, which a sandboxed frame cannot do either. */
 const LINK_PROTOCOL = /^(?:https?|mailto|tel):$/;
 
+export function openExternalLink(host: Window, href: string, base?: string): void {
+    let url: URL;
+    try {
+        url = new URL(href, base);
+    } catch {
+        return;
+    }
+    if (!LINK_PROTOCOL.test(url.protocol) || url.username || url.password) return;
+    host.open(url.href, '_blank', 'noopener,noreferrer');
+}
+
 export function receiveLinkPort(win: Window): void {
     let port: MessagePort | undefined;
     win.addEventListener('message', event => {
@@ -56,14 +67,7 @@ export function offerLinkPort(frame?: HTMLIFrameElement, download?: DownloadButt
             download?.(frame)?.click();
             return;
         }
-        let url: URL;
-        try {
-            url = new URL(data);
-        } catch {
-            return;
-        }
-        if (!LINK_PROTOCOL.test(url.protocol) || url.username || url.password) return;
-        host.open(url.href, '_blank', 'noopener,noreferrer');
+        openExternalLink(host, data);
     };
     frame.contentWindow.postMessage(LINK_PORT, '*', [port2]);
     if (download?.(frame)) port1.postMessage(DOWNLOAD);

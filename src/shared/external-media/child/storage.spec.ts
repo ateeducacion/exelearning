@@ -117,6 +117,15 @@ describe('web storage for a sandboxed document', () => {
             expect(open().sessionStorage.getItem('tab')).toBe('one');
         });
 
+        it('passes progress on a search result for this page but leaves fragment-only links alone', () => {
+            const page = next('host', 'html/page.html?q=one');
+            page.localStorage.setItem('progress', '7');
+            expect(page.follow('page.html?q=one#result')).toBe('host');
+            const reopened = next(page.follow('?q=two#result'), 'html/page.html?q=two');
+            expect(reopened.localStorage.getItem('progress')).toBe('7');
+            expect(reopened.name).toBe('host');
+        });
+
         it('keeps what was stored, each storage its own', () => {
             const first = next('');
             first.localStorage.setItem('dataEvaluation-1', '{"score":7}');

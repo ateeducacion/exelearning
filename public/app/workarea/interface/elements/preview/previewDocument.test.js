@@ -116,14 +116,20 @@ describe('isolated preview document', () => {
     it('restores progress only on the active viewer channel, even when reusing the iframe', () => {
         const iframe = frame();
         const storage = {};
+        const onLink = vi.fn(() => storage.value);
         const open = viewer => {
             const port = { postMessage: vi.fn(), close: vi.fn() };
-            loadPreviewDocument(iframe, html, assets, { storage: viewer });
+            loadPreviewDocument(iframe, html, assets, { storage: viewer, onLink });
             request(iframe, ticket(iframe), port);
             return port;
         };
         const first = open(storage);
         first.onmessage({ data: '[{"k":"v"},{}]', ports: [] });
+        first.onmessage({ data: { href: 'next.html' }, ports: [{}] });
+        expect(onLink).not.toHaveBeenCalled();
+        first.onmessage({ data: { href: 'next.html' }, ports: [] });
+        expect(onLink).toHaveBeenCalledExactlyOnceWith('next.html');
+        expect(onLink).toHaveReturnedWith('[{"k":"v"},{}]');
         const second = open(storage);
         expect(first.onmessage).toBeNull();
         expect(second.postMessage.mock.calls[0][0].state).toBe('[{"k":"v"},{}]');

@@ -55,6 +55,7 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
         const blobs = entries.map(item => item.blob ?? null);
         try {
             port.postMessage({ html, blobs, page, images, render, state: storage && (storage.value ?? '') });
+            html = null; // The retry no longer needs the inlined document.
         } catch (error) {
             port.close();
             throw error;
@@ -72,6 +73,8 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
                 storage.value = data;
                 return;
             }
+            // The same port delivers all writes from the click before replacing the page.
+            if (!ports.length && typeof data?.href === 'string') return options.onLink?.(data.href);
             if (ports.length !== 1 || !Number.isInteger(data?.index)) return;
             try {
                 const child = entries[data.index]?.child?.(data.page);
@@ -124,7 +127,10 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
 const render = String.raw`(() => {
     const { html, blobs, images, page, channel, state } = document.currentScript.payload;
     document.open();
-    if (state !== undefined) window.__exeStorage = { state, save: value => channel.postMessage(value) };
+    if (state !== undefined) {
+        window.__exeStorage = { state, save: value => channel.postMessage(value) };
+        window.__exeNavigate = href => channel.postMessage({ href });
+    }
     const urls = [];
     const url = i => urls[i] ??= blobs[i] instanceof Blob
         ? URL.createObjectURL(blobs[i]) : location.href.split('?')[0] + '?frame=' + i;

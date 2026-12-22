@@ -41,6 +41,7 @@ describe('trivial iDevice export', () => {
 
   afterEach(() => {
     $(window).off('pagehide.eXeTrivial');
+    $(document.body).off('click.eXeTrivial', 'a[href]');
     delete global.$eXeTrivial;
     document.body.innerHTML = '';
   });
@@ -66,6 +67,8 @@ describe('trivial iDevice export', () => {
       $eXeTrivial.loadGameBoard = vi.fn();
       $eXeTrivial.sendScore = vi.fn();
 
+      $eXeTrivial.activities = $('<div class="trivial-IDevice"></div>');
+      $eXeTrivial.loadGame();
       $eXeTrivial.addEvents(0);
       $(window).trigger('pagehide');
 
@@ -495,6 +498,25 @@ describe('trivial iDevice export', () => {
     afterEach(() => {
       global.localStorage = previousLocalStorage;
       document.body.innerHTML = '';
+    });
+
+    it('saves the running clock before following a link, even before the first answer', () => {
+      $eXeTrivial.activities = $();
+      $eXeTrivial.loadGame();
+      $eXeTrivial.loadGame();
+      $eXeTrivial.options = [
+        { storageKey: 'one', gameStarted: true, contadorJuego: 42 },
+        { storageKey: 'idle', gameStarted: false },
+      ];
+      const save = vi.spyOn($eXeTrivial, 'saveDataStorage');
+      const link = $('<a href="next.html">Next</a>').appendTo(document.body);
+      link.on('click', event => event.preventDefault()).trigger('click').remove();
+      expect(save).toHaveBeenCalledExactlyOnceWith(0);
+      expect(JSON.parse(store.one).contadorJuego).toBe(42);
+      expect(store.idle).toBeUndefined();
+      $eXeTrivial.options[0].contadorJuego = 49;
+      $(window).trigger('pagehide');
+      expect(JSON.parse(store.one).contadorJuego).toBe(49);
     });
 
     it("names the entry after the board's own component", () => {

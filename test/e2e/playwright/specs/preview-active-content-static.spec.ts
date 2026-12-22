@@ -236,8 +236,12 @@ test.describe('Static browser preview isolation', () => {
         // carries everything, which is what makes the transport hold offline.
         await page.context().setOffline(true);
         try {
+            await frame.locator('body').evaluate(body => {
+                body.addEventListener('click', () => localStorage.setItem('timer', '42'));
+            });
             await frame.locator('#siteNav a', { hasText: 'Second page' }).click();
             await expect(frame.locator('#page-two-marker')).toBeVisible();
+            expect(await frame.locator('body').evaluate(() => localStorage.getItem('timer'))).toBe('42');
             expect((await iframe.getAttribute('sandbox')) ?? '').not.toContain('allow-same-origin');
             expect(await iframe.getAttribute('srcdoc')).toBeNull();
 
@@ -247,8 +251,13 @@ test.describe('Static browser preview isolation', () => {
             const offlineTab = await opened;
             const offlineFrame = offlineTab.frameLocator('iframe[sandbox]');
             await expect(offlineFrame.locator('#page-two-marker')).toBeVisible();
-            await offlineFrame.locator('#siteNav a').first().click();
+            await offlineFrame.locator('body').evaluate(body => {
+                body.addEventListener('click', () => localStorage.setItem('timer', '37'));
+            });
+            await offlineFrame.locator('#siteNav a').first().press('Enter');
             await expect(offlineFrame.locator('body')).toHaveAttribute('data-marker', 'ran');
+            expect(await offlineFrame.locator('body').evaluate(() => localStorage.getItem('timer'))).toBe('37');
+            expect(await frame.locator('body').evaluate(() => localStorage.getItem('timer'))).toBe('42');
             await expect(frame.locator('#page-two-marker')).toBeVisible();
             expect(await offlineTab.evaluate(() => window.opener === null)).toBe(true);
             expect(await offlineFrame.locator('html').evaluate(() => [window.origin, document.referrer])).toEqual([

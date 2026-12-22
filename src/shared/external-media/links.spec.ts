@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'bun:test';
-import { offerLinkPort, receiveLinkPort } from './links';
+import { offerLinkPort, openExternalLink, receiveLinkPort } from './links';
 
 describe('external links in an opaque viewer', () => {
+    it('allows a protocol-relative address with a reader base, never credentials', () => {
+        const opened: string[] = [];
+        const host = { open: (href: string) => opened.push(href) } as unknown as Window;
+        openExternalLink(host, '//example.org/');
+        openExternalLink(host, '//user@example.org/', 'https://reader.example/');
+        openExternalLink(host, '//example.org/', 'https://reader.example/');
+        expect(opened).toEqual(['https://example.org/']);
+    });
+
     it('forwards only a real new-window link through a port offered by the parent', () => {
         const events: Record<string, (event: unknown) => void> = {};
         const win = {

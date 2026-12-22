@@ -403,17 +403,6 @@ export default class PreviewPanelManager {
                 }
                 return;
             }
-
-            if (event.data?.type === 'exe-blob-navigate' && typeof event.data.href === 'string') {
-                const { href } = event.data;
-                if (href.startsWith('#')) {
-                    // A native anchor changes the isolated location without replacing the document.
-                    viewer.page = { ...page, url: new URL(href, page.url ?? 'https://preview.invalid/') };
-                    return;
-                }
-                const entry = packageEntry(files, href, page?.path);
-                if (entry) this._loadInlinedPage({ path: entry.path, url: entry.url }, viewer);
-            }
         };
         window.addEventListener('message', this._previewMessage, { signal });
     }
@@ -737,6 +726,17 @@ export default class PreviewPanelManager {
         }, { once: true, signal: this._events.signal });
     }
 
+    _navigateInlinedPage(viewer, href) {
+        const { files, page } = viewer;
+        if (href.startsWith('#')) {
+            // A native anchor changes the isolated location without replacing the document.
+            viewer.page = { ...page, url: new URL(href, page.url ?? 'https://preview.invalid/') };
+            return;
+        }
+        const entry = packageEntry(files, href, page?.path);
+        if (entry) this._loadInlinedPage({ path: entry.path, url: entry.url }, viewer);
+    }
+
     _loadInlinedPage(position = { path: 'index.html' }, viewer = this._preview) {
         const { path: pagePath, url } = position;
         const files = viewer?.files;
@@ -755,6 +755,7 @@ export default class PreviewPanelManager {
         const html = this._injectInlinedNavigationHandler(prepared.html);
         this.injectHtmlToIframe(html, viewer.frame, prepared.assets, {
             page: pagePath, images: viewer.images, url, storage: viewer.storage ??= {},
+            onLink: href => this._navigateInlinedPage(viewer, href),
         });
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
@@ -762,8 +763,7 @@ export default class PreviewPanelManager {
 
     /**
      * Inject a navigation handler script into an inlined preview page.
-     * External links open directly in a new tab. Document/media links and
-     * internal page links send postMessage to parent for handling.
+     * The host handles files and external links. Page links use the progress channel.
      * @param {string} html - The HTML content
      * @returns {string} HTML with navigation handler injected
      */
@@ -771,9 +771,10 @@ export default class PreviewPanelManager {
         const script = `<script>
 (function() {
     window.addEventListener('hashchange', function() {
-        window.parent.postMessage({ type: 'exe-blob-navigate', href: location.hash || '#' }, '*');
+        window.__exeNavigate(location.hash || '#');
     });
     document.addEventListener('click', function(e) {
+        if (e.defaultPrevented) return;
         var link = e.target.closest('a[href]');
         if (!link) return;
         var href = link.getAttribute('href');
@@ -801,13 +802,10 @@ export default class PreviewPanelManager {
             return;
         }
 
-        // Internal HTML page: navigate via parent
+        // iDevices save their progress on the body before this click bubbles up.
         e.preventDefault();
-        window.parent.postMessage({
-            type: 'exe-blob-navigate',
-            href: href
-        }, '*');
-    }, true);
+        window.__exeNavigate(href);
+    });
 })();
 </script>`;
         // Replace the LAST </body> to avoid matching inside inlined JS string literals

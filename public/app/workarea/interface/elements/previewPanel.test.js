@@ -10,6 +10,16 @@ function stubPreviewWindow(iframe) {
   return win;
 }
 
+function pagePort(frame, init = {}) {
+  const data = decodeURIComponent(frame.src).match(/\{ index, page \} : '([^']+)'/)[1];
+  const port = { postMessage: vi.fn(), close: vi.fn() };
+  const source = frame.contentWindow || stubPreviewWindow(frame);
+  frame.ownerDocument.defaultView.dispatchEvent(new MessageEvent('message', {
+    data, ports: [port], source, origin: 'null', ...init,
+  }));
+  return port;
+}
+
 /** What the editor serves as the external-media child bundle, in these tests. */
 const MEDIA_CHILD_SOURCE = '/* external media child */window.exeExternalMediaChild={};';
 const MEDIA_CHILD_PATH = 'libs/exe-external-media-child.min.js';
@@ -523,15 +533,15 @@ describe('PreviewPanelManager', () => {
       const html = '<html><body><p>hello</p></body></html>';
       const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
-      expect(result).toContain('exe-blob-navigate');
-      expect(result.indexOf('exe-blob-navigate')).toBeLessThan(result.indexOf('</body>'));
+      expect(result).toContain('__exeNavigate');
+      expect(result.indexOf('__exeNavigate')).toBeLessThan(result.indexOf('</body>'));
     });
 
     it('should append script when body tag is missing', () => {
       const html = '<html><head></head></html>';
       const result = manager._injectInlinedNavigationHandler(html, 'index.html');
 
-      expect(result).toContain('exe-blob-navigate');
+      expect(result).toContain('__exeNavigate');
       expect(result).toMatch(/<\/script>\s*$/);
     });
 
@@ -1161,9 +1171,7 @@ describe('PreviewPanelManager', () => {
     });
 
 
-    const navigate = (href, frame = manager.iframe) => manager._previewMessage({
-      source: frame.contentWindow || stubPreviewWindow(frame), origin: 'null', data: { type: 'exe-blob-navigate', href },
-    });
+    const navigate = href => manager._navigateInlinedPage(manager._preview, href);
 
     it('indexes dynamic images once per export and keeps page-specific assets private', async () => {
       manager.bindEvents();
@@ -1256,7 +1264,7 @@ describe('PreviewPanelManager', () => {
       vi.spyOn(manager, '_generatePreviewFiles').mockResolvedValue({ success: true, files, pagePaths });
       await manager.open();
       await manager.pin();
-      await navigate('html/p2.html#answer', manager.pinnedIframe);
+      await navigate('html/p2.html#answer');
       await manager.refresh();
       expect(receivePage(manager.pinnedIframe)).toContain('exe-preview-pdf-link');
       selected.mockReturnValue('three');
@@ -1282,7 +1290,7 @@ describe('PreviewPanelManager', () => {
         });
       await manager.open();
       await manager.pin();
-      await navigate('html/p2.html#answer', manager.pinnedIframe);
+      await navigate('html/p2.html#answer');
 
       const refreshing = manager.refresh();
       selected.mockReturnValue('new');
@@ -1459,7 +1467,7 @@ describe('PreviewPanelManager', () => {
       expect(html).toContain('<style>'); // stylesheet inlined: nothing is fetched from the editor origin
       expect(html).toContain('exe-preview-asset:0');
       expect([...inject.mock.calls[0][2].values()][0].blob.type).toBe('image/png');
-      expect(html).toContain('exe-blob-navigate'); // parent-bridged navigation
+      expect(html).toContain('__exeNavigate'); // parent-bridged navigation
       expect(global.URL.createObjectURL).not.toHaveBeenCalled(); // and no editor-origin blob anywhere
     });
 
@@ -1553,12 +1561,7 @@ describe('PreviewPanelManager', () => {
 
     function receivePage(frame) {
       expect(frame.hasAttribute('srcdoc')).toBe(false);
-      const [_, data] = decodeURIComponent(frame.src).match(/\{ index, page \} : '([^']+)'/);
-      const port = { postMessage: vi.fn(), close: vi.fn() };
-      const source = frame.contentWindow || stubPreviewWindow(frame);
-      frame.ownerDocument.defaultView.dispatchEvent(new MessageEvent('message', {
-        data, ports: [port], source, origin: 'null',
-      }));
+      const port = pagePort(frame);
       const payload = port.postMessage.mock.calls[0][0];
       if (payload.state === undefined) expect(port.close).toHaveBeenCalledOnce();
       else expect(port.onmessage).toEqual(expect.any(Function));
@@ -1587,17 +1590,15 @@ describe('PreviewPanelManager', () => {
       const frame = doc.querySelector('iframe');
       expect(frame.getAttribute('sandbox')).toBe(OPAQUE_SANDBOX);
       const first = frame.src;
-      expect(receivePage(frame)).toContain('window.marker=1');
       expect(media.host.attach).toHaveBeenCalledWith(frame, expect.objectContaining({ inline: true, policy: { strict: true } }));
-
-      const source = stubPreviewWindow(frame);
-      const data = { type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' };
+      expect(pagePort(frame, { source: {} }).postMessage).not.toHaveBeenCalled();
+      expect(pagePort(frame, { origin: 'https://example.org' }).postMessage).not.toHaveBeenCalled();
+      expect(frame.src).toBe(first);
+      const port = pagePort(frame);
+      expect(port.postMessage.mock.calls[0][0].html).toContain('window.marker=1');
       manager.close();
       expect(tab.close).not.toHaveBeenCalled();
-      tab.dispatchEvent(new MessageEvent('message', { source: {}, origin: 'null', data }));
-      tab.dispatchEvent(new MessageEvent('message', { source, origin: 'https://example.org', data }));
-      expect(frame.src).toBe(first);
-      tab.dispatchEvent(new MessageEvent('message', { source, origin: 'null', data }));
+      port.onmessage({ data: { href: 'html/p2.html' }, ports: [] });
       expect(receivePage(frame)).toContain('exe-preview-pdf-link');
 
       manager._endOpaquePreview();
@@ -1747,32 +1748,24 @@ describe('PreviewPanelManager', () => {
       expect(global.open).not.toHaveBeenCalled();
     });
 
-    it('ignores a navigation request without a source', async () => {
+    it('only accepts navigation on the active preview port', () => {
+      const frame = manager.iframe;
+      manager._loadInlinedPage();
       const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
-      await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' });
+      expect(pagePort(frame, { source: null }).postMessage).not.toHaveBeenCalled();
+      expect(pagePort(frame, { source: {} }).postMessage).not.toHaveBeenCalled();
+      const port = pagePort(frame);
+      port.onmessage({ data: { href: { toString: () => 'html/p2.html' } }, ports: [] });
       expect(loadSpy).not.toHaveBeenCalled();
-    });
-
-    it('ignores a navigation request from a window that is not a preview frame', async () => {
-      stubPreviewWindow(mockElements['preview-iframe']);
-      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
-      await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' }, {});
-      expect(loadSpy).not.toHaveBeenCalled();
-    });
-
-    it('navigates when the request comes from the preview frame', async () => {
-      const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
-      const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
-      await dispatch({ type: 'exe-blob-navigate', href: 'html/p2.html', currentPage: 'index.html' }, previewWindow);
+      port.onmessage({ data: { href: 'html/p2.html' }, ports: [] });
       expect(loadSpy).toHaveBeenCalledWith({ path: 'html/p2.html', url: expect.objectContaining({ pathname: '/html/p2.html' }) }, manager._preview);
     });
 
     it('resolves the HTML entry separately from reader state and reserves the loader parameters', async () => {
       const frame = mockElements['preview-iframe'];
-      const previewWindow = stubPreviewWindow(frame);
-      manager._preview.page = { path: 'html/p2.html' };
+      manager._loadInlinedPage({ path: 'html/p2.html' });
       const href = '../index.html?q=caf%C3%A9+con+leche&nav=false&exe-presentation=1&frame=2&page=a&exe-teacher=0&print=1#answer';
-      await dispatch({ type: 'exe-blob-navigate', href }, previewWindow);
+      pagePort(frame).onmessage({ data: { href }, ports: [] });
       expect(manager._preview.page.path).toBe('index.html');
       const url = new URL(frame.src);
       expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -1785,7 +1778,6 @@ describe('PreviewPanelManager', () => {
       const previewWindow = stubPreviewWindow(mockElements['preview-iframe']);
       const loadSpy = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
       global.open = vi.fn();
-      await dispatch({ type: 'exe-blob-navigate', href: { toString: () => 'html/p2.html' } }, previewWindow);
       await dispatch({ type: 'exe-blob-open-document', href: ['content/doc.pdf'] }, previewWindow);
       expect(loadSpy).not.toHaveBeenCalled();
       expect(global.open).not.toHaveBeenCalled();

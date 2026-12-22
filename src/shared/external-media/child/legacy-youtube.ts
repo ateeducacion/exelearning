@@ -95,12 +95,11 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
 
         const events = config.events ?? {};
         let media: MediaController | null = null;
-        let opening = false;
+        // Only the most recent request can install a player.
+        let opening: Promise<MediaController | null> | undefined;
         let time = 0;
         /** Where the part of the video a question uses ends, until it is reached. */
         let end = 0;
-        /** Only the last video asked for is listened to. */
-        let asked = 0;
         let started = false;
         /** A pause asked for before the video starts, which the host has nothing to apply to yet. */
         let held = false;
@@ -188,19 +187,19 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
         }
 
         async function open(): Promise<void> {
-            const request = ++asked;
-            opening = true;
             media = null;
             started = held = false;
             const start = Math.floor(time);
-            const opened = await openMedia({
+            const request = openMedia({
                 provider: 'youtube',
                 videoId,
                 autoplay: true,
                 ...(start > 0 ? { start } : {}),
             }).catch(() => null);
-            if (request !== asked) return;
-            opening = false;
+            opening = request;
+            const opened = await request;
+            if (request !== opening) return;
+            opening = undefined;
             if (!opened) {
                 fail(NOT_EMBEDDABLE, true);
                 return;

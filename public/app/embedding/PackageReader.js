@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Standalone reader adapted from ateeducacion/gdrive-exelearning. Only hosts opening local ZIPs need it.
 import { unzipSync } from 'fflate';
+import { openExternalLink } from '../../../src/shared/external-media/links.ts';
 import { cancelPreviewDocument, loadPreviewDocument } from '../workarea/interface/elements/preview/previewDocument.js';
 import {
     addExternalMediaChild, collectImages, indexLegacyNames, inlineMime, isHtmlEntry, packageEntry, preparePreviewPage,
@@ -106,7 +107,7 @@ document.addEventListener('click', event => {
     if (event.defaultPrevented || !href || /^(#|blob:|data:|javascript:)/i.test(href)) return;
     if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return event.stopPropagation();
     event.preventDefault();
-    parent.postMessage({ type: 'exe-package-link', href }, '*');
+    window.__exeNavigate(href);
 });
 </script>`;
 
@@ -147,34 +148,32 @@ export function renderPackage(frame, input, {
         url.hash = hash;
         page = path;
         loadPreviewDocument(frame, result.html + links(!!openExternal), result.assets, {
-            page, images: inventory.images, teacher, retryLabel, url, storage,
+            page, images: inventory.images, teacher, retryLabel, url, storage, onLink: follow,
         });
     }
 
+    function activated() {
+        return frame.ownerDocument.activeElement === frame && navigator.userActivation?.isActive;
+    }
+
     function receive({ source, origin, data }) {
-        if (!source || source !== frame.contentWindow || origin !== 'null') return;
-        const { type, href } = data ?? {};
-        const activated = frame.ownerDocument.activeElement === frame && navigator.userActivation?.isActive;
-        if (type === 'exe-download-elpx' && activated) {
-            if (onDownload) onDownload();
-            else if (input.bytes) openAttachment(input.bytes, input.filename);
-            else onMissing?.();
-            return;
-        }
-        if (type !== 'exe-package-link' || typeof href !== 'string') return;
+        if (!source || source !== frame.contentWindow || origin !== 'null' || data?.type !== 'exe-download-elpx' || !activated()) return;
+        if (onDownload) onDownload();
+        else if (input.bytes) openAttachment(input.bytes, input.filename);
+        else onMissing?.();
+    }
+
+    function follow(href) {
         const entry = packageEntry(files, href, page);
         if (entry && isHtmlEntry(entry.path)) {
             const position = { path: entry.path, search: entry.url.search, hash: entry.url.hash };
             if (onNavigate) onNavigate(position);
             else show(position);
-        } else if (activated) {
+        } else if (activated()) {
             if (entry && input.entries.has(entry.path)) {
                 openAttachment(entry.content, entry.path.split('/').pop() || 'download');
             } else if (/^(mailto:|tel:)/i.test(href) || (openExternal && /^(https?:\/\/|\/\/)/i.test(href))) {
-                const url = URL.parse(href, location.href);
-                if (url && !url.username && !url.password && /^(https?|mailto|tel):$/.test(url.protocol)) {
-                    window.open(url.href, '_blank', 'noopener,noreferrer');
-                }
+                openExternalLink(window, href, location.href);
             } else {
                 onMissing?.();
             }

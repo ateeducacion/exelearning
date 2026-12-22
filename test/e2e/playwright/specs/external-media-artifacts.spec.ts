@@ -179,6 +179,17 @@ test('an HTTP course passes progress on a local link and consumes the handoff', 
                 sessionStorage.getItem('tab'),
             ]),
     ).toEqual(['null', '', '7', 'one']);
+    await course.locator('#next').evaluate(node => {
+        node.innerHTML = '<a href="?q=word">Search result</a>';
+        node.addEventListener('click', () => localStorage.setItem('dataEvaluation-1', '8'));
+    });
+    await course.getByRole('link', { name: 'Search result' }).click();
+    await expect(course.locator('#next')).toHaveText('Next');
+    expect(
+        await course
+            .locator('#next')
+            .evaluate(() => [location.search, window.name, localStorage.getItem('dataEvaluation-1')]),
+    ).toEqual(['?q=word', '', '8']);
 });
 
 test('the package button uses the original offered by its own viewer once', async ({ page }) => {

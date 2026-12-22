@@ -119,7 +119,9 @@ test('a standalone reader uses packaged game images and the host controls page h
             frame,
             { indexEntry, entries },
             {
-                child: '',
+                child: await (
+                    await fetch('/app/common/exe_external_media/dist/exe-external-media-child.min.js')
+                ).text(),
                 initial: { path: indexEntry, search: '?exe-presentation=0' },
                 onNavigate: (position: { path: string }) => dispose.navigate(position),
             },
@@ -129,8 +131,19 @@ test('a standalone reader uses packaged game images and the host controls page h
     const course = page.frameLocator('iframe');
     await expect(course.locator('img')).toHaveJSProperty('naturalWidth', 17);
     expect(await course.locator('body').evaluate(() => location.search)).toBe('?exe-presentation=0');
+    await course.locator('body').evaluate(body => {
+        body.addEventListener('click', () => {
+            localStorage.setItem('progress', '7');
+            sessionStorage.setItem('timer', '42');
+        });
+    });
     await course.getByRole('link', { name: 'Next' }).click();
     await expect(course.locator('#two')).toHaveText('Two');
+    expect(
+        await course
+            .locator('#two')
+            .evaluate(() => [localStorage.getItem('progress'), sessionStorage.getItem('timer')]),
+    ).toEqual(['7', '42']);
     expect(await course.locator('body').evaluate(() => [window.origin, location.search, location.hash])).toEqual([
         'null',
         '?q=echo',

@@ -18,7 +18,7 @@ export const INLINE_SLOT = 'inline-slot-v1';
 export const MEDIA_TYPE = 'exe-media';
 
 /** Content → host, over the private port. */
-export const MEDIA_COMMANDS = ['open', 'play', 'pause', 'seek', 'close', 'place'] as const;
+export const MEDIA_COMMANDS = ['open', 'play', 'pause', 'seek', 'mute', 'unmute', 'close', 'place'] as const;
 
 /** Host → content, over the private port. */
 export const MEDIA_EVENTS = ['ready', 'play', 'pause', 'ended', 'timeupdate', 'error', 'closed'] as const;

@@ -28,6 +28,14 @@ describe('publicViewCspHeader', () => {
         expect(csp).toContain("frame-ancestors 'self'");
     });
 
+    it('keeps the response sandbox on embedded websites in both profiles', () => {
+        for (const profile of ['compatible', 'strict'] as const) {
+            const embedded = publicViewCspHeader(profile, true);
+            expect(embedded).not.toContain('frame-ancestors');
+            expect(embedded).toBe(publicViewCspHeader(profile).replace("; frame-ancestors 'self'", ''));
+        }
+    });
+
     it('keeps the compatible profile by default (external https resources allowed)', () => {
         expect(csp).toContain("default-src 'self' data: blob: https:");
         expect(csp).toContain("connect-src 'self' https:");

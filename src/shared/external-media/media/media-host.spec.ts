@@ -259,11 +259,15 @@ describe('commanding the player', () => {
         command({ action: 'play' });
         command({ action: 'pause' });
         command({ action: 'seek', t: 12.5 });
+        command({ action: 'mute' });
+        command({ action: 'unmute' });
 
         expect(playerPosts.map(p => JSON.parse(p.message as string).func)).toEqual([
             'playVideo',
             'pauseVideo',
             'seekTo',
+            'mute',
+            'unMute',
         ]);
     });
 

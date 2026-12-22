@@ -753,7 +753,9 @@ export default class PreviewPanelManager {
 
         viewer.page = position;
         const html = this._injectInlinedNavigationHandler(prepared.html);
-        this.injectHtmlToIframe(html, viewer.frame, prepared.assets, { page: pagePath, images: viewer.images, url });
+        this.injectHtmlToIframe(html, viewer.frame, prepared.assets, {
+            page: pagePath, images: viewer.images, url, storage: viewer.storage ??= {},
+        });
 
         Logger.log(`[PreviewPanel] Inlined preview page loaded: ${pagePath}`);
     }
@@ -777,8 +779,8 @@ export default class PreviewPanelManager {
         var href = link.getAttribute('href');
         if (!href) return;
 
-        // Allow anchors, mailto, javascript, blob, data
-        if (/^(#|mailto:|javascript:|blob:|data:)/i.test(href)) return;
+        // Allow anchors, mailto, tel, javascript, blob, data
+        if (/^(#|mailto:|tel:|javascript:|blob:|data:)/i.test(href)) return;
 
         // The shared link handler mediates external links outside this sandbox.
         if (/^https?:\\/\\//i.test(href)) {
@@ -824,7 +826,7 @@ export default class PreviewPanelManager {
         const win = window.open(desktop ? '/app/preview.html' : '', '_blank');
         if (!win) return;
         // Capture at the click, not when the detached shell eventually signals readiness.
-        const tab = { ...this._preview };
+        const tab = { ...this._preview, storage: { ...this._preview.storage } };
         this._inlinedTabs.set(win, tab);
         if (!desktop && navigator.onLine === false) {
             win.opener = null;

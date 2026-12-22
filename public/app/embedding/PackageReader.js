@@ -104,7 +104,7 @@ const links = openExternal => `<script>
 document.addEventListener('click', event => {
     const href = event.target.closest('a[href]')?.getAttribute('href');
     if (event.defaultPrevented || !href || /^(#|blob:|data:|javascript:)/i.test(href)) return;
-    if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return;
+    if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return event.stopPropagation();
     event.preventDefault();
     parent.postMessage({ type: 'exe-package-link', href }, '*');
 });
@@ -127,7 +127,7 @@ function openAttachment(bytes, name) {
 
 /** The host supplies an opaque frame and a verified external-media player. Dispose before replacing the package. */
 export function renderPackage(frame, input, {
-    child, root = '', teacher = false, retryLabel, initial, onNavigate, onMissing, openExternal = true,
+    child, root = '', teacher = false, retryLabel, initial, onNavigate, onMissing, onDownload, openExternal = true, storage = {},
 }) {
     const files = addExternalMediaChild(
         Object.fromEntries(input.entries), child, window.exeExternalMediaHost.deferProviderFrames,
@@ -147,15 +147,17 @@ export function renderPackage(frame, input, {
         url.hash = hash;
         page = path;
         loadPreviewDocument(frame, result.html + links(!!openExternal), result.assets, {
-            page, images: inventory.images, teacher, retryLabel, url,
+            page, images: inventory.images, teacher, retryLabel, url, storage,
         });
     }
 
     function receive({ source, origin, data }) {
         if (!source || source !== frame.contentWindow || origin !== 'null') return;
         const { type, href } = data ?? {};
-        if (type === 'exe-download-elpx' && navigator.userActivation.isActive) {
-            if (input.bytes) openAttachment(input.bytes, input.filename);
+        const activated = frame.ownerDocument.activeElement === frame && navigator.userActivation?.isActive;
+        if (type === 'exe-download-elpx' && activated) {
+            if (onDownload) onDownload();
+            else if (input.bytes) openAttachment(input.bytes, input.filename);
             else onMissing?.();
             return;
         }
@@ -165,11 +167,14 @@ export function renderPackage(frame, input, {
             const position = { path: entry.path, search: entry.url.search, hash: entry.url.hash };
             if (onNavigate) onNavigate(position);
             else show(position);
-        } else if (navigator.userActivation.isActive) {
+        } else if (activated) {
             if (entry && input.entries.has(entry.path)) {
                 openAttachment(entry.content, entry.path.split('/').pop() || 'download');
-            } else if (/^(https?:\/\/|\/\/|mailto:|tel:)/i.test(href)) {
-                window.open(href, '_blank', 'noopener,noreferrer');
+            } else if (/^(mailto:|tel:)/i.test(href) || (openExternal && /^(https?:\/\/|\/\/)/i.test(href))) {
+                const url = URL.parse(href, location.href);
+                if (url && !url.username && !url.password && /^(https?|mailto|tel):$/.test(url.protocol)) {
+                    window.open(url.href, '_blank', 'noopener,noreferrer');
+                }
             } else {
                 onMissing?.();
             }

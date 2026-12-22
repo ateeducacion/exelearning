@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { JSDOM } from 'jsdom';
 import type { OpenOptions } from '../media/controller';
+import { MEDIA_TYPE } from '../protocol/messages';
+import { validateMediaCommand } from '../protocol/schemas';
 import { FACADE_TEXT } from './facade';
 import { installLegacyYoutube, LEGACY_PLAYER_NOTE, type LegacyYoutubeWindow } from './legacy-youtube';
 
@@ -20,6 +22,7 @@ interface FakeMedia {
     play(): void;
     pause(): void;
     seek(seconds: number): void;
+    setMuted(muted: boolean): void;
 }
 
 function fakeMedia(): FakeMedia {
@@ -33,6 +36,7 @@ function fakeMedia(): FakeMedia {
         emit: (event, payload) => (listeners[event] ?? []).forEach(listener => listener(payload)),
         play: () => media.calls.push('play'),
         pause: () => media.calls.push('pause'),
+        setMuted: value => media.calls.push(value ? 'mute' : 'unmute'),
         seek: seconds => media.calls.push(`seek ${seconds}`),
     };
     return media;
@@ -215,6 +219,26 @@ describe('the player the script is given', () => {
         expect(requests).toHaveLength(1);
     });
 
+    it('does not lose a pause asked for before the video starts', async () => {
+        for (const wait of [false, true]) {
+            const media = fakeMedia();
+            answers = [media];
+            page();
+            const video = player();
+            video.playVideo();
+            if (wait) await settle();
+            video.pauseVideo();
+            await settle();
+            media.emit('play');
+            expect(media.calls.at(-1)).toBe('pause');
+            media.emit('pause');
+            // The learner plays it from the host.
+            const { length } = media.calls;
+            media.emit('play');
+            expect(media.calls).toHaveLength(length);
+        }
+    });
+
     it('opens it again where it was, once the learner has closed the player', async () => {
         page();
         const first = answers[0] as FakeMedia;
@@ -300,5 +324,104 @@ describe('when the video cannot be played here', () => {
         media.emit('error', { code: 'not_ready', fatal: false });
 
         expect(heard).toEqual(['error 101', 'error 150']);
+    });
+});
+
+/** The games ask for a player with no video, and load one with each question. */
+describe('the player a game is given', () => {
+    const NEXT = 'dQw4w9WgXcQ';
+    type GamePlayer = Player & {
+        loadVideoById(video: unknown): void;
+        getIframe(): Element;
+        mute(): void;
+        unMute(): void;
+        stopVideo(): void;
+    };
+
+    function game(): GamePlayer {
+        dom = new JSDOM('<body><div class="quext-IDevice"><div id="quextVideo-0"></div></div></body>', {
+            url: 'https://lms.example/content.php/token/7/index.html',
+        });
+        win = dom.window as unknown as typeof win;
+        const driven = installLegacyYoutube({
+            win,
+            openMedia: request => {
+                requests.push(request);
+                return Promise.resolve((answers.shift() ?? null) as never);
+            },
+        });
+        // What is true only of an interactive video, whose start link is then left alone.
+        expect(driven).toBe(false);
+        return player('quextVideo-0', '') as GamePlayer;
+    }
+
+    it('is ready under the name the game looks its instance up by, and asks for nothing yet', async () => {
+        const video = game();
+        await settle();
+        expect(heard).toEqual(['ready']);
+        expect(video.getIframe().id).toBe('quextVideo-0');
+        expect(requests).toEqual([]);
+        video.playVideo();
+        await settle();
+        expect(requests).toEqual([]);
+    });
+
+    it('opens each video from where the question says, beside the content, as the host only drives it there', async () => {
+        const video = game();
+        answers = [fakeMedia(), fakeMedia()];
+        video.loadVideoById({ videoId: VIDEO, startSeconds: 12.4, endSeconds: 20 });
+        await settle();
+        expect(requests).toEqual([{ provider: 'youtube', videoId: VIDEO, autoplay: true, start: 12 }]);
+        expect(
+            requests.every(request => validateMediaCommand({ ...request, type: MEDIA_TYPE, v: 1, action: 'open' })),
+        ).toBe(true);
+        expect(video.getIframe().textContent).toBe(LEGACY_PLAYER_NOTE);
+        video.loadVideoById({ videoId: NEXT, startSeconds: 0.1, endSeconds: 9 });
+        await settle();
+        expect(requests[1]).toEqual({ provider: 'youtube', videoId: NEXT, autoplay: true });
+    });
+
+    it('stops at the end of the question’s part, once', async () => {
+        const video = game();
+        const media = answers[0] as FakeMedia;
+        video.loadVideoById({ videoId: VIDEO, startSeconds: 5, endSeconds: 20 });
+        await settle();
+        heard = [];
+        media.emit('timeupdate', { currentTime: 19.9, duration: 60 });
+        expect(media.calls).toEqual([]);
+        media.emit('timeupdate', { currentTime: 20.1, duration: 60 });
+        media.emit('timeupdate', { currentTime: 20.3, duration: 60 });
+        expect(media.calls).toEqual(['pause']);
+        expect(heard).toEqual(['state 0']);
+        expect(video.getCurrentTime()).toBe(20.3);
+    });
+
+    it('listens only to the last video asked for, however late the first one is answered', async () => {
+        const video = game();
+        const [first, second] = [answers[0] as FakeMedia, fakeMedia()];
+        answers.push(second);
+        video.loadVideoById({ videoId: VIDEO, startSeconds: 0, endSeconds: 0 });
+        video.loadVideoById({ videoId: NEXT, startSeconds: 0, endSeconds: 0 });
+        await settle();
+        first.emit('timeupdate', { currentTime: 50, duration: 60 });
+        expect(video.getCurrentTime()).toBe(0);
+        second.emit('timeupdate', { currentTime: 3, duration: 60 });
+        expect(video.getCurrentTime()).toBe(3);
+        video.stopVideo();
+        expect(second.calls).toEqual(['pause']);
+        video.mute();
+        video.unMute();
+        expect(second.calls).toEqual(['pause', 'mute', 'unmute']);
+    });
+
+    it('applies a timed mute requested before the question starts playing', async () => {
+        const video = game();
+        const opened = answers[0] as FakeMedia;
+        video.loadVideoById({ videoId: VIDEO });
+        video.mute();
+        await settle();
+        opened.emit('play');
+        video.unMute();
+        expect(opened.calls).toEqual(['mute', 'unmute']);
     });
 });

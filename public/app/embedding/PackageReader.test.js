@@ -68,6 +68,7 @@ describe('renderPackage', () => {
         vi.stubGlobal('exeExternalMediaHost', { deferProviderFrames: html => html });
         frame = document.body.appendChild(document.createElement('iframe'));
         frame.setAttribute('sandbox', PREVIEW_SANDBOX);
+        frame.focus();
     });
 
     afterEach(() => {
@@ -132,6 +133,22 @@ describe('renderPackage', () => {
         expect(click).not.toHaveBeenCalled();
     });
 
+    it('only delegates an original download after interaction inside this viewer', () => {
+        const onDownload = vi.fn();
+        const activation = { isActive: false };
+        vi.stubGlobal('navigator', { userActivation: activation });
+        dispose = renderPackage(frame, input, { ...options, onDownload });
+        const request = () => send(null, { data: { type: 'exe-download-elpx' } });
+        request();
+        frame.blur();
+        activation.isActive = true;
+        request();
+        expect(onDownload).not.toHaveBeenCalled();
+        frame.focus();
+        request();
+        expect(onDownload).toHaveBeenCalledOnce();
+    });
+
     it('requires activation for attachments, downloads and external links and releases object URLs', () => {
         const activation = { isActive: false };
         vi.stubGlobal('navigator', { userActivation: activation });
@@ -147,6 +164,8 @@ describe('renderPackage', () => {
         send('missing.txt');
         send('sheet.pdf');
         send('https://example.org/');
+        send('https://user@example.org/');
+        send('https://[');
         expect(open.mock.calls).toEqual([
             ['blob:file', '_blank', 'noopener,noreferrer'], ['https://example.org/', '_blank', 'noopener,noreferrer'],
         ]);

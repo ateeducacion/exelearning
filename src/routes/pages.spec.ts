@@ -23,6 +23,7 @@ import {
 import { SignJWT } from 'jose';
 import { configurePublicViewContent, resetPublicViewContent, type ExportResult } from '../services/public-view-content';
 import { PUBLIC_VIEW_SANDBOX } from '../shared/security/publicViewSandbox';
+import { renderTemplate, setRenderLocale } from '../services/template';
 import { passwordFingerprint, verifyToken } from './auth';
 
 // Mock data stores
@@ -3786,6 +3787,8 @@ describe('Pages Routes', () => {
                         Object.entries({
                             'index.html': encode('<h1>public</h1>'),
                             'html/page.html': encode('<p>page</p>'),
+                            'content/resources/site/index.html': encode('<p>nested</p>'),
+                            'content/resources/logo.svg': encode('<svg/>'),
                             'html/video.html': encode(
                                 '<html><head><script>start()</script></head><body>' +
                                     '<iframe src="https://www.youtube.com/embed/aqz-KE-bpKQ"></iframe></body></html>',
@@ -3801,7 +3804,7 @@ describe('Pages Routes', () => {
             resetPublicViewContent();
         });
 
-        it('prepares published pages for the player without changing the strict profile or cached export', async () => {
+        it('prepares published pages for the player, which shows no provider in the strict profile', async () => {
             const original = process.env.PUBLIC_VIEW_CSP_PROFILE;
             const originalBase = process.env.BASE_PATH;
             const load = () => app.handle(new Request('http://localhost/view/pub-1/_/html/video.html'));
@@ -3819,9 +3822,16 @@ describe('Pages Routes', () => {
                 process.env.PUBLIC_VIEW_CSP_PROFILE = 'strict';
                 const strict = await load();
                 expect(strict.headers.get('Content-Security-Policy')).toContain("frame-src 'self'");
-                const originalPage = await strict.text();
-                expect(originalPage).not.toContain('exe-external-media');
-                expect(originalPage).toContain('<iframe src="https://www.youtube.com/embed/');
+                // Without the child, a link that opens a window would do nothing here.
+                expect(await strict.text()).toContain('exe-external-media-child.min.js');
+                const viewerApp = new Elysia().use(
+                    createPagesRoutes({ ...mockDeps, template: { renderTemplate, setRenderLocale } }),
+                );
+                const viewer = async () => (await viewerApp.handle(new Request('http://localhost/view/pub-1'))).text();
+                expect(await viewer()).toContain('exe-external-media-host.min.js');
+                expect(await viewer()).toContain('allowlist: []');
+                process.env.PUBLIC_VIEW_CSP_PROFILE = 'compatible';
+                expect(await viewer()).not.toContain('allowlist');
             } finally {
                 if (original === undefined) delete process.env.PUBLIC_VIEW_CSP_PROFILE;
                 else process.env.PUBLIC_VIEW_CSP_PROFILE = original;
@@ -3845,6 +3855,16 @@ describe('Pages Routes', () => {
             expect(res.headers.get('Cache-Control')).toBe('no-store');
 
             expect(await res.text()).toBe('<h1>public</h1>');
+        });
+
+        it('allows only HTML resources to be framed by an opaque package page', async () => {
+            for (const path of ['content/resources/site/index.html', 'content/resources/logo.svg', 'html/page.html']) {
+                const res = await app.handle(new Request('http://localhost/view/pub-1/_/' + path));
+                expect(res.status).toBe(200);
+                const csp = res.headers.get('Content-Security-Policy') ?? '';
+                expect(csp).toContain(`sandbox ${PUBLIC_VIEW_SANDBOX}`);
+                expect(csp.includes("frame-ancestors 'self'")).toBe(path !== 'content/resources/site/index.html');
+            }
         });
 
         it('serves nested files with the right content type', async () => {

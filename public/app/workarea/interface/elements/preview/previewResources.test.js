@@ -128,6 +128,55 @@ describe('inlineResources', () => {
         expect(result).not.toContain('src="app.js"');
     });
 
+    describe('names with an apostrophe or an escaped character', () => {
+        const bytes = new Uint8Array([1]);
+        const run = (html, files) => {
+            const assets = new Map();
+            return [inlineResources(html, files, assets), assets.size];
+        };
+        const R = 'content/resources/';
+
+        it.each([
+            [`<img src="${R}l'aigua.png">`, `${R}l'aigua.png`],
+            [`<img src='${R}a "b".png'>`, `${R}a "b".png`],
+            [`<img src="${R}a&amp;b.png">`, `${R}a&b.png`],
+            [`<img src="${R}l&#39;aigua.png">`, `${R}l'aigua.png`],
+            [`<video src="media/l'eau.mp4"></video>`, `media/l'eau.mp4`],
+            [`<a href="${R}l'eau.mp3">x</a>`, `${R}l'eau.mp3`],
+            [`<div data-x="{&quot;url&quot;:&quot;${R}l'eau &amp; co.zip&quot;}"></div>`, `${R}l'eau & co.zip`],
+            [`<p style="background:url(&quot;${R}l'eau.png&quot;)"></p>`, `${R}l'eau.png`],
+            [`<style>p{background:url("${R}l'eau (1).png")}</style>`, `${R}l'eau (1).png`],
+            [`<script>fetch("data/l'eau.json")</script>`, `data/l'eau.json`],
+        ])('resolves %s', (html, path) => {
+            const [output, size] = run(html, { [path]: bytes });
+            expect(output).toContain('exe-preview-asset:0');
+            expect(output).not.toContain('eau');
+            expect(size).toBe(1);
+        });
+
+        it('goes past an empty reference to the next one', () => {
+            const [output, size] = run(
+                '<video src="" poster="a.png"></video><style>i{background:url()}b{background:url("")}p{background:url("b.png")}</style>',
+                { 'a.png': bytes, 'b.png': new Uint8Array([2]) },
+            );
+            expect(size).toBe(2);
+            expect(output).toContain('src="" poster="exe-preview-asset:1"');
+            expect(output).toContain('url()}b{background:url("")}p{background:url("exe-preview-asset:0")');
+        });
+
+        it('inlines its style sheets and scripts, and finds its pages and PDF files', () => {
+            const files = {
+                "l'estil.css": 'p{color:red}', 'a&b.js': 'go()', "l'altra.html": '<p>x</p>', "l'arxiu.pdf": bytes,
+            };
+            expect(run(`<link rel="stylesheet" href="l'estil.css">`, files)[0]).toContain('color:red');
+            expect(run('<script src="a&amp;b.js"></script>', files)[0]).toContain('go()');
+            expect(run(`<iframe src="l'altra.html"></iframe>`, files)[0]).toBe('<iframe src="exe-preview-asset:0"></iframe>');
+            const pdf = replacePdfEmbedsWithLinks(`<iframe src="l'arxiu.pdf"></iframe>`, files, 'index.html', 'PDF');
+            expect(pdf).toContain('exe-preview-pdf-link');
+            expect(pdf).not.toContain('<iframe');
+        });
+    });
+
     it('should leave tags unchanged when file not found', () => {
         const html = '<html><head><link rel="stylesheet" href="missing.css"><script src="unknown.js"></script></head></html>';
         const files = {};
@@ -433,6 +482,33 @@ describe('inlineResources', () => {
         expect(assets.get(files['tone.wav']).blob.size).toBe(100);
         expect(html).not.toContain('base64');
     });
+});
+
+it('renders a page with a very large value in any attribute, as an embedded video leaves one', () => {
+    const big = 'data:x;base64,' + 'A'.repeat(12_000_000);
+    const pages = [
+        `<iframe src="${big}"></iframe>`,
+        `<link rel="stylesheet" href="${big}">`,
+        `<script src="${big}"></script>`,
+        `<script>fetch("${big}")</script>`,
+        `<video src="${big}"></video>`,
+        `<style>a{background:url("${big}")}</style>`,
+        `<embed src="${big}">`,
+        `<img data-src="content/resources/${big}">`,
+        `<p data-json="&quot;content/resources/${big}&quot;"></p>`,
+    ];
+    for (const page of pages) {
+        const html = replacePdfEmbedsWithLinks(inlineResources(page, {}, new Map()), {}, 'index.html', 'Open');
+        expect(html === page, page.slice(0, 40)).toBe(true);
+    }
+});
+
+it('does not read past the end of an attribute to complete a reference', () => {
+    const files = { 'a.js': 'A()', 'b.js': 'B()' };
+    const html = '<script src="a.js">x < y</script><p title="b.js"></p><script src="b.js"></script>';
+    expect(inlineResources(html, files, new Map())).toBe(
+        '<script src="a.js">x < y</script><p title="b.js"></p><script>/* b.js */\nB()</script>',
+    );
 });
 
 describe('PDF links', () => {

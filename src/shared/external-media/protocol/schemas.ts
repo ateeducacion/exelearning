@@ -108,7 +108,7 @@ export function validateMediaCommand(data: unknown): boolean {
         case 'seek':
             return isTime(data.t);
         default:
-            return true; // play / pause / close carry no payload
+            return true; // Playback controls carry no payload.
     }
 }
 

@@ -53,6 +53,7 @@ export interface MediaController {
     play(): void;
     pause(): void;
     seek(seconds: number): void;
+    setMuted(muted: boolean): void;
     place(slot: MediaSlot): void;
     close(): void;
     /** True once a newer controller took over the port. */
@@ -150,6 +151,7 @@ export function createControllerFactory(options: ControllerFactoryOptions = {}):
             },
             play: () => send({ action: 'play' }),
             pause: () => send({ action: 'pause' }),
+            setMuted: muted => send({ action: muted ? 'mute' : 'unmute' }),
             seek: seconds => send({ action: 'seek', t: seconds }),
             place: slot => {
                 if (inline) send({ action: 'place', slot, playbackId });

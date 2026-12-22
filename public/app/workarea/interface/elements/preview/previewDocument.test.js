@@ -52,6 +52,23 @@ describe('isolated preview document', () => {
         expect(port.close).toHaveBeenCalledOnce();
     });
 
+    it('changes page without a new entry in the browser history', () => {
+        const iframe = frame();
+        loadPreviewDocument(iframe, html, assets);
+        const first = iframe.src;
+        const replace = vi.fn();
+        const contentWindow = vi.spyOn(iframe, 'contentWindow', 'get').mockReturnValue({ location: { replace } });
+        loadPreviewDocument(iframe, html, assets);
+        expect(iframe.src).toBe(first);
+        expect(replace).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^data:text\/html/));
+        // A frame taken out of the page has no window yet.
+        contentWindow.mockReturnValue(null);
+        loadPreviewDocument(iframe, html, assets);
+        expect(iframe.src).not.toBe(first);
+        cancelPreviewDocument(iframe);
+        contentWindow.mockRestore();
+    });
+
     it('only lets the host select teacher mode', () => {
         const iframe = frame();
         loadPreviewDocument(iframe, html, assets, { url: new URL('https://example.org/?exe-teacher=1&q=word') });
@@ -94,6 +111,23 @@ describe('isolated preview document', () => {
         vi.advanceTimersByTime(15000);
         cancelPreviewDocument(iframe);
         expect(iframe.previousElementSibling).toBeNull();
+    });
+
+    it('restores progress only on the active viewer channel, even when reusing the iframe', () => {
+        const iframe = frame();
+        const storage = {};
+        const open = viewer => {
+            const port = { postMessage: vi.fn(), close: vi.fn() };
+            loadPreviewDocument(iframe, html, assets, { storage: viewer });
+            request(iframe, ticket(iframe), port);
+            return port;
+        };
+        const first = open(storage);
+        first.onmessage({ data: '[{"k":"v"},{}]', ports: [] });
+        const second = open(storage);
+        expect(first.onmessage).toBeNull();
+        expect(second.postMessage.mock.calls[0][0].state).toBe('[{"k":"v"},{}]');
+        expect(open({}).postMessage.mock.calls[0][0].state).toBe('');
     });
 
     it('serves only known nested sites on that page’s channel and closes it on replacement', () => {

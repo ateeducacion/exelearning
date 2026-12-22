@@ -208,11 +208,15 @@ describe('commanding', () => {
         adapter?.play();
         adapter?.pause();
         adapter?.seek(12.5);
+        adapter?.setMuted(true);
+        adapter?.setMuted(false);
 
         expect(sentMessages()).toEqual([
             { event: 'command', func: 'playVideo', args: [] },
             { event: 'command', func: 'pauseVideo', args: [] },
             { event: 'command', func: 'seekTo', args: [12.5, true] },
+            { event: 'command', func: 'mute', args: [] },
+            { event: 'command', func: 'unMute', args: [] },
         ]);
     });
 

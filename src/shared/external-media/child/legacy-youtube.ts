@@ -12,8 +12,13 @@
  * its scoring and what it reports to an LMS are its own, untouched. Only where the video
  * is shown changes: beside the content, where the host puts it.
  *
- * It stands in only on a page whose interactive video is a YouTube one, and answers only
- * for that video. A video of the package itself plays in the package as it always did.
+ * The question games use the same API another way: a player with no video, that loads one
+ * with each question (`loadVideoById`) and is looked up by the id of its element. Questions can
+ * mute the player for a timed interval.
+ *
+ * It stands in only on a page with one of those games, or whose interactive video is a
+ * YouTube one, and then only for that video. A video of the package itself plays in the
+ * package as it always did.
  */
 import type { MediaController, OpenOptions } from '../media/controller';
 import { getProvider, parseExternalMedia } from '../providers/registry';
@@ -21,6 +26,9 @@ import { FACADE_TEXT } from './facade';
 
 /** Said where the iDevice expects its player, while the video is open beside the content. */
 export const LEGACY_PLAYER_NOTE = 'The video plays beside this page.';
+
+/** The iDevices that load a YouTube video with each question, by the class of their data. */
+const GAMES = ['quext', 'vquext', 'selecciona', 'adivina', 'mapa', 'trivial'].map(name => `.${name}-IDevice`).join();
 
 /** YouTube's numbers for a player's state. */
 const ENDED = 0;
@@ -54,16 +62,16 @@ export interface LegacyYoutubeOptions {
 const INERT = { playVideo() {}, pauseVideo() {}, seekTo() {}, getCurrentTime: () => 0 };
 
 /**
- * Stand in for YouTube's API on a page whose interactive video is a YouTube one.
- * @returns whether it did.
+ * Stand in for YouTube's API on a page that has a use for it.
+ * @returns whether the page's interactive video was given its player.
  */
 export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): boolean {
     const doc = win.document;
     const href = doc.querySelector('.exe-interactive-video #exe-interactive-video-file a[href]')?.getAttribute('href');
     const video = parseExternalMedia(href ?? '');
-    const watchUrl = video?.provider === 'youtube' && getProvider('youtube')?.buildWatchUrl(video.resourceId);
-    if (!video || !watchUrl) return false;
-    const videoId = video.resourceId;
+    const interactive = video?.provider === 'youtube' ? video.resourceId : '';
+    const games = !!doc.querySelector(GAMES);
+    if (!interactive && !games) return false;
 
     // Told that the video cannot be shown, the script draws a picture of it whose `onerror`
     // asks for a second one, and again when that fails: for ever, where a policy or a lost
@@ -82,12 +90,31 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
 
     function Player(target: unknown, config: PlayerConfig = {}) {
         const place = typeof target === 'string' ? doc.getElementById(target) : (target as HTMLElement | null);
-        if (!place || config.videoId !== videoId) return INERT;
+        let videoId = String(config.videoId ?? '');
+        if (!place || (videoId ? videoId !== interactive : !games)) return INERT;
 
         const events = config.events ?? {};
         let media: MediaController | null = null;
         let opening = false;
         let time = 0;
+        /** Where the part of the video a question uses ends, until it is reached. */
+        let end = 0;
+        /** Only the last video asked for is listened to. */
+        let asked = 0;
+        let started = false;
+        /** A pause asked for before the video starts, which the host has nothing to apply to yet. */
+        let held = false;
+        let muted = false;
+
+        function setMuted(value: boolean): void {
+            muted = value;
+            media?.setMuted(value);
+        }
+
+        function pause(): void {
+            held = !started;
+            media?.pause();
+        }
 
         /** What is said where the iDevice expects to see its player. */
         function say(text: string, link = false): void {
@@ -99,7 +126,7 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
             place?.appendChild(status);
             if (!link) return;
             const anchor = doc.createElement('a');
-            anchor.setAttribute('href', watchUrl as string);
+            anchor.setAttribute('href', getProvider('youtube')?.buildWatchUrl(videoId) ?? '');
             anchor.setAttribute('target', '_blank');
             anchor.setAttribute('rel', 'noopener noreferrer');
             anchor.textContent = 'YouTube';
@@ -120,10 +147,25 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
                 if (media === opened) events.onStateChange?.({ data, target: player });
             };
             const clock: (payload: unknown) => void = payload => {
-                if (media === opened) time = (payload as { currentTime: number }).currentTime;
+                if (media !== opened) return;
+                time = (payload as { currentTime: number }).currentTime;
+                if (!end || time < end) return;
+                end = 0;
+                opened.pause();
+                state(ENDED)();
             };
-            opened.on('play', state(PLAYING));
-            opened.on('pause', state(PAUSED));
+            opened.on('play', () => {
+                state(PLAYING)();
+                if (media !== opened) return;
+                started = true;
+                if (muted) opened.setMuted(true);
+                if (held) opened.pause();
+                held = false;
+            });
+            opened.on('pause', () => {
+                if (media === opened) held = false;
+                state(PAUSED)();
+            });
             opened.on('ended', state(ENDED));
             opened.on('timeupdate', clock);
             opened.on('closed', () => {
@@ -145,38 +187,46 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
             });
         }
 
+        async function open(): Promise<void> {
+            const request = ++asked;
+            opening = true;
+            media = null;
+            started = held = false;
+            const start = Math.floor(time);
+            const opened = await openMedia({
+                provider: 'youtube',
+                videoId,
+                autoplay: true,
+                ...(start > 0 ? { start } : {}),
+            }).catch(() => null);
+            if (request !== asked) return;
+            opening = false;
+            if (!opened) {
+                fail(NOT_EMBEDDABLE, true);
+                return;
+            }
+            media = opened;
+            say(LEGACY_PLAYER_NOTE);
+            listen(opened);
+        }
+
         const player = {
             playVideo() {
-                if (media) {
-                    media.play();
-                    return;
-                }
-                if (opening) return;
-                opening = true;
-                const start = Math.floor(time);
-                openMedia({
-                    provider: 'youtube',
-                    videoId,
-                    autoplay: true,
-                    ...(start > 0 ? { start } : {}),
-                }).then(
-                    opened => {
-                        opening = false;
-                        if (!opened) {
-                            fail(NOT_EMBEDDABLE, true);
-                            return;
-                        }
-                        media = opened;
-                        say(LEGACY_PLAYER_NOTE);
-                        listen(opened);
-                    },
-                    () => {
-                        opening = false;
-                        fail(NOT_EMBEDDABLE, true);
-                    },
-                );
+                held = false;
+                if (media) media.play();
+                else if (videoId && !opening) void open();
             },
-            pauseVideo: () => media?.pause(),
+            loadVideoById(next: { videoId?: unknown; startSeconds?: unknown; endSeconds?: unknown }) {
+                videoId = String(next.videoId ?? '');
+                time = Number(next.startSeconds) || 0;
+                end = Number(next.endSeconds) || 0;
+                void open();
+            },
+            stopVideo: pause,
+            mute: () => setMuted(true),
+            unMute: () => setMuted(false),
+            getIframe: () => place,
+            pauseVideo: pause,
             seekTo(seconds: number) {
                 time = seconds;
                 media?.seek(seconds);
@@ -203,5 +253,5 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
         // The provider's script got there first. Its player is the page's, as before.
         return false;
     }
-    return true;
+    return !!interactive;
 }

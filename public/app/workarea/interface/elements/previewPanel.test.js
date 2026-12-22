@@ -514,6 +514,11 @@ describe('PreviewPanelManager', () => {
   });
 
   describe('_injectInlinedNavigationHandler', () => {
+    it('leaves phone links to the shared link handler, like mail', () => {
+      const result = manager._injectInlinedNavigationHandler('<html><head></head><body></body></html>', 'index.html');
+      expect(result).toContain('mailto:|tel:|');
+    });
+
     it('should inject script before closing body tag', () => {
       const html = '<html><body><p>hello</p></body></html>';
       const result = manager._injectInlinedNavigationHandler(html, 'index.html');
@@ -1554,8 +1559,10 @@ describe('PreviewPanelManager', () => {
       frame.ownerDocument.defaultView.dispatchEvent(new MessageEvent('message', {
         data, ports: [port], source, origin: 'null',
       }));
-      expect(port.close).toHaveBeenCalledOnce();
-      return port.postMessage.mock.calls[0][0].html;
+      const payload = port.postMessage.mock.calls[0][0];
+      if (payload.state === undefined) expect(port.close).toHaveBeenCalledOnce();
+      else expect(port.onmessage).toEqual(expect.any(Function));
+      return payload.html;
     }
 
     it('opens only a sandboxed frame in the trusted tab, independent of the panel until the project closes', async () => {

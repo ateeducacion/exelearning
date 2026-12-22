@@ -31,7 +31,7 @@ import { db as dbDefault } from '../db/client';
 import { createGravatarUrl as createGravatarUrlDefault } from '../utils/gravatar.util';
 import { getBasePath, prefixPath } from '../utils/basepath.util';
 import { deferProviderFrames } from '../shared/external-media/host/defer-frames';
-import { getPublicViewFile } from '../services/public-view-content';
+import { getPublicViewFile, normalizePublicViewPath } from '../services/public-view-content';
 import {
     PUBLIC_VIEW_SANDBOX,
     publicViewCspHeader,
@@ -720,10 +720,9 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                     // allow-same-origin). Single source of truth shared with the
                     // CSP emitted on the content responses below.
                     sandboxTokens: PUBLIC_VIEW_SANDBOX,
-                    mediaHost:
-                        resolvePublicViewCspProfile() === 'compatible'
-                            ? prefixPath(PUBLIC_MEDIA + '-host.min.js')
-                            : null,
+                    mediaHost: prefixPath(PUBLIC_MEDIA + '-host.min.js'),
+                    // The strict profile shows no provider. The host still opens links.
+                    noProviders: resolvePublicViewCspProfile() === 'strict',
                 };
 
                 const html = renderTemplate('viewer/viewer', viewModel);
@@ -767,13 +766,12 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                 }
 
                 const profile = resolvePublicViewCspProfile();
+                const embeddedHtml =
+                    file.contentType.startsWith('text/html') &&
+                    normalizePublicViewPath(relPath)?.startsWith('content/resources/');
                 let body: BodyInit = file.content;
-                // Only generated HTML pages need the child. Never proxy a provider around a strict CSP.
-                if (
-                    profile === 'compatible' &&
-                    file.content instanceof ArrayBuffer &&
-                    file.contentType.startsWith('text/html')
-                ) {
+                // Only generated HTML pages need the child. In the strict profile the viewer refuses every provider.
+                if (file.content instanceof ArrayBuffer && file.contentType.startsWith('text/html')) {
                     const html = new TextDecoder().decode(file.content);
                     const head = /<head(?:\s[^>]*)?>/i;
                     if (head.test(html)) {
@@ -792,7 +790,7 @@ export function createPagesRoutes(deps: PagesDependencies = defaultDependencies)
                             'Content-Length': String(file.content.size),
                         }),
                         'Content-Type': file.contentType,
-                        'Content-Security-Policy': publicViewCspHeader(profile),
+                        'Content-Security-Policy': publicViewCspHeader(profile, embeddedHtml),
                         'Permissions-Policy': publicViewPermissionsPolicy(),
                         'X-Content-Type-Options': 'nosniff',
                         'Cache-Control': 'no-store',

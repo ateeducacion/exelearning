@@ -15,10 +15,14 @@ sandbox reaches every frame the package creates. Two scripts cooperate instead:
 - The **child** runs inside the package and acts only in a sandboxed document. It replaces
   each external `<iframe>` with a box of the same size and a button. It also gives the
   document an in-memory `localStorage` and `sessionStorage` where reading the real ones
-  throws. Each document gets a fresh store. A probe that tests only whether a write
+  throws. It lasts as long as the frame: the progress report reads on one page what
+  other pages stored, so it is also kept in the name of the window, after the first
+  line, which belongs to the host (Moodle keeps the SCORM attempt there). A host that
+  changes page by replacing the frame element starts an empty one. Whatever document is
+  loaded in the frame can read it. A probe that tests only whether a write
   succeeds (including the corpus `script-isolation` case) may report exposure. Check
   that a value from the editor cannot be read in the course, and that writes never
-  reach the editor, a new tab or the next page.
+  reach the editor or a new tab.
 - The **host** runs on the trusted page. When the learner presses the button, the child
   asks over a private `MessageChannel`. The host checks its policy, builds the address
   from the provider registry and mounts a single player. It can put ordinary videos in
@@ -57,17 +61,19 @@ older host or a host without that capability opens the existing panel and skips 
 observation. Capability flags affect presentation only. The host still checks the exact
 window, the current channel, the provider, the playback ID and the bounds of each rectangle.
 
-The public viewer uses the same scripts in its compatible CSP profile. It enables only
-registry providers in the host and grants no grading API. The strict profile receives
-neither script, so a host player cannot sidestep its frame restrictions. The response CSP
-and the sandbox on the package iframe continue to apply independently.
+The public viewer uses both scripts for links in both CSP profiles and grants
+no grading API. The compatible profile admits registry providers. The strict
+profile supplies an empty provider allowlist. The response CSP and the
+sandbox on the package iframe continue to apply independently.
 
 ## The Interactive Video iDevice
 
 For an isolated YouTube activity, the child supplies the player methods
 (`playVideo`, `pauseVideo`, `seekTo` and `getCurrentTime`) and forwards
 ready, state and error events. The iDevice owns the questions, timing, scoring
-and LMS reporting. It reuses the available player. Older exported scripts
+and LMS reporting. Question games can load a clip by ID, pause it before
+playback starts and mute or unmute it during the question. A new request
+replaces the active player. Older exported scripts
 may request the YouTube API a second time. Re-export those packages.
 
 Other external providers can display an ordinary embed with a notice if the
@@ -146,12 +152,23 @@ same selector or attaching the same frame returns the existing handle. For custo
 or component lifetimes use `attach` directly. Keep authorization, storage and any grading
 API in the host.
 
-For an opaque frame without popup permission, the host also offers a port for
-web links. The child forwards a trusted click on `target="_blank"` or a Ctrl/Command
-click. Treat every message as untrusted. The host checks frame focus and transient
-user activation and accepts only HTTP(S) URLs without credentials. It opens them with
-`noopener,noreferrer`. Activation indicates a recent gesture, not approval of a
-particular URL. A package cannot call `window.open` directly.
+The child forwards trusted external, new-window, mail and phone links to
+the viewer. The host checks frame focus and transient user activation and
+allows HTTP(S), `mailto:` and `tel:` without credentials. New windows use
+`noopener,noreferrer`. The package cannot open a popup directly.
+
+A host with an original ELPX download can pass a function as the second
+argument of `observe`, or as `download` on `attach`. It returns the enabled
+button for that frame, or `null`. Only a host that offers a button replaces
+the exporter's download. The host rechecks the button on each request.
+The content supplies neither a file URL nor an attachment identifier.
+
+Local readers keep temporary course storage on the active page's private
+channel. HTTP exports hand it to the next page on an ordinary course
+link via a suffix of `window.name`, consumed at startup. The frame name
+is readable by content in that frame. Keep host credentials and sensitive
+data out of course storage. Reloads, scripted HTTP navigations and writes
+during `pagehide` are not persistent storage.
 
 | Option | Meaning |
 |---|---|

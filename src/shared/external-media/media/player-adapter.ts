@@ -66,6 +66,7 @@ export interface PlayerAdapter {
     play(): void;
     pause(): void;
     seek(seconds: number): void;
+    setMuted(muted: boolean): void;
     destroy(): void;
 }
 
@@ -102,6 +103,7 @@ export function mountFrame(options: Pick<MountPlayerOptions, 'container' | 'doc'
         play() {},
         pause() {},
         seek() {},
+        setMuted() {},
         destroy: () => frame.parentNode?.removeChild(frame),
     };
 }
@@ -227,6 +229,7 @@ export function mountPlayer(options: MountPlayerOptions): PlayerAdapter | null {
             }
             post(dialect.encodeCommand('pause'));
         },
+        setMuted: muted => post(dialect.encodeCommand(muted ? 'mute' : 'unmute')),
         seek: seconds => post(dialect.encodeCommand('seek', seconds)),
         destroy() {
             if (destroyed) return;

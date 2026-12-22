@@ -63,9 +63,11 @@ describe('sending commands', () => {
         media.play();
         media.pause();
         media.seek(12.5);
+        media.setMuted(true);
+        media.setMuted(false);
 
         expect(sent()[0]).toMatchObject({ type: 'exe-media', v: 1, action: 'play' });
-        expect(actions()).toEqual(['play', 'pause', 'seek']);
+        expect(actions()).toEqual(['play', 'pause', 'seek', 'mute', 'unmute']);
         expect(sent()[2].t).toBe(12.5);
     });
 

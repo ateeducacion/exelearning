@@ -15,7 +15,7 @@
  * event stream, and each of those events is forwarded as a `timeupdate`.
  */
 import { type EmbedPolicy, mayShowProvider, resolveEmbedUrl } from '../host/url-policy';
-import { offerLinkPort } from '../links';
+import { type DownloadButton, offerLinkPort } from '../links';
 import { MEDIA_TYPE, PROTOCOL_VERSION, type MediaSlot } from '../protocol/messages';
 import { getProvider, parseExternalMedia } from '../providers/registry';
 import { createMediaPanel, type MediaPanelOptions } from './panel';
@@ -43,6 +43,7 @@ export interface MediaHostOptions {
      */
     panel?: MediaPanelOptions['mount'];
     inlineFrame?: HTMLIFrameElement;
+    download?: DownloadButton;
     /** Replaces the panel altogether. For tests; a host has no reason to. */
     createSurface?(options: MediaSurfaceOptions): MediaSurface;
     /**
@@ -179,7 +180,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     /** A panel that says what is not shown, and where else it is. Never a playback. */
     let notice: MediaSurface | null = null;
     let detached = false;
-    let links = offerLinkPort(options.inlineFrame);
+    let links = offerLinkPort(options.inlineFrame, options.download);
 
     const session = createMediaSessionHost({
         contentWindow,
@@ -448,6 +449,10 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
                 if (active) stopWatching(active);
                 active?.player?.pause();
                 return;
+            case 'mute':
+            case 'unmute':
+                active?.player?.setMuted(command.action === 'mute');
+                return;
             case 'seek':
                 active?.player?.seek(command.t as number);
                 return;
@@ -476,7 +481,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
     function onFrameLoad(): void {
         if (detached) return;
         links?.close();
-        links = offerLinkPort(options.inlineFrame);
+        links = offerLinkPort(options.inlineFrame, options.download);
         const current = session.current();
         if (!current) return;
         if (!current.loaded) {

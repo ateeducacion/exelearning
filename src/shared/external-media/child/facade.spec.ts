@@ -344,6 +344,13 @@ describe('a document', () => {
         expect(link().textContent).toBe('Unit 1 handout.pdf');
     });
 
+    it('keeps the name as written, and goes on with the page, when an escape in it is not valid', () => {
+        page('<iframe src="files/100%.pdf"></iframe><iframe id="map" src="https://maps.example/embed"></iframe>');
+
+        expect(body().querySelectorAll('iframe')).toHaveLength(0);
+        expect(link().textContent).toBe('100%.pdf');
+    });
+
     it('is a link named by its site when it lives somewhere else', () => {
         page('<iframe src="https://files.example.org/handout.pdf"></iframe>');
 

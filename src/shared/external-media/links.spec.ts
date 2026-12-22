@@ -6,6 +6,7 @@ describe('external links in an opaque viewer', () => {
         const events: Record<string, (event: unknown) => void> = {};
         const win = {
             parent: {},
+            location: { origin: 'https://lms.example' },
             addEventListener(type: string, fn: (event: unknown) => void) {
                 events[type] = fn;
             },
@@ -20,7 +21,13 @@ describe('external links in an opaque viewer', () => {
             },
         };
         const offer = { source: win.parent, data: 'exe-link-port', ports: [port] };
-        const link = { href: 'https://example.org/', target: '_blank', protocol: 'https:', hasAttribute: () => false };
+        const link = {
+            href: 'https://lms.example/page.html',
+            origin: 'https://lms.example',
+            target: '_blank',
+            protocol: 'https:',
+            hasAttribute: () => false,
+        };
         let prevented = 0;
         const click = {
             isTrusted: true,
@@ -48,6 +55,46 @@ describe('external links in an opaque viewer', () => {
         events.click({ ...click, metaKey: true });
         expect(sent).toEqual([link.href, link.href]);
         expect(prevented).toBe(2);
+        // Another site opens apart, unless the author aimed it at a frame of the page.
+        Object.assign(link, { href: 'https://example.org/', origin: 'https://example.org', target: 'inner' });
+        events.click(click);
+        expect(sent).toHaveLength(2);
+        for (const target of ['', '_top']) events.click({ ...click, target: { closest: () => ({ ...link, target }) } });
+        expect(sent.splice(2)).toEqual([link.href, link.href]);
+        // The frame cannot leave for a mail client or a phone, whatever the target.
+        for (const href of ['mailto:a@example.org', 'tel:+34900']) {
+            Object.assign(link, { href, origin: 'null', target: '', protocol: href.slice(0, href.indexOf(':') + 1) });
+            events.click(click);
+        }
+        expect(sent.slice(2)).toEqual(['mailto:a@example.org', 'tel:+34900']);
+        expect(prevented).toBe(6);
+        // A page of the editor preview has no origin either.
+        win.location.origin = 'null';
+        events.click(click);
+        expect(sent.slice(4)).toEqual(['tel:+34900']);
+    });
+
+    it('uses the existing course download until the host offers the original', () => {
+        let receive!: (event: unknown) => void;
+        let rebuilds = 0;
+        const win = {
+            parent: {},
+            addEventListener(type: string, handler: typeof receive) {
+                if (type === 'message') receive = handler;
+            },
+            downloadElpx: () => {
+                rebuilds++;
+            },
+        };
+        receiveLinkPort(win as unknown as Window);
+        const sent: string[] = [];
+        const port = { postMessage: (data: string) => sent.push(data) } as unknown as MessagePort;
+        receive({ source: win.parent, data: 'exe-link-port', ports: [port] });
+        win.downloadElpx();
+        port.onmessage?.(new MessageEvent('message', { data: 'exe-download-elpx' }));
+        win.downloadElpx();
+        expect(rebuilds).toBe(1);
+        expect(sent).toEqual(['exe-download-elpx']);
     });
 
     it('checks activation, frame focus and the URL independently in the host', () => {
@@ -75,13 +122,18 @@ describe('external links in an opaque viewer', () => {
             expect(offerLinkPort(frame)).toBeUndefined();
             flags.delete(token);
         }
-        const port = offerLinkPort(frame)!;
+        let clicks = 0;
+        const button = { click: () => clicks++ } as unknown as HTMLElement;
+        let enabled = true;
+        const port = offerLinkPort(frame, () => (enabled ? button : null))!;
         const send = (data: unknown) => port.onmessage?.(new MessageEvent('message', { data }));
         try {
             const url = 'https://example.org/resource';
             send(url);
+            send('exe-download-elpx');
             doc.activeElement = frame;
             send(url);
+            send('exe-download-elpx');
             userActivation.isActive = true;
             for (const value of [
                 null,
@@ -95,8 +147,16 @@ describe('external links in an opaque viewer', () => {
             ])
                 send(value);
             expect(opened).toHaveLength(0);
+            expect(clicks).toBe(0);
+            send('exe-download-elpx');
+            enabled = false;
+            send('exe-download-elpx');
+            expect(clicks).toBe(1);
             send(url);
             expect(opened).toEqual([[url, '_blank', 'noopener,noreferrer']]);
+            send('mailto:a@example.org');
+            send('tel:+34900');
+            expect(opened.slice(1).map(([href]) => href)).toEqual(['mailto:a@example.org', 'tel:+34900']);
         } finally {
             remote?.close();
             port.close();

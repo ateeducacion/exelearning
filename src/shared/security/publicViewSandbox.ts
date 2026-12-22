@@ -69,9 +69,11 @@ export function resolvePublicViewCspProfile(env: NodeJS.ProcessEnv = process.env
  * responses. Always starts with the `sandbox` directive (R3) followed by the
  * restrictive resource directives of the selected profile (R4).
  */
-export function publicViewCspHeader(profile: PublicViewCspProfile = 'compatible'): string {
+export function publicViewCspHeader(profile: PublicViewCspProfile = 'compatible', embeddedHtml = false): string {
     const sandbox = `sandbox ${PUBLIC_VIEW_SANDBOX}`;
-    const shared = ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'self'"];
+    const shared = ["object-src 'none'", "base-uri 'none'"];
+    // An embedded website has an opaque course page as its parent, which cannot match 'self'.
+    if (!embeddedHtml) shared.push("frame-ancestors 'self'");
 
     if (profile === 'strict') {
         return [

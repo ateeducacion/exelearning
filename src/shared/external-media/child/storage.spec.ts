@@ -63,4 +63,94 @@ describe('web storage for a sandboxed document', () => {
 
         expect(() => installMemoryStorage(win)).not.toThrow();
     });
+
+    describe('from one page of the package to the next', () => {
+        function next(name = '', path = 'index.html') {
+            let click: (event: unknown) => void;
+            const location = new URL(path, 'https://school.example/course/');
+            const win = Object.assign(sandboxed(), {
+                name,
+                location,
+                origin: 'null',
+                addEventListener: (_: string, handler: typeof click) => {
+                    click = handler;
+                },
+            }) as unknown as Window;
+            installMemoryStorage(win);
+            function follow(href: string, target = '') {
+                const link = Object.assign(new URL(href, location), { target, hasAttribute: () => false });
+                click({ target: { closest: () => link } });
+                return win.name;
+            }
+            return Object.assign(win, { follow });
+        }
+
+        it('keeps the name clear during edits and when leaving the course', () => {
+            const page = next('host');
+            page.localStorage.setItem('dataEvaluation-1', 'progress');
+            expect(page.name).toBe('host');
+            for (const href of ['#chapter', '../other/index.html', 'https://other.example/course/a.html', 'a.pdf']) {
+                expect(page.follow(href)).toBe('host');
+            }
+            expect(page.follow('html/x.html', '_blank')).toBe('host');
+        });
+
+        it('uses the private bootstrap channel in the standalone reader', () => {
+            let state = '';
+            const open = () => {
+                const win = Object.assign(sandboxed(), {
+                    name: 'host',
+                    __exeStorage: {
+                        state,
+                        save(value: string) {
+                            state = value;
+                        },
+                    },
+                }) as unknown as Window;
+                installMemoryStorage(win);
+                return win;
+            };
+            const page = open();
+            expect('__exeStorage' in page).toBe(false);
+            page.sessionStorage.setItem('tab', 'one');
+            expect(page.name).toBe('host');
+            expect(open().sessionStorage.getItem('tab')).toBe('one');
+        });
+
+        it('keeps what was stored, each storage its own', () => {
+            const first = next('');
+            first.localStorage.setItem('dataEvaluation-1', '{"score":7}');
+            first.localStorage.setItem('gone', 'x');
+            first.localStorage.removeItem('gone');
+            first.sessionStorage.setItem('tab', 'á\n"');
+
+            const second = next(first.follow('html/page.html'), 'html/page.html');
+            expect(second.name).toBe('');
+            expect(second.localStorage.getItem('dataEvaluation-1')).toBe('{"score":7}');
+            expect(second.localStorage.length).toBe(1);
+            expect(second.sessionStorage.getItem('tab')).toBe('á\n"');
+            second.localStorage.clear();
+            expect(next(second.follow('../index.html')).localStorage.length).toBe(0);
+        });
+
+        it('leaves in the name what a host put there, such as the SCORM state of Moodle', () => {
+            const scorm = 'exelearning-scorm:{"cmi":{}}';
+            const win = next(scorm);
+            win.localStorage.setItem('a', '1');
+            expect(win.name.split('\n')[0]).toBe(scorm);
+            win.name = 'exelearning-scorm:{"cmi":{"x":1}}';
+            win.localStorage.setItem('b', '2');
+            const name = win.follow('html/page.html');
+            expect(name).toStartWith('exelearning-scorm:{"cmi":{"x":1}}\n');
+            const second = next(name, 'html/page.html');
+            expect(second.localStorage.getItem('a')).toBe('1');
+            expect(second.name).toBe('exelearning-scorm:{"cmi":{"x":1}}');
+        });
+
+        it('starts empty when the name holds something else', () => {
+            for (const name of ['\nexe-storage:{', '\nexe-storage:null', '\nexe-storage:[1,{"a":1}]', 'author']) {
+                expect(next(name).localStorage.length).toBe(0);
+            }
+        });
+    });
 });

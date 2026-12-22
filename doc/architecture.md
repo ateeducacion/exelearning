@@ -500,6 +500,11 @@ This implements requirements R1–R4 of the study:
 | R3 — `sandbox` in the response CSP | `Content-Security-Policy: sandbox …` on every `/_/ *` response |
 | R4 — restrictive CSP + Permissions-Policy | `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'self'`, camera/mic/geo/payment disabled |
 
+Only HTML under `content/resources/` omits `frame-ancestors` so a course can
+embed a website from its package. An opaque parent cannot match `'self'`.
+Other sites can also frame those files if they have the public URL. The
+response sandbox still applies. Course pages retain `frame-ancestors 'self'`.
+
 Course code cannot read the editor DOM, cookies or origin storage. It can
 still initiate network traffic. Routes must enforce their own access and
 request validation rules.

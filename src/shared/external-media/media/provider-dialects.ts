@@ -13,7 +13,7 @@
  */
 
 /** The neutral commands a dialect can express. Deliberately closed. */
-export type PlayerCommand = 'play' | 'pause' | 'seek';
+export type PlayerCommand = 'play' | 'pause' | 'seek' | 'mute' | 'unmute';
 
 /** A provider event, normalised so the host never branches on provider again. */
 export type DialectEvent =
@@ -101,6 +101,9 @@ const youtube: ProviderDialect = {
                 return { event: 'command', func: 'playVideo', args: [] };
             case 'pause':
                 return { event: 'command', func: 'pauseVideo', args: [] };
+            case 'mute':
+            case 'unmute':
+                return { event: 'command', func: action === 'mute' ? 'mute' : 'unMute', args: [] };
             case 'seek':
                 return { event: 'command', func: 'seekTo', args: [seconds(value), true] };
             default:

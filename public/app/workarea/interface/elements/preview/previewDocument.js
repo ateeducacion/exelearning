@@ -10,7 +10,7 @@ export function cancelPreviewDocument(frame) {
 }
 
 export function loadPreviewDocument(frame, html, assets, options = {}) {
-    const { page, images, url, teacher, retryLabel } = options;
+    const { page, images, url, teacher, retryLabel, storage } = options;
     cancelPreviewDocument(frame);
     const sandbox = frame.getAttribute('sandbox');
     if (!assets || !sandbox || sandbox.split(/\s+/).some(token => !PREVIEW_SANDBOX.split(' ').includes(token))) {
@@ -54,20 +54,24 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
         const entries = Array.from(assets.values());
         const blobs = entries.map(item => item.blob ?? null);
         try {
-            port.postMessage({ html, blobs, page, images, render });
+            port.postMessage({ html, blobs, page, images, render, state: storage && (storage.value ?? '') });
         } catch (error) {
             port.close();
             throw error;
         }
-        if (!blobs.includes(null)) return port.close();
+        if (!storage && !blobs.includes(null)) return port.close();
 
-        // Only a page with an embedded website needs later deliveries. Never fetch a URL on its behalf.
+        // Only the active page can update this viewer's state or request a known embedded page.
         pending.set(frame, () => {
             pending.delete(frame);
             port.onmessage = null;
             port.close();
         });
         port.onmessage = ({ data, ports }) => {
+            if (storage && typeof data === 'string') {
+                storage.value = data;
+                return;
+            }
             if (ports.length !== 1 || !Number.isInteger(data?.index)) return;
             try {
                 const child = entries[data.index]?.child?.(data.page);
@@ -87,13 +91,13 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
     for (const key of ['q', 'nav', 'exe-presentation']) {
         if (url?.searchParams.has(key)) params.set(key, url.searchParams.get(key));
     }
-    frame.src = 'data:text/html;charset=utf-8,' + encodeURIComponent(String.raw`<!doctype html><body hidden><script>
+    const src = 'data:text/html;charset=utf-8,' + encodeURIComponent(String.raw`<!doctype html><body hidden><script>
     (() => {
         if (window.origin !== 'null' || parent === window) return;
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = ({ data }) => {
             port1.onmessage = null;
-            if (!data.blobs.includes(null)) port1.close();
+            if (data.state === undefined && !data.blobs.includes(null)) port1.close();
             const script = document.createElement('script');
             script.payload = { ...data, channel: port1 };
             script.textContent = data.render;
@@ -105,13 +109,22 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
         parent.postMessage(params.has('frame') ? { index, page } : '${token}', '*', [port2]);
     })();
     </script>`).replaceAll("'", '%27') + '?' + params + (url?.hash ?? '');
+    // Later pages replace the first: a new src would add a history entry whose bootstrap has
+    // already been used, so Back would leave the frame empty.
+    try {
+        if (frame.src.startsWith('data:')) return frame.contentWindow.location.replace(src);
+    } catch {
+        // No window to navigate: a frame out of the page takes the address when it is put back.
+    }
+    frame.src = src;
 }
 
 // Keep the loader URL small and independent of page size. Only the opaque frame runs this
 // fixed source. The document and media cross the port as data, outside the script text.
 const render = String.raw`(() => {
-    const { html, blobs, images, page, channel } = document.currentScript.payload;
+    const { html, blobs, images, page, channel, state } = document.currentScript.payload;
     document.open();
+    if (state !== undefined) window.__exeStorage = { state, save: value => channel.postMessage(value) };
     const urls = [];
     const url = i => urls[i] ??= blobs[i] instanceof Blob
         ? URL.createObjectURL(blobs[i]) : location.href.split('?')[0] + '?frame=' + i;

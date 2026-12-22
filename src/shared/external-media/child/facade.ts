@@ -116,7 +116,12 @@ function describe(src: string, base: string | undefined, win: FacadeWindow): Des
     }
 
     if (isPdfUrl(src, base) || !isCrossOriginHttps(src, base)) {
-        const file = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+        let file = url.pathname.split('/').pop() ?? '';
+        try {
+            file = decodeURIComponent(file);
+        } catch {
+            // A stray `%` is part of the name. It must not stop the rest of the page.
+        }
         const own = !isCrossOriginHttps(src, base);
         return { href: url.href, link: own && file ? file : translated(win, 'viewContentFrom', url.hostname) };
     }

@@ -65,6 +65,16 @@ export function indexLegacyNames(files) {
     legacyNames.set(files, names);
 }
 
+// A reference as the browser reads it from the markup. File names may hold & or an apostrophe.
+const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+function decodeAttribute(value) {
+    return value.replace(/&(?:#(\d+)|#x([\da-f]+)|(amp|quot|apos|lt|gt));/gi, (match, dec, hex, name) => {
+        if (name) return ENTITIES[name.toLowerCase()];
+        const code = dec ? Number(dec) : parseInt(hex, 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    });
+}
+
 /** Resolve within the exported package. Never substitute a different file with the same basename. */
 export function packageEntry(files, ref, page = 'index.html') {
     if (typeof ref !== 'string' || /^(?:[a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref)) return;
@@ -128,13 +138,16 @@ function packagedMath(files, assets) {
     }</script><script src="${paths[main]}"></script>`;
 }
 
+// A negated quote class handles embedded media without recursing once per byte.
 /** Resolve local references into the page's own asset map. The installed root ends in a slash. */
 export function inlineResources(html, files, assets, page = 'index.html', root = '/', nested = false) {
     const local = ref => packageEntry(files, ref, page)?.content;
+    const attribute = ref => packageEntry(files, decodeAttribute(ref), page);
     // A nested frame cannot read a blob URL minted by its opaque parent.
     if (!nested) {
-        html = html.replace(/(<iframe\b[^>]*?\ssrc=["'])([^"']+)(["'])/gi, (match, prefix, ref, suffix) => {
-            const path = packageEntry(files, ref, page)?.path;
+        html = html.replace(/(<iframe\b[^>]*?\ssrc=)("[^"]+"|'[^']+')/gi, (match, prefix, value) => {
+            const quote = value[0];
+            const path = attribute(value.slice(1, -1))?.path;
             if (!path || !isHtmlEntry(path)) return match;
             if (!assets.has(path)) {
                 // Render just the requested document of an extracted website, within its own directory.
@@ -148,22 +161,28 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
                 };
                 assets.set(path, { index: assets.size, child });
             }
-            return prefix + 'exe-preview-asset:' + assets.get(path).index + suffix;
+            return prefix + quote + 'exe-preview-asset:' + assets.get(path).index + quote;
         });
     }
     // Some iDevices also store URLs in data attributes and escaped JSON.
-    html = html.replace(/(\s(?:href|src|data|data-model-src|data-magnifysrc)=["']|&quot;)((?:\.\.?\/)*content\/resources\/[^"'&<>]+)/gi,
-        (match, prefix, path) => {
-            // JSON iDevices can offer any packaged file for download. Ordinary document links open in the viewer.
-            if (prefix !== '&quot;') {
-                const mime = inlineMime(path);
-                const embedded = !/^\shref/i.test(prefix);
-                if (!/^(image|audio|video)\//.test(mime) && !(embedded && /^(text\/html|model\/)/.test(mime))) return match;
-            }
+    html = html.replace(/(\s(?:href|src|data|data-model-src|data-magnifysrc)=)("[^"]+"|'[^']+')/gi,
+        (match, name, value) => {
+            if (!/^["'](?:\.\.?\/)*content\/resources\//i.test(value)) return match;
+            const quote = value[0];
+            const path = decodeAttribute(value.slice(1, -1));
+            // Ordinary document links open in the viewer.
+            const mime = inlineMime(path);
+            const embedded = !/^\shref/i.test(name);
+            if (!/^(image|audio|video)\//.test(mime) && !(embedded && /^(text\/html|model\/)/.test(mime))) return match;
             const file = local(path);
-            return file ? prefix + inlineUrl(file, path, assets) : match;
+            return file ? name + quote + inlineUrl(file, path, assets) + quote : match;
         },
     );
+    // JSON iDevices can offer any packaged file for download.
+    html = html.replace(/&quot;((?:\.\.?\/)*content\/resources\/(?!&quot;)[^"<>]+?)(?=&quot;|["<>]|$)/gi, (match, path) => {
+        const entry = attribute(path);
+        return entry?.content ? '&quot;' + inlineUrl(entry.content, entry.path, assets) : match;
+    });
     html = html.replace(
         /(data-idevice-path="((?:\.\.?\/)*idevices\/[\w-]+\/)"[^>]*?data-idevice-template=")([\w.-]+\.html)"/gi,
         (match, prefix, dir, file) => {
@@ -179,14 +198,17 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
 
     // Inline styles resolve against the document. Linked sheets have their own directory.
     html = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|\sstyle\s*=\s*(["']).*?\1/gis,
-        (style, quote) => inlineCssUrls(style, page, files, assets, quote === '"' ? "'" : '"'),
+        (style, quote) => inlineCssUrls(
+            style, page, files, assets, quote === '"' ? "'" : '"', quote ? decodeAttribute : undefined,
+        ),
     );
 
     // Inline CSS: <link rel="stylesheet" href="path"> (any attribute order)
     html = html.replace(
-        /<link\s+(?=[^>]*rel=["']stylesheet["'])(?=[^>]*href=["']([^"']+)["'])[^>]*\/?>/gi,
-        (match, href) => {
-            const sheet = packageEntry(files, href, page);
+        /<link\s+(?=[^>]*rel=["']stylesheet["'])[^>]*?\bhref=("[^"]+"|'[^']+')[^>]*>/gi,
+        (match, value) => {
+            const href = value.slice(1, -1);
+            const sheet = attribute(href);
             const content = decodeEntry(sheet?.content);
             if (content) {
                 const css = inlineCssUrls(content, sheet.path, files, assets);
@@ -200,8 +222,9 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
 
     // Inline JS: <script src="path"> </script> (note: space inside tag is common)
     html = html.replace(
-        /<script\s+[^>]*src=["']([^"']+)["'][^>]*>[^<]*<\/script>/gi,
-        (match, src) => {
+        /<script\b[^>]*?\ssrc=("[^"]+"|'[^']+')[^>]*>[^<]*<\/script>/gi,
+        (match, value) => {
+            const src = decodeAttribute(value.slice(1, -1));
             // MathJax locates its own extensions and glyph ranges relative to its script.
             if (/^(?:\.\.?\/)*libs\/exe_math\/tex-mml-svg\.js$/i.test(src)) {
                 if (!root) return packagedMath(files, assets);
@@ -240,8 +263,10 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
 
     // Only exact, literal package references can be resolved before execution.
     html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => script.replace(
-        /(\b(?:fetch|import)\s*\(\s*)(["'])([^"'\s]+)\2(?=\s*[,)])/g,
-        (match, prefix, quote, ref) => {
+        /(\b(?:fetch|import)\s*\(\s*)("[^"\\]+"|'[^'\\]+')(?=\s*[,)])/g,
+        (match, prefix, value) => {
+            const quote = value[0];
+            const ref = value.slice(1, -1);
             const file = local(ref);
             return file ? prefix + quote + inlineUrl(file, ref, assets) + quote : match;
         },
@@ -249,18 +274,20 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
 
     // A video may carry both src and poster, so rewrite the attributes inside each tag.
     return html.replace(/<(?:img|video|audio|source|track)\b[^>]*>/gi, tag =>
-        tag.replace(/(\s(?:src|poster)=["'])([^"']+)(["'])/gi, (match, prefix, src, suffix) => {
-            const content = local(src);
+        tag.replace(/(\s(?:src|poster)=)("[^"]+"|'[^']+')/gi, (match, name, value) => {
+            const quote = value[0];
+            const entry = attribute(value.slice(1, -1));
+            const content = entry?.content;
             if (!(content instanceof ArrayBuffer || content instanceof Uint8Array || content instanceof Blob)) return match;
-            return `${prefix}${inlineUrl(content, src, assets)}${suffix}`;
+            return name + quote + inlineUrl(content, entry.path, assets) + quote;
         }),
     );
 }
 
 // Stylesheet references resolve against the sheet, inline styles against the page.
-function inlineCssUrls(css, cssPath, files, assets, quote = '"') {
-    return css.replace(/url\(\s*(["']?)([^"')]+?)\1\s*\)/gi, (match, _quote, ref) => {
-        const entry = packageEntry(files, ref, cssPath);
+function inlineCssUrls(css, cssPath, files, assets, quote = '"', decode = ref => ref) {
+    return css.replace(/url\(\s*(?:(?=(["']|&quot;|&#39;)(?!\1)(.+?)\1)\1\2\1|([^"')]+?))\s*\)/gi, (match, _quote, quoted, bare) => {
+        const entry = packageEntry(files, decode(quoted ?? bare), cssPath);
         return entry?.content ? `url(${quote}${inlineUrl(entry.content, entry.path, assets)}${quote})` : match;
     });
 }
@@ -283,26 +310,20 @@ export function inlineMime(path) {
 
 // PDF.js runs in its own trusted tab. Only rewrite PDFs present in this export.
 export function replacePdfEmbedsWithLinks(html, files, page, label) {
-    const replace = (original, _pre, _q, src) => {
-        const entry = packageEntry(files, src, page);
+    if (!/\.pdf/i.test(html)) return html;
+    const replace = (original, value) => {
+        const ref = decodeAttribute(value.slice(1, -1));
+        if (!/\.pdf(?:[?#]|$)/i.test(ref)) return original;
+        const entry = packageEntry(files, ref, page);
         if (!entry?.content) return original;
         const name = entry.path.split('/').pop();
         return (
-            `<p class="exe-preview-pdf-link"><a href="${escapeHtml(src)}">` +
+            `<p class="exe-preview-pdf-link"><a href="${escapeHtml(ref)}">` +
             `${escapeHtml(label)}: ${escapeHtml(name)}</a></p>`
         );
     };
-    html = html.replace(
-        /<object([^>]*?)data=(["'])([^"']*\.pdf(?:[?#][^"']*)?)\2([^>]*)>[\s\S]*?<\/object>/gi,
-        replace,
-    );
-    html = html.replace(
-        /<embed([^>]*?)src=(["'])([^"']*\.pdf(?:[?#][^"']*)?)\2([^>]*?)\/?>/gi,
-        replace,
-    );
-    html = html.replace(
-        /<iframe([^>]*?)src=(["'])([^"']*\.pdf(?:[?#][^"']*)?)\2([^>]*)>[\s\S]*?<\/iframe>/gi,
-        replace,
-    );
-    return html;
+    return html
+        .replace(/<object\b[^>]*?\sdata=("[^"]+"|'[^']+')[^>]*>[\s\S]*?<\/object>/gi, replace)
+        .replace(/<embed\b[^>]*?\ssrc=("[^"]+"|'[^']+')[^>]*>/gi, replace)
+        .replace(/<iframe\b[^>]*?\ssrc=("[^"]+"|'[^']+')[^>]*>[\s\S]*?<\/iframe>/gi, replace);
 }

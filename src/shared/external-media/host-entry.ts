@@ -12,6 +12,7 @@
  */
 import { deferProviderFrames } from './host/defer-frames';
 import type { EmbedPolicy } from './host/url-policy';
+import type { DownloadButton } from './links';
 import { attachMediaHost, type AttachedMediaHost } from './media/media-host';
 
 export interface AttachOptions {
@@ -22,6 +23,8 @@ export interface AttachOptions {
     panel?: unknown;
     /** Keep ordinary provider embeds in their original place within this frame. */
     inline?: boolean;
+    /** Return the enabled original-file button belonging to this frame, if any. */
+    download?: DownloadButton;
     /** Translations for the panel's own strings, keyed by the English source. */
     strings?: Record<string, string>;
     /** What this host shows. Absent: every registry provider, and any unrelated https embed. */
@@ -57,6 +60,7 @@ export function attach(win: HostWindow, iframe: HostFrame, options: AttachOption
         panel: options.panel as never,
         inlineFrame: options.inline ? (iframe as HTMLIFrameElement) : undefined,
         policy: options.policy,
+        download: options.download,
     });
 }
 
@@ -84,7 +88,7 @@ export function publishHost(win: HostWindow & Record<string, unknown>): void {
         return handle;
     }
 
-    function observe(selector: string) {
+    function observe(selector: string, download?: DownloadButton) {
         const existing = observers.get(selector);
         if (existing) return existing;
         const doc = win.document;
@@ -110,7 +114,8 @@ export function publishHost(win: HostWindow & Record<string, unknown>): void {
                 current.host.detach();
                 frames.delete(frame);
             }
-            if (source) frames.set(frame, { source, host: mount(frame, { inline: true, policy: { strict: true } }) });
+            if (source)
+                frames.set(frame, { source, host: mount(frame, { inline: true, policy: { strict: true }, download }) });
         }
 
         doc.querySelectorAll(selector).forEach(update);

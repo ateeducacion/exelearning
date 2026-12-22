@@ -79,6 +79,15 @@ const PAGES: Record<string, string> = {
     'reference.html': '<p>External reference</p>',
     // The same page as a host serves it to its frame: see the server below.
     'content.framed.html': CONTENT,
+    'next.framed.html': `<script src="./${ARTIFACT_NAMES.child}"></script><p id="next">Next</p>`,
+    'downloads.html': hostPage({
+        host: `{ inline: true, download: () => document.getElementById('original') }`,
+    })
+        .replace('<body>', '<body><button id="original" onclick="this.textContent += 1">Original</button>')
+        .replace('content.framed.html', 'download.framed.html'),
+    'download.framed.html': `<script src="./${ARTIFACT_NAMES.child}"></script>
+        <script>window.downloadElpx = () => document.title = 'Rebuilt';</script>
+        <button id="course" onclick="downloadElpx()">Download</button>`,
     // A top-level page in an opaque origin, the way a platform serves a package in its own tab.
     'content.sandboxed.html': CONTENT,
     'host.html': hostPage({ host: `{ panel: document.getElementById('media') }` }),
@@ -145,6 +154,43 @@ function outside(page: Page): string[] {
     });
     return seen;
 }
+
+test('an HTTP course passes progress on a local link and consumes the handoff', async ({ page }) => {
+    await page.goto(`${base}/host-inline.html`);
+    const course = content(page);
+    await course.locator('body').evaluate(body => {
+        localStorage.setItem('dataEvaluation-1', '7');
+        sessionStorage.setItem('tab', 'one');
+        const link = document.createElement('a');
+        link.id = 'next-page';
+        link.href = './next.framed.html';
+        link.textContent = 'Next page';
+        body.prepend(link);
+    });
+    expect(await course.locator('body').evaluate(() => window.name)).toBe('');
+    await course.locator('#next-page').click();
+    expect(
+        await course
+            .locator('#next')
+            .evaluate(() => [
+                window.origin,
+                window.name,
+                localStorage.getItem('dataEvaluation-1'),
+                sessionStorage.getItem('tab'),
+            ]),
+    ).toEqual(['null', '', '7', 'one']);
+});
+
+test('the package button uses the original offered by its own viewer once', async ({ page }) => {
+    await page.goto(`${base}/downloads.html`);
+    await content(page).locator('#course').click();
+    await expect(page.locator('#original')).toHaveText('Original1');
+    expect(
+        await content(page)
+            .locator('body')
+            .evaluate(() => document.title),
+    ).not.toBe('Rebuilt');
+});
 
 test('a package cannot open windows, but a reader can follow a web link', async ({ page, context }) => {
     await page.goto(`${base}/host-inline.html`);

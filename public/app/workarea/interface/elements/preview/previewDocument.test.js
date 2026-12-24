@@ -206,4 +206,83 @@ describe('isolated preview document', () => {
         expect(() => loadPreviewDocument(iframe, '<p>unsafe</p>')).toThrow('opaque sandbox');
         expect(iframe.hasAttribute('srcdoc')).toBe(false);
     });
+
+    it('lets the course go fullscreen in the form every engine accepts for a document without an origin', () => {
+        const iframe = frame();
+        loadPreviewDocument(iframe, html, assets);
+        // A bare `fullscreen` names the origin of the address, which a data: document does not have.
+        expect(iframe.getAttribute('allow')).toMatch(/; fullscreen \*$/);
+    });
+
+    describe('inside the frame', () => {
+        const image = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        const icon = new Blob(['icon'], { type: 'image/svg+xml' });
+        const photo = new Blob(['photo'], { type: 'image/png' });
+        const images = [['idevices/map/pin.svg', 0], ['content/resources/dice #1.png', 1]];
+        let channel;
+        let observe;
+
+        // The frame's own script, run on this document in place of the frame's.
+        function write(markup, page, state) {
+            const iframe = frame();
+            const port = { postMessage: vi.fn(), close: vi.fn() };
+            const files = new Map([[icon, { index: 0, blob: icon }], [photo, { index: 1, blob: photo }]]);
+            loadPreviewDocument(iframe, markup, files);
+            request(iframe, ticket(iframe), port);
+            channel = { postMessage: vi.fn(), close: vi.fn() };
+            vi.spyOn(document, 'currentScript', 'get').mockReturnValue({
+                payload: { ...port.postMessage.mock.calls[0][0], images, page, state, channel },
+            });
+            vi.spyOn(document, 'open').mockImplementation(() => {});
+            vi.spyOn(document, 'close').mockImplementation(() => {});
+            vi.spyOn(document, 'write').mockImplementation(text => document.body.insertAdjacentHTML('beforeend', text));
+            const minted = file => `blob:null/${file === icon ? 'icon' : 'photo'}`;
+            vi.spyOn(URL, 'createObjectURL').mockImplementation(minted);
+            vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+            observe = vi.spyOn(MutationObserver.prototype, 'observe');
+            new Script(port.postMessage.mock.calls[0][0].render).runInThisContext();
+        }
+        const settled = () => new Promise(resolve => setTimeout(resolve));
+
+        afterEach(() => {
+            window.dispatchEvent(new Event('pagehide'));
+            observe.mock.contexts.forEach(observer => observer.disconnect());
+            vi.restoreAllMocks();
+            Object.defineProperty(HTMLImageElement.prototype, 'src', image);
+            delete HTMLImageElement.prototype.setAttribute;
+            delete window.__exeNavigate;
+            delete window.__exeStorage;
+            document.body.replaceChildren();
+        });
+
+        it('resolves a packaged image named in a style that a script sets while the page runs', async () => {
+            write('<p id="marker"></p><img id="still" src="exe-preview-asset:1">', 'html/game.html');
+            expect(document.getElementById('still').getAttribute('src')).toBe('blob:null/photo');
+            const marker = document.getElementById('marker');
+            marker.style.backgroundImage = 'url(../idevices/map/pin.svg)';
+            await settled();
+            expect(marker.style.backgroundImage).toBe('url("blob:null/icon")');
+            const other = "url(https://example.org/a.png), url( '../missing.png' ), url(data:image/png;base64,AA==)";
+            const dice = "url('../content/resources/dice%20%231.png#face')";
+            marker.setAttribute('style', `background: ${dice} no-repeat, ${other}; color: red`);
+            await settled();
+            expect(marker.getAttribute('style')).toBe(
+                `background: url("blob:null/photo#face") no-repeat, ${other}; color: red`,
+            );
+            marker.setAttribute('style', 'color: blue');
+            await settled();
+            expect(marker.getAttribute('style')).toBe('color: blue');
+        });
+
+        it('names one of its own images by its package path when a link asks the host to open it', () => {
+            write('<img src="exe-preview-asset:1">', 'html/game.html', '');
+            window.__exeNavigate('next.html#part');
+            window.__exeNavigate('blob:null/photo');
+            // Not an image this page was given: the host could not tell which file it is.
+            window.__exeNavigate('blob:null/other');
+            expect(channel.postMessage.mock.calls).toEqual([
+                [{ href: 'next.html#part' }], [{ href: '../content/resources/dice%20%231.png' }],
+            ]);
+        });
+    });
 });

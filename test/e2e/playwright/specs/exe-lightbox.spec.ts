@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/auth.fixture';
-import { installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
+import { FILM, routeViewerBuild } from '../helpers/opaque-reader';
+import { apart, installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
 import type { Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -22,6 +23,9 @@ import {
  * prettyPhoto still serves, in the preview and in an offline Web Site export:
  * a single image link, a `modalwindow` inline dialog (`href="#id"`), a YouTube
  * popup, and Esc to close.
+ *
+ * The preview is a sandboxed document, where YouTube's player cannot run: the editor page
+ * plays the video of a lightbox link, over the frame the lightbox made for it.
  */
 
 const IMAGE =
@@ -31,7 +35,7 @@ const CONTENT = `
 <p><a id="e2e-lb-image" rel="lightbox" href="${IMAGE}" title="Red square"><img src="${IMAGE}" alt="Red square" width="16" height="16"></a></p>
 <p><a id="e2e-lb-dialog" class="exe-dialog-link" rel="lightbox" href="#e2e-dialog-body">Open dialog</a></p>
 <div id="e2e-dialog-body" class="exe-dialog-text js-hidden"><p>Inline dialog body</p></div>
-<p><a id="e2e-lb-video" rel="lightbox" href="https://www.youtube.com/watch?v=aqz-KE-bpKQ">Video</a></p>
+<p><a id="e2e-lb-video" rel="lightbox" href="https://www.youtube.com/watch?v=${FILM}">Video</a></p>
 `;
 
 type Scope = Pick<Page, 'locator' | 'keyboard'>;
@@ -78,10 +82,16 @@ test.describe('prettyPhoto (exe_lightbox) content lightbox', () => {
         createProject,
     }) => {
         const page = authenticatedPage;
+        await routeViewerBuild(page);
         const projectUuid = await createProject(page, 'exe_lightbox preview');
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
-        await installProvider(page);
+        const provider = await installProvider(page);
+        // prettyPhoto writes the provider's frame into the page, and the browser asks for it
+        // before the frame is replaced by its box. Answered here, with nothing.
+        await page.route('https://www.youtube.com/embed/**', route =>
+            route.fulfill({ contentType: 'text/html; charset=utf-8', body: '' }),
+        );
         await addTextWithLightboxLinks(page);
 
         expect(await waitForPreviewContent(page)).toBe(true);
@@ -96,20 +106,35 @@ test.describe('prettyPhoto (exe_lightbox) content lightbox', () => {
         const scope: Scope = { locator: s => frame.locator(s), keyboard: page.keyboard } as Scope;
         await checkImageAndDialog(scope);
 
-        // The isolated lightbox delegates YouTube to the trusted host on demand.
-        await frame.locator('#e2e-lb-video').click();
-        const facade = frame.locator('.pp_pic_holder [data-exe-embed-facade]');
-        await expect(facade).toBeVisible();
+        // The press on a YouTube link is the asking: the editor page plays the video at once,
+        // where the lightbox has its frame, and the box in that place has no button left to press.
+        const surface = page.locator('#previewsidenav .exe-media-inline');
         const selector = '#previewsidenav .exe-media-inline iframe';
         await expect(page.locator(selector)).toHaveCount(0);
-        await facade.locator('button').click();
+        expect(provider.playerLoads).toEqual([]);
+        await frame.locator('#e2e-lb-video').click();
+        const facade = frame.locator('.pp_pic_holder [data-exe-embed-facade]');
         const player = await scriptedPlayerFrame(page, selector);
-        expect(player.url()).toContain('youtube-nocookie.com/embed/aqz-KE-bpKQ');
+        expect(player.url()).toContain(`youtube-nocookie.com/embed/${FILM}`);
+        await expect(facade).toHaveAttribute('data-exe-embed-facade', 'open');
+        await expect(facade.locator('button')).toBeDisabled();
+        await expect.poll(() => apart(surface, facade)).toBeLessThan(1.5);
+        await expect(surface.locator('.exe-media-panel__bar')).toHaveCount(0);
+        expect(provider.playerLoads).toHaveLength(1);
+
         // Escape closes the active player first, then the lightbox that launched it.
-        await page.locator('#previewsidenav .exe-media-inline .exe-media-panel').press('Escape');
+        await surface.locator('.exe-media-panel').press('Escape');
         await expect(page.locator(selector)).toHaveCount(0);
+        await expect(facade).toHaveAttribute('data-exe-embed-facade', 'idle');
         await facade.locator('button').press('Escape');
         await expectClosed(scope);
+
+        // Opened again, the video goes with the lightbox when that is closed by its own control.
+        await frame.locator('#e2e-lb-video').click();
+        await scriptedPlayerFrame(page, selector);
+        await frame.locator('.pp_pic_holder a.pp_close').click();
+        await expectClosed(scope);
+        await expect(page.locator(selector)).toHaveCount(0);
     });
 
     test('ships prettyPhoto in the Web Site export and works offline from file://', async ({

@@ -21,7 +21,8 @@ export type DialectEvent =
     | { kind: 'play' }
     | { kind: 'pause' }
     | { kind: 'ended' }
-    | { kind: 'error'; code: string }
+    /** `fatal`: this player will never show the video, whatever is asked of it next. */
+    | { kind: 'error'; code: string; fatal?: boolean }
     | { kind: 'state'; playerState?: number }
     | { kind: 'info'; currentTime?: number; duration?: number; playerState?: number }
     | { kind: 'timeupdate'; currentTime?: number; duration?: number };
@@ -31,6 +32,8 @@ export interface PlayerUrlOptions {
     origin: string;
     start?: number;
     autoplay?: boolean;
+    /** False: the picture alone, with none of the provider's own controls or keys. */
+    controls?: boolean;
 }
 
 export interface ProviderDialect {
@@ -40,6 +43,11 @@ export interface ProviderDialect {
     buildPlayerUrl(videoId: string, options: PlayerUrlOptions): string;
     /** @returns the wire message, or null for an action this provider cannot express. */
     encodeCommand(action: PlayerCommand, value?: number): unknown | null;
+    /**
+     * The wire message that puts another video in the player that is mounted, and plays it.
+     * Absent where a provider has no such message.
+     */
+    encodeLoad?(videoId: string, start?: number): unknown;
     /**
      * Messages to post once the frame has loaded.
      *
@@ -76,12 +84,14 @@ function parseRaw(raw: unknown): Record<string, unknown> | null {
 }
 
 const YOUTUBE_ORIGIN = 'https://www.youtube-nocookie.com';
+/** The owner does not let the video play in an embedded player (101, 150), or this one was refused (153). */
+const YOUTUBE_REFUSED = [101, 150, 153];
 
 const youtube: ProviderDialect = {
     id: 'youtube',
     targetOrigin: YOUTUBE_ORIGIN,
 
-    buildPlayerUrl(videoId, { origin, start, autoplay }) {
+    buildPlayerUrl(videoId, { origin, start, autoplay, controls }) {
         const url = new URL(`${YOUTUBE_ORIGIN}/embed/${encodeURIComponent(videoId)}`);
         // Both are required for the player to accept commands at all.
         url.searchParams.set('enablejsapi', '1');
@@ -92,6 +102,10 @@ const youtube: ProviderDialect = {
         if (origin) url.searchParams.set('origin', origin);
         if (start) url.searchParams.set('start', String(Math.floor(start)));
         if (autoplay) url.searchParams.set('autoplay', '1');
+        if (controls === false) {
+            url.searchParams.set('controls', '0');
+            url.searchParams.set('disablekb', '1');
+        }
         return url.href;
     },
 
@@ -111,6 +125,8 @@ const youtube: ProviderDialect = {
         }
     },
 
+    encodeLoad: (videoId, start) => ({ event: 'command', func: 'loadVideoById', args: [videoId, seconds(start)] }),
+
     // `listening` brings state and time. Errors are not part of it: a video that was
     // removed, or may not be embedded, reports ready and then nothing unless asked.
     subscribeCommands: () => [
@@ -123,7 +139,12 @@ const youtube: ProviderDialect = {
         if (!data || typeof data.event !== 'string') return null;
 
         if (data.event === 'onReady') return { kind: 'ready' };
-        if (data.event === 'onError') return { kind: 'error', code: String(data.info ?? '') };
+        if (data.event === 'onError') {
+            const code = String(data.info ?? '');
+            return YOUTUBE_REFUSED.includes(Number(code))
+                ? { kind: 'error', code, fatal: true }
+                : { kind: 'error', code };
+        }
 
         // Time and duration arrive unasked, which is why nothing here round-trips.
         if (data.event === 'infoDelivery' && typeof data.info === 'object' && data.info !== null) {

@@ -25,6 +25,8 @@ opaque iframe from the first interactive preview. Never grant the lesson
    token and one port. After 15 seconds without that handshake, retire the
    bootstrap and offer a retry. Navigation and disposal cancel the wait.
    The deadline never applies to a connected document.
+   The loader also writes the frame's `allow`, which the
+   [reader's contract](embedding.md#local-elpx-reader) states.
 3. Send page markup and Blob handles through the port. The child creates
    its own object URLs, then runs the lesson. A page with an embedded
    website can request another known HTML page in that website's directory.
@@ -33,6 +35,10 @@ opaque iframe from the first interactive preview. Never grant the lesson
    actions check the sending frame. Opening an attachment or exporting source
    requires user activation. A host-created download uses an inert type for
    scriptable documents. PDF viewing uses the bundled PDF.js wrapper.
+   A link to a page may be followed even when a script cancelled its click,
+   and a link that asks for a new window cannot open one: the
+   [reader's contract](embedding.md#local-elpx-reader) states both rules, and
+   `cancelledPageLink` in `previewDocument.js` is the first of them.
 5. The detached shell (`app/preview.html`) hands off to the editor and drops its
    opener. An offline browser can use an empty window instead. Each tab owns
    its player and current page. Closing the panel leaves tabs active. Project
@@ -69,11 +75,17 @@ Each page starts with its own copy of this map and adds only its own resources.
 Game scripts with literal icon names use the image beside the packaged script.
 This also works in Playground where the opaque frame cannot use the host's
 Service Worker. Computed names still need the installed iDevice directory.
+A `url(...)` naming an indexed image in a style that a script sets on an
+element of the page is resolved against the same index. A style set before
+the element is in the page, or written into a `<style>` element, is not.
 Detached tabs keep their original export until the tab or project closes.
 
 Keep native audio, video and image handles where available. Local seeking
-uses the browser's Blob support. Importing and exporting large archives can
-still use substantial memory. Each detached view can retain an export.
+uses the browser's Blob support. The address of an audio or video file or
+of a subtitle track keeps the file name as a fragment, as the
+[reader's contract](embedding.md#local-elpx-reader) says.
+Importing and exporting large archives can still use substantial memory.
+Each detached view can retain an export.
 The renderer resolves packaged attributes, relative CSS URLs, known image
 names, literal fetch and import targets and direct module siblings. It
 does not emulate the network. Computed fetch paths, arbitrary module graphs,

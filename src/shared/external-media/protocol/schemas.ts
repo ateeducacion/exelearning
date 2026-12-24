@@ -12,8 +12,8 @@
  * Message ORIGIN is authenticated by window identity at the transport layer
  * (`event.source`), never by `event.origin` — an opaque origin is the string "null".
  */
-import { getProvider } from '../providers/registry';
-import { MEDIA_TYPE, PROTOCOL_VERSION, isMediaCommand, isMediaEvent, type MediaSlot } from './messages';
+import { getProvider, PROVIDERS } from '../providers/registry';
+import { MAX_HOLES, MEDIA_TYPE, PROTOCOL_VERSION, isMediaCommand, isMediaEvent, type MediaSlot } from './messages';
 
 /** Upper bound on any time value, in seconds: ~277 hours. Rejects Infinity and NaN. */
 const MAX_TIME_SECONDS = 1_000_000;
@@ -34,6 +34,16 @@ function isFiniteInRange(value: unknown, min: number, max: number): value is num
 
 function isTime(value: unknown): value is number {
     return isFiniteInRange(value, 0, MAX_TIME_SECONDS);
+}
+
+/** A time that may be left out, or sent as null by a sender that has none. */
+function isOptionalTime(value: unknown): boolean {
+    return value === undefined || value === null || isTime(value);
+}
+
+/** A flag is true, false or absent: nothing that merely reads as one. */
+function isFlag(value: unknown): boolean {
+    return value === undefined || typeof value === 'boolean';
 }
 
 /**
@@ -76,24 +86,48 @@ export function validateMediaCommand(data: unknown): boolean {
     if (!isMediaCommand(data.action)) return false;
     switch (data.action) {
         case 'place':
-            return isPlaybackId(data.playbackId) && isMediaSlot(data.slot);
+            // The whole state, every time. Only a hidden player needs no slot: it has no box.
+            return (
+                isPlaybackId(data.playbackId) &&
+                isFlag(data.hidden) &&
+                isFlag(data.through) &&
+                (data.slot === undefined ? data.hidden === true : isMediaSlot(data.slot)) &&
+                (data.clip === undefined || isMediaSlot(data.clip)) &&
+                // Copied first: `every` passes over the gaps of a sparse array.
+                (data.holes === undefined ||
+                    (Array.isArray(data.holes) &&
+                        data.holes.length <= MAX_HOLES &&
+                        Array.from(data.holes).every(isMediaSlot)))
+            );
+        case 'load':
+            // Which provider is mounted is the host's to know. Here the id only has to be one
+            // that some provider's pattern accepts, which bounds it.
+            return (
+                isPlaybackId(data.playbackId) &&
+                isOptionalTime(data.start) &&
+                typeof data.videoId === 'string' &&
+                PROVIDERS.some(provider => provider.resourceIdPattern.test(data.videoId as string))
+            );
         case 'open': {
+            if (!isFlag(data.hidden) || !isFlag(data.controls)) return false;
+            // The inline surface is asked for with a slot, or hidden and with none yet: for a
+            // registry provider only, and by a playback that a `place` can name later.
             if (
-                data.slot !== undefined &&
-                (data.passive !== true ||
-                    data.url !== undefined ||
+                (data.slot !== undefined || data.hidden === true) &&
+                (data.url !== undefined ||
                     !isPlaybackId(data.playbackId) ||
-                    !isMediaSlot(data.slot))
+                    !(data.slot === undefined || isMediaSlot(data.slot)))
             )
                 return false;
-            if (!(data.start === undefined || data.start === null || isTime(data.start))) return false;
+            if (!isOptionalTime(data.start)) return false;
             if (!hasValidPlaybackId(data)) return false;
-            if (!(data.passive === undefined || typeof data.passive === 'boolean')) return false;
+            if (!isFlag(data.passive)) return false;
             // Something the registry has no name for: the content names its URL and the
             // host's own policy decides (host/url-policy.ts). Only bounded here, and never
             // mixed with the other shape, so there is one reading of every `open`.
             if (data.url !== undefined) {
-                if (data.provider !== undefined || data.videoId !== undefined) return false;
+                if (data.provider !== undefined || data.videoId !== undefined || data.player !== undefined)
+                    return false;
                 return typeof data.url === 'string' && data.url.length > 0 && data.url.length <= MAX_URL_LENGTH;
             }
             // The provider and its id are checked against the registry, not merely typed
@@ -103,7 +137,12 @@ export function validateMediaCommand(data: unknown): boolean {
             // this does not restate a second allowlist that could drift from it.
             if (typeof data.provider !== 'string' || typeof data.videoId !== 'string') return false;
             const provider = getProvider(data.provider);
-            return !!provider && provider.resourceIdPattern.test(data.videoId);
+            if (!provider?.resourceIdPattern.test(data.videoId)) return false;
+            // A player id goes into the same template as the video id, and is checked the same way.
+            return (
+                data.player === undefined ||
+                (typeof data.player === 'string' && !!provider.playerPattern?.test(data.player))
+            );
         }
         case 'seek':
             return isTime(data.t);
@@ -122,7 +161,7 @@ export function validateMediaEvent(data: unknown): boolean {
         case 'timeupdate':
             return isTime(data.currentTime) && isTime(data.duration);
         case 'ready':
-            return data.duration === undefined || data.duration === null || isTime(data.duration);
+            return isOptionalTime(data.duration) && isFlag(data.inline);
         case 'error':
             return typeof data.code === 'string' && typeof data.fatal === 'boolean';
         default:

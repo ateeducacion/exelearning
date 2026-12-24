@@ -10,19 +10,26 @@
  * This is that much of the API and no more, over the host's player
  * (`media/media-child`). The iDevice's script runs as released: its questions, its timing,
  * its scoring and what it reports to an LMS are its own, untouched. Only where the video
- * is shown changes: beside the content, where the host puts it.
+ * is shown changes.
  *
  * The question games use the same API another way: a player with no video, that loads one
  * with each question (`loadVideoById`) and is looked up by the id of its element. Questions can
  * mute the player for a timed interval.
  *
+ * A host that can puts the player over the element the iDevice named, which is handed over
+ * as it is and followed from there (`child/follow`): the element is given the size YouTube's
+ * frame would have had, and nothing is written in it. Any other host shows the video beside
+ * the content, and the element says so.
+ *
  * It stands in only on a page with one of those games, or whose interactive video is a
  * YouTube one, and then only for that video. A video of the package itself plays in the
  * package as it always did.
  */
-import type { MediaController, OpenOptions } from '../media/controller';
+import type { MediaController } from '../media/controller';
+import type { OpenMediaRequest } from '../media/media-child';
 import { getProvider, parseExternalMedia } from '../providers/registry';
-import { FACADE_TEXT } from './facade';
+import { cssSize, translated } from './facade';
+import { inside } from './follow';
 
 /** Said where the iDevice expects its player, while the video is open beside the content. */
 export const LEGACY_PLAYER_NOTE = 'The video plays beside this page.';
@@ -36,6 +43,8 @@ const PLAYING = 1;
 const PAUSED = 2;
 /** YouTube's number for a video that will not play in an embedded player. */
 const NOT_EMBEDDABLE = 150;
+/** Marks an element that stands for a player, for the one rule that sizes them all. */
+const SIZED = 'data-exe-yt';
 
 interface PlayerEvents {
     onReady?(event: { target: unknown }): void;
@@ -45,6 +54,9 @@ interface PlayerEvents {
 
 interface PlayerConfig {
     videoId?: unknown;
+    width?: unknown;
+    height?: unknown;
+    playerVars?: { controls?: unknown };
     events?: PlayerEvents;
 }
 
@@ -55,7 +67,7 @@ export interface LegacyYoutubeWindow {
 
 export interface LegacyYoutubeOptions {
     win: LegacyYoutubeWindow;
-    openMedia(request: OpenOptions): Promise<MediaController | null>;
+    openMedia(request: OpenMediaRequest): Promise<MediaController | null>;
 }
 
 /** A player nobody is behind: what any other request for one gets, as it did before. */
@@ -88,10 +100,27 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
         true,
     );
 
+    let ruled = false;
+
     function Player(target: unknown, config: PlayerConfig = {}) {
-        const place = typeof target === 'string' ? doc.getElementById(target) : (target as HTMLElement | null);
+        const named = typeof target === 'string' ? doc.getElementById(target) : (target as HTMLElement | null);
         let videoId = String(config.videoId ?? '');
-        if (!place || (videoId ? videoId !== interactive : !games)) return INERT;
+        if (!named || (videoId ? videoId !== interactive : !games)) return INERT;
+        const place: HTMLElement = named;
+
+        // YouTube's script puts a frame where the element is, with the size it was asked for
+        // as attributes: the size the frame has unless a rule of the page gives it another.
+        // Some players have no other, and an element with nothing in it would be nothing high.
+        // A rule that weighs nothing says the same of the element.
+        if (!ruled) {
+            ruled = true;
+            const rule = doc.createElement('style');
+            rule.textContent = `:where([${SIZED}]){width:var(--exe-yt-w);height:var(--exe-yt-h)}`;
+            doc.head.appendChild(rule);
+        }
+        place.setAttribute(SIZED, '');
+        place.style.setProperty('--exe-yt-w', cssSize(String(config.width ?? ''), '640px'));
+        place.style.setProperty('--exe-yt-h', cssSize(String(config.height ?? ''), '360px'));
 
         const events = config.events ?? {};
         let media: MediaController | null = null;
@@ -104,6 +133,10 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
         /** A pause asked for before the video starts, which the host has nothing to apply to yet. */
         let held = false;
         let muted = false;
+        /** A video was asked for in this task, and is asked of the host at the end of it. */
+        let queued = false;
+        /** Another video was put in the open player, and the host may still be reporting the one before. */
+        let stale = false;
 
         function setMuted(value: boolean): void {
             muted = value;
@@ -115,38 +148,52 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
             media?.pause();
         }
 
+        /**
+         * The learner's way back to a player the host took: a press over the element. Heard
+         * on the document, because a game keeps a layer over its video that takes every press
+         * and a button under it would be dead.
+         */
+        const press = (event: MouseEvent) => {
+            if (
+                place.contains(event.target as Node) ||
+                inside(place.getBoundingClientRect(), event.clientX, event.clientY)
+            )
+                player.playVideo();
+        };
+
         /** What is said where the iDevice expects to see its player. */
         function say(text: string, link = false): void {
-            place?.replaceChildren();
+            doc.removeEventListener('click', press, true);
+            place.replaceChildren();
             if (!text) return;
             const status = doc.createElement('p');
             status.setAttribute('role', 'status');
             status.textContent = text;
-            place?.appendChild(status);
+            place.appendChild(status);
             if (!link) return;
             const anchor = doc.createElement('a');
             anchor.setAttribute('href', getProvider('youtube')?.buildWatchUrl(videoId) ?? '');
             anchor.setAttribute('target', '_blank');
             anchor.setAttribute('rel', 'noopener noreferrer');
             anchor.textContent = 'YouTube';
-            place?.appendChild(anchor);
+            place.appendChild(anchor);
         }
 
         /** Told as YouTube would tell it, so the iDevice answers in whatever way it has. */
         function fail(code: number, alone: boolean): void {
             media = null;
-            const own = win.$exe_i18n?.cannotShowHere;
             // With nobody to offer it, the link is here. A host that refuses offers its own.
-            say(typeof own === 'string' && own ? own : FACADE_TEXT.cannotShowHere, alone);
+            say(translated(win, 'cannotShowHere'), alone);
             events.onError?.({ data: code, target: player });
         }
 
         function listen(opened: MediaController): void {
+            const live = () => media === opened && !stale;
             const state = (data: number) => () => {
-                if (media === opened) events.onStateChange?.({ data, target: player });
+                if (live()) events.onStateChange?.({ data, target: player });
             };
             const clock: (payload: unknown) => void = payload => {
-                if (media !== opened) return;
+                if (!live()) return;
                 time = (payload as { currentTime: number }).currentTime;
                 if (!end || time < end) return;
                 end = 0;
@@ -154,6 +201,8 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
                 state(ENDED)();
             };
             opened.on('play', () => {
+                // The video that was loaded has started: what the host says is about it again.
+                if (media === opened) stale = false;
                 state(PLAYING)();
                 if (media !== opened) return;
                 started = true;
@@ -162,56 +211,91 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
                 held = false;
             });
             opened.on('pause', () => {
-                if (media === opened) held = false;
+                if (live()) held = false;
                 state(PAUSED)();
             });
             opened.on('ended', state(ENDED));
             opened.on('timeupdate', clock);
+            // The host shows it somewhere else after all, and the element says so.
+            opened.on('ready', () => {
+                if (media === opened && !opened.inline && !place.firstChild) say(LEGACY_PLAYER_NOTE);
+            });
             opened.on('closed', () => {
                 if (media !== opened) return;
-                // The learner closed it: paused, as far as the iDevice goes, and the next
-                // play opens it again where it was.
+                // Not this player's doing: the learner closed it, or another video took the
+                // one player there is. Paused, as far as the iDevice goes, and the next play
+                // opens it again where it was.
                 events.onStateChange?.({ data: PAUSED, target: player });
                 media = null;
                 say('');
+                if (!opened.inline) return;
+                // In the page the picture has gone from where it was, and the iDevice may have
+                // no control of its own to bring it back with.
+                const button = doc.createElement('button');
+                button.setAttribute('type', 'button');
+                button.textContent = translated(win, 'play');
+                place.appendChild(button);
+                doc.addEventListener('click', press, true);
             });
             opened.on('error', payload => {
                 if (media !== opened) return;
                 const error = payload as { code?: string; fatal?: boolean };
-                // The host has a Play button of its own for a click the browser wants.
-                if (error.code === 'play_blocked') return;
-                const number = Number(error.code);
+                const number = Number(error.code || NaN);
                 if (error.fatal) fail(NOT_EMBEDDABLE, false);
-                else events.onError?.({ data: Number.isFinite(number) ? number : NOT_EMBEDDABLE, target: player });
+                // The provider's own refusal, by its number. Anything else that is not the
+                // end of it is the host's to deal with: it has a Play button of its own for a
+                // click the browser wants, and a player that is slow to answer may yet play.
+                else if (Number.isFinite(number)) events.onError?.({ data: number, target: player });
             });
         }
 
         async function open(): Promise<void> {
             media = null;
-            started = held = false;
+            started = held = stale = false;
             const start = Math.floor(time);
-            const request = openMedia({
-                provider: 'youtube',
-                videoId,
-                autoplay: true,
-                ...(start > 0 ? { start } : {}),
-            }).catch(() => null);
+            const request = openMedia(
+                Object.assign(
+                    { provider: 'youtube' as const, videoId, autoplay: true, element: place },
+                    start > 0 && { start },
+                    config.playerVars?.controls === 0 && { controls: false },
+                ),
+            ).catch(() => null);
             opening = request;
             const opened = await request;
-            if (request !== opening) return;
+            if (request !== opening) {
+                // Answered for a video that is no longer wanted: it must not go on playing.
+                opened?.close();
+                return;
+            }
             opening = undefined;
             if (!opened) {
                 fail(NOT_EMBEDDABLE, true);
                 return;
             }
             media = opened;
-            say(LEGACY_PLAYER_NOTE);
+            say(opened.inline ? '' : LEGACY_PLAYER_NOTE);
             listen(opened);
+        }
+
+        /** Ask the host for the video the iDevice ended up asking for. */
+        function apply(): void {
+            queued = false;
+            if (!videoId) {
+                // No video: nothing stays open, and nothing is said or offered where it was.
+                opening = undefined;
+                const was = media;
+                media = null;
+                was?.close();
+                say('');
+            } else if (media?.load(videoId, time)) stale = true;
+            else void open();
         }
 
         const player = {
             playVideo() {
                 held = false;
+                // A video that is about to be asked for plays when it is.
+                if (queued) return;
                 if (media) media.play();
                 else if (videoId && !opening) void open();
             },
@@ -219,7 +303,12 @@ export function installLegacyYoutube({ win, openMedia }: LegacyYoutubeOptions): 
                 videoId = String(next.videoId ?? '');
                 time = Number(next.startSeconds) || 0;
                 end = Number(next.endSeconds) || 0;
-                void open();
+                started = held = false;
+                // At the end of the task, once: two of the games empty the player and load the
+                // next video in one breath, which is one thing to ask of the host, and not a
+                // player closed and another opened.
+                if (!queued) void Promise.resolve().then(apply);
+                queued = true;
             },
             stopVideo: pause,
             mute: () => setMuted(true),

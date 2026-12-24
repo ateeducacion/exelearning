@@ -118,7 +118,7 @@ export function resolveEmbedUrl(raw: string, location: HostLocation, policy: Emb
     if (resource) {
         const provider = getProviderOf(resource.provider);
         if (!provider || !mayShowProvider(provider, policy)) return null;
-        return buildCanonicalEmbedUrl(resource.provider, resource.resourceId);
+        return buildCanonicalEmbedUrl(resource.provider, resource.resourceId, resource.player);
     }
 
     if (policy.strict) return null;

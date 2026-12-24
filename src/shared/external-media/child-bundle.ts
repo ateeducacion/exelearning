@@ -24,6 +24,11 @@ import { installMemoryStorage } from './child/storage';
 import { bootWhenReady, publishChild, startChild } from './child-entry';
 import { receiveLinkPort } from './links';
 
+// An ES module by its syntax. With no export the package's `"type": "commonjs"` decides, and
+// esbuild then wraps every module behind a lazy initialiser that is named by its source path.
+// biome-ignore lint/complexity/noUselessEmptyExport: it is what keeps those wrappers out of the bundle
+export {};
+
 declare const window: Record<string, unknown> & { document: unknown };
 
 if (typeof window !== 'undefined') {

@@ -81,6 +81,10 @@ beforeEach(() => {
     });
 });
 
+/**
+ * Both, or neither: what a host can place, it can place for an activity that drives the
+ * video too. The second name is what tells the content it may say more than a rectangle.
+ */
 it('only advertises inline placement when enabled on this frame', () => {
     host.handleWindowMessage(hello('panel'));
     expect(welcomes()[0].message).toMatchObject({ capabilities: [] });
@@ -93,7 +97,7 @@ it('only advertises inline placement when enabled on this frame', () => {
     mounted.handleWindowMessage(hello('x'.repeat(129)));
     expect(mounted.current()).toBeNull();
     mounted.handleWindowMessage(hello('inline'));
-    expect(welcomes()[1].message).toMatchObject({ capabilities: ['inline-slot-v1'] });
+    expect(welcomes()[1].message).toMatchObject({ capabilities: ['inline-slot-v1', 'inline-slot-v2'] });
     mounted.teardown();
 });
 

@@ -75,12 +75,7 @@ describe('attaching to the content frame the page names', () => {
     });
 
     it('moves only the current passive embed within the trusted frame, leaving driven playback separate', async () => {
-        Object.assign(dom.window, {
-            ResizeObserver: class {
-                observe() {}
-                disconnect() {}
-            },
-        });
+        Object.assign(dom.window, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
         const host = attachWith({ panel, inline: true });
         const doc = dom.window.document;
         const slot = { top: 10, left: 5, width: 400, height: 236 };
@@ -111,6 +106,56 @@ describe('attaching to the content frame the page names', () => {
         expect(panel.querySelector('iframe')).not.toBeNull();
         host.detach();
         expect(panel.querySelector('iframe')).toBeNull();
+    });
+
+    /**
+     * The whole path over a real page and real ports: a game opens its video before it has a
+     * place for it, shows it under a layer of its own, and asks for the next one.
+     */
+    it('plays a video an activity drives in the activity’s own place, in one player from question to question', async () => {
+        Object.assign(dom.window, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
+        attachWith({ panel, inline: true });
+        const doc = dom.window.document;
+        const open = { action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ', playbackId: 'game' };
+        await command({ ...open, hidden: true, controls: false, autoplay: true });
+
+        const mount = doc.querySelector<HTMLElement>('.exe-media-clip > .exe-media-inline')!;
+        const player = mount.querySelector('iframe')!;
+        expect(panel.childElementCount).toBe(0);
+        expect(doc.querySelector('.exe-media-float')).toBeNull();
+        expect(mount.style.opacity).toBe('0');
+        expect(new URL(player.src).searchParams.get('controls')).toBe('0');
+        expect(doc.activeElement).toBe(doc.body);
+        const sent: unknown[] = [];
+        Object.defineProperty(player, 'contentWindow', {
+            value: { postMessage: (message: string) => sent.push(JSON.parse(message)) },
+        });
+        const provider = (data: unknown) => {
+            const message = { source: player.contentWindow, origin: new URL(player.src).origin, data };
+            listeners.forEach(receive => receive(message));
+        };
+        provider({ event: 'onReady' });
+        await tick();
+        expect(events).toEqual([expect.objectContaining({ action: 'ready', playbackId: 'game', inline: true })]);
+
+        const slot = { left: 40, top: 60, width: 320, height: 180 };
+        await command({ action: 'place', playbackId: 'game', slot, through: true });
+        expect(mount.style).toMatchObject({ left: '40px', top: '60px', opacity: '', pointerEvents: 'none' });
+        expect(player.parentElement?.hasAttribute('inert')).toBe(true);
+
+        sent.length = 0;
+        await command({ action: 'load', playbackId: 'game', videoId: 'M7lc1UVf-VE', start: 12 });
+        expect(sent).toEqual([{ event: 'command', func: 'loadVideoById', args: ['M7lc1UVf-VE', 12] }]);
+        expect(mount.querySelector('iframe')).toBe(player);
+
+        // The owner of that one does not let it be embedded: the activity's own answer is under the player.
+        events.length = 0;
+        provider({ event: 'onError', info: 150 });
+        await tick();
+        expect(events).toEqual([
+            expect.objectContaining({ action: 'error', code: '150', fatal: true, playbackId: 'game' }),
+        ]);
+        expect(doc.querySelector('.exe-media-clip')).toBeNull();
     });
 
     it('floats the player on the page when it was given no container', async () => {

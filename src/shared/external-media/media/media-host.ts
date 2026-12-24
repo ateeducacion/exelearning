@@ -7,6 +7,10 @@
  * panel rather than stacking another on top — otherwise two videos sound at once and only
  * one of them is reachable.
  *
+ * Where it is shown is the content's to ask and the page's to give: in the place the
+ * content has for it, inside the content frame's own rectangle, when the frame was attached
+ * for that; otherwise in a panel beside the content. The content is told which it got.
+ *
  * What an `open` may show is decided here and nowhere else (`host/url-policy.ts`): the
  * content asks, by provider and id or by URL, and is told `blocked` when the answer is no.
  * It is also told so that it can keep the link it already has, which works without us.
@@ -16,8 +20,15 @@
  */
 import { type EmbedPolicy, mayShowProvider, resolveEmbedUrl } from '../host/url-policy';
 import { type DownloadButton, offerLinkPort } from '../links';
-import { MEDIA_TYPE, PROTOCOL_VERSION, type MediaSlot } from '../protocol/messages';
+import {
+    type InlineOpen,
+    MEDIA_TYPE,
+    type MediaPlacement,
+    type MediaSlot,
+    PROTOCOL_VERSION,
+} from '../protocol/messages';
 import { getProvider, parseExternalMedia } from '../providers/registry';
+import type { ProviderDefinition } from '../providers/types';
 import { createMediaPanel, type MediaPanelOptions } from './panel';
 import { mountFrame, mountPlayer, type PlayerAdapter } from './player-adapter';
 import { getDialect } from './provider-dialects';
@@ -71,6 +82,8 @@ export interface MediaSurfaceOptions {
     /** The same thing on a page of its own, for the surface to link to. */
     link?: string | null;
     slot?: MediaSlot;
+    /** In the content's own place and unseen, until a `place` says where that is. */
+    hidden?: boolean;
     /** Said in place of a player. */
     message?: string;
     /** Called once, when the learner dismisses the surface. */
@@ -80,8 +93,12 @@ export interface MediaSurfaceOptions {
 /** What the host needs from wherever the player is shown. */
 export interface MediaSurface {
     body(): unknown;
-    place?(slot: MediaSlot): void;
+    /** True when the player is in the place the content asked for, and not in a panel beside it. */
+    readonly inline?: boolean;
+    place?(placement: MediaPlacement): void;
     showFallback?(visible: boolean): void;
+    /** The page its link leads to, when the player is given another video. */
+    relink?(href: string): void;
     close(): void;
     /** Move focus to the surface. Optional. */
     focus?(): void;
@@ -120,7 +137,7 @@ function hostnameOf(origin: string): string {
 }
 
 /** Already through the protocol schema: one of `{provider, videoId}` or `{url}`, never both. */
-interface OpenCommand {
+interface OpenCommand extends InlineOpen {
     provider?: string;
     videoId?: string;
     url?: string;
@@ -128,7 +145,6 @@ interface OpenCommand {
     autoplay?: boolean;
     passive?: boolean;
     playbackId?: string;
-    slot?: MediaSlot;
 }
 
 /** One opened video: its surface, its player, and the id its events are stamped with. */
@@ -136,7 +152,19 @@ interface Playback {
     id: string | undefined;
     surface: MediaSurface;
     player: PlayerAdapter | null;
+    /** Whose ids the player takes. Null for an address the content named. */
+    provider: ProviderDefinition | null;
+    /** Nobody drives it: an embed the learner started. */
+    passive: boolean;
+    /** The learner who asked for it has still to be taken to it: it opened unseen. */
+    unvisited: boolean;
     playing: boolean;
+    /** It was given another video, and has not yet said that one is playing. */
+    loading: boolean;
+    /** The player has said it is ready. A command sent to it before that is lost. */
+    ready: boolean;
+    /** The video it was asked to load before then, loaded when it is ready. */
+    next?: [videoId: string, start?: number | null];
     watchdog: unknown;
     /** Runs until the player says anything at all. */
     silence: unknown;
@@ -157,6 +185,16 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
             }, 0);
         },
     };
+
+    /**
+     * Move focus to a player the learner asked for. Not while it is unseen, which is how
+     * content opens an embed that it places in its next message: what is unseen takes no
+     * focus, so it is given when the player shows.
+     */
+    function visit(playback: Playback, hidden: unknown): void {
+        playback.unvisited = !!hidden;
+        if (!hidden) playback.surface.focus?.();
+    }
 
     function cancelFocus(): void {
         if (focusTimer !== null) stopTimer(focusTimer);
@@ -243,7 +281,16 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
         playback.watchdog = startTimer(() => {
             playback.watchdog = null;
             if (active !== playback || playback.playing) return;
-            playback.surface.offerPlay?.(() => playback.player?.play());
+            // An embed the learner started, in its own place, has the provider's button under
+            // their hand as it always had. Nothing of this page's is drawn over that.
+            if (!(playback.passive && playback.surface.inline)) {
+                playback.surface.offerPlay?.(() => {
+                    playback.player?.play();
+                    // The press is waited on as any other play is: a provider may not start
+                    // for it either, and the control it took away has to come back.
+                    expectPlay(current, playback);
+                });
+            }
             // Not fatal: the video is there and one click from playing. The content is
             // told so it can point at the button rather than at a stalled clock.
             tell(current, playback, { action: 'error', code: 'play_blocked', fatal: false });
@@ -310,14 +357,36 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
         surface.focus?.();
     }
 
+    /**
+     * Another video in the player that is mounted. The protocol could only ask that some
+     * provider would call it an id; which provider is mounted is known here.
+     */
+    function load(current: MediaSession, playback: Playback, videoId: string, start?: number | null): void {
+        if (!playback.player?.load || !playback.provider?.resourceIdPattern.test(videoId)) return;
+        if (!playback.ready) {
+            playback.next = [videoId, start];
+            return;
+        }
+        stopWatching(playback);
+        playback.playing = false;
+        // The playback keeps its id, so a time the player reported for the video before, and
+        // that is still on its way, would be taken for this one's.
+        playback.loading = true;
+        playback.surface.relink?.(playback.provider.buildWatchUrl(videoId) as string);
+        playback.player.load(videoId, start ?? undefined);
+        // It plays as it loads, where the browser lets it.
+        expectPlay(current, playback);
+    }
+
     function open(current: MediaSession, request: OpenCommand): void {
         // What to mount: a player this host can drive, or a frame the learner drives.
         let dialect: ReturnType<typeof getDialect> = null;
         let src: string | null = null;
+        let provider: ProviderDefinition | null = null;
         if (request.url !== undefined) {
             src = resolveEmbedUrl(request.url, location, policy);
         } else {
-            const provider = getProvider(request.provider as string);
+            provider = getProvider(request.provider as string);
             if (provider && mayShowProvider(provider, policy)) {
                 dialect = getDialect(provider.id);
                 // Embeddable is not the same as controllable: a provider with no dialect can
@@ -327,7 +396,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
                     refuse(current, request, 'unsupported_provider');
                     return;
                 }
-                if (!dialect) src = provider.buildCanonicalEmbedUrl(request.videoId as string);
+                if (!dialect) src = provider.buildCanonicalEmbedUrl(request.videoId as string, request.player);
             }
         }
         if (!dialect && !src) {
@@ -341,7 +410,12 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
             id: request.playbackId,
             surface: null as never,
             player: null,
+            provider,
+            passive: !!request.passive,
+            unvisited: false,
             playing: false,
+            loading: false,
+            ready: false,
             watchdog: null,
             silence: null,
         };
@@ -352,6 +426,7 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
             translate,
             link: linkFor(request),
             slot: request.slot,
+            hidden: request.hidden,
             // The learner closing the surface has to reach the iDevice, or its question
             // clock keeps running against a video that is no longer there. Only while this
             // is still the current playback: a surface closed BY a replacement is not news.
@@ -365,6 +440,10 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
             },
         });
 
+        // Said with `ready`, so that content which asked for a place knows whether to look
+        // for its video there or beside it.
+        const placed = playback.surface.inline ? { inline: true } : {};
+
         if (!dialect) {
             playback.player = mountFrame({
                 container: playback.surface.body() as never,
@@ -372,14 +451,14 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
                 src: src as string,
             });
             // Nothing in that frame will ever speak to us, so this is all there is to say.
-            report(current, playback, { action: 'ready' });
-            playback.surface.focus?.();
+            report(current, playback, { action: 'ready', ...placed });
+            visit(playback, request.hidden);
             return;
         }
 
         // A learner who asked to watch something is taken to where it opened; a video an
         // activity is driving leaves them where the activity is.
-        if (request.passive) playback.surface.focus?.();
+        if (request.passive) visit(playback, request.hidden);
 
         playback.player = mountPlayer({
             container: playback.surface.body() as never,
@@ -390,16 +469,24 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
             origin,
             start: request.start,
             autoplay: request.autoplay,
+            // Only in the content's own place, where the content has its own layer over the
+            // player. In a panel nothing covers it, and its controls are all there is.
+            controls: playback.surface.inline ? request.controls : undefined,
             on: {
                 ready: duration => {
-                    report(current, playback, { action: 'ready', duration });
+                    playback.ready = true;
+                    report(current, playback, { action: 'ready', duration, ...placed });
+                    const { next } = playback;
+                    playback.next = undefined;
+                    if (next) load(current, playback, ...next);
                     // An autoplaying open is a play request like any other, and refused
                     // like any other. Counted from here: before this the player was
                     // still loading, and a slow network is not a refusal.
-                    if (request.autoplay) expectPlay(current, playback);
+                    else if (request.autoplay) expectPlay(current, playback);
                 },
                 play: () => {
                     playback.playing = true;
+                    playback.loading = false;
                     stopWatching(playback);
                     report(current, playback, { action: 'play' });
                 },
@@ -411,8 +498,19 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
                     playback.playing = false;
                     report(current, playback, { action: 'ended' });
                 },
-                error: code => report(current, playback, { action: 'error', code, fatal: false }),
+                error: (code, fatal) => {
+                    // An activity has its own answer to a video that may not be embedded,
+                    // drawn where its player goes: under this one, which gets out of the way.
+                    // Told as a refusal is, in one word that is the last about this playback.
+                    if (fatal && playback.surface.inline && !playback.passive) {
+                        discardPlayback();
+                        tell(current, playback, { action: 'error', code, fatal: true });
+                        return;
+                    }
+                    report(current, playback, { action: 'error', code, fatal: false });
+                },
                 time: (currentTime, duration) => {
+                    if (playback.loading) return;
                     // A time without a duration is not yet a useful report, and the protocol
                     // requires both.
                     if (typeof currentTime !== 'number' || typeof duration !== 'number' || duration <= 0) return;
@@ -438,7 +536,17 @@ export function attachMediaHost(options: MediaHostOptions): AttachedMediaHost {
                 open(current, command as unknown as OpenCommand);
                 return;
             case 'place':
-                if (active && command.playbackId === active.id) active.surface.place?.(command.slot as MediaSlot);
+                if (active && command.playbackId === active.id) {
+                    active.surface.place?.(command as MediaPlacement);
+                    if (active.unvisited) visit(active, command.hidden);
+                }
+                return;
+            case 'load':
+                // Part of what a host says it does when it says it places videos; one that
+                // did not say so does neither.
+                if (options.inlineFrame && active && command.playbackId === active.id) {
+                    load(current, active, command.videoId as string, command.start as number | null | undefined);
+                }
                 return;
             case 'play':
                 if (!active) return;

@@ -1,19 +1,23 @@
 /**
- * Non-modal host player. Ordinary embeds can fill their original slot. An iDevice
- * driving the player keeps a separate panel so its questions remain visible.
+ * Non-modal host player. A video fills the place the content gave it, whether the learner
+ * started it or an iDevice drives it. Without such a place it is in a separate panel, so
+ * that an iDevice's questions remain visible.
  *
- * Inline playback uses the provider's controls. The separate panel owns two controls:
+ * Inline playback uses the provider's controls, unless the content asked for the picture
+ * alone. The separate panel owns two controls:
  *
  *  - a close button;
  *  - a Play button that appears ONLY when a resume was asked for and did not happen. A
  *    browser may refuse to start media on a script's request alone; a click on this page
  *    is the gesture it wants, and it comes with a visible reason for the pause.
  *
+ * Inline, the Play button is all there is of the two, as a picture over the player.
+ *
  * Every visible string is translated by the caller's function. Nothing user-facing is
  * baked in here.
  */
 
-import type { MediaSlot } from '../protocol/messages';
+import type { MediaPlacement, MediaSlot } from '../protocol/messages';
 import { inlinePlayer } from './inline-player';
 
 export interface PanelElement {
@@ -35,6 +39,8 @@ export interface MediaPanelOptions {
     mount?: PanelElement | null;
     inlineFrame?: HTMLIFrameElement;
     slot?: MediaSlot;
+    /** Inline and unseen, until the content says where: for a player that has no place yet. */
+    hidden?: boolean;
     /**
      * The same thing on a page of its own. Offered from here because a tab opened from
      * inside the content inherits the content's sandbox, and a provider's page does not
@@ -54,8 +60,12 @@ export interface MediaPanelOptions {
 export interface MediaPanel {
     /** Where the player is mounted. */
     body(): PanelElement;
-    place?(slot: MediaSlot): void;
+    /** True when the player is in the content's own place, and not in a panel beside it. */
+    readonly inline: boolean;
+    place?(placement: MediaPlacement): void;
     showFallback(visible: boolean): void;
+    /** The page the link leads to, for a player that was given another video. */
+    relink(href: string): void;
     /** Move focus to the panel, for a learner who asked for something that opened elsewhere. */
     focus(): void;
     /** Dismiss for good. Idempotent; reports at most once. */
@@ -89,7 +99,10 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
     let closed = false;
     let resumeHandler: (() => void) | null = null;
 
-    const inline = options.inlineFrame && options.slot ? inlinePlayer(options.inlineFrame, options.slot) : undefined;
+    const inline =
+        options.inlineFrame && (options.slot || options.hidden)
+            ? inlinePlayer(options.inlineFrame, { slot: options.slot, hidden: options.hidden })
+            : undefined;
     let float: PanelElement | null = null;
     if (!inline && !options.mount) {
         float = doc.createElement('div');
@@ -138,12 +151,32 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
     // In the element that is announced, so it is heard as well as seen.
     if (options.message) status.textContent = options.message;
 
-    if (!inline) {
+    if (inline) {
+        // A picture, named for a screen reader: most hosts pass no words of their own, and
+        // these would be in the middle of a lesson in another language.
+        playButton.textContent = '\u25B6\uFE0E';
+        playButton.setAttribute('aria-label', translate('Play video'));
+        if (playButton.style) {
+            Object.assign(playButton.style, {
+                width: '100%',
+                height: '100%',
+                padding: '0',
+                border: '2px solid #fff',
+                borderRadius: '50%',
+                background: 'rgba(0, 0, 0, 0.7)',
+                color: '#fff',
+                font: '20px/1 sans-serif',
+                cursor: 'pointer',
+            });
+        }
+        (inline.controls as unknown as PanelElement).appendChild(playButton);
+    } else {
         bar.appendChild(status);
         bar.appendChild(playButton);
     }
+    let link: PanelElement | null = null;
     if (options.link) {
-        const link = doc.createElement('a');
+        link = doc.createElement('a');
         link.className = 'exe-media-panel__link';
         link.setAttribute('href', options.link);
         link.setAttribute('target', '_blank');
@@ -167,6 +200,9 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
             flex: '0 0 36px',
             padding: '0 8px',
             font: '13px/1.3 system-ui, sans-serif',
+            // Its own, and not the mount's: that ignores the pointer while the content has
+            // a see-through layer over the player.
+            pointerEvents: 'auto',
         });
         if (closeButton.style) Object.assign(closeButton.style, { font: 'inherit', cursor: 'pointer' });
         Object.assign(body.style, { flex: '1 1 0', minHeight: '0', overflow: 'hidden' });
@@ -176,6 +212,7 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
         resumeHandler = null;
         playButton.hidden = true;
         status.textContent = '';
+        inline?.offer(false);
     }
 
     function requestClose(): void {
@@ -204,7 +241,10 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
         key.stopPropagation();
         dismiss();
     });
-    playButton.addEventListener('click', () => {
+    playButton.addEventListener('click', event => {
+        // Inline it is a control of this page where the content chose to have it. It does one
+        // thing, and for the learner's own click.
+        if (inline && !(event as Event | undefined)?.isTrusted) return;
         const resume = resumeHandler;
         withdrawPlay();
         resume?.();
@@ -215,7 +255,9 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
 
     return {
         body: () => body,
+        inline: !!inline,
         place: inline?.place,
+        relink: href => link?.setAttribute('href', href),
         showFallback(visible) {
             if (!inline || closed) return;
             if (visible) panel.appendChild(bar);
@@ -225,10 +267,11 @@ export function createMediaPanel(options: MediaPanelOptions): MediaPanel {
         close: requestClose,
         isClosed: () => closed,
         offerPlay(resume) {
-            if (closed || inline) return;
+            if (closed) return;
             resumeHandler = resume;
             status.textContent = translate('The browser paused the video. Press Play to continue.');
             playButton.hidden = false;
+            inline?.offer(true);
         },
         withdrawPlay,
     };

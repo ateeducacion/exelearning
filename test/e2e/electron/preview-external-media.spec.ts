@@ -3,7 +3,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { storedIdevice } from '../playwright/helpers/idevice-clock-helpers';
+import { DEMO, FILM } from '../playwright/helpers/opaque-reader';
 import {
+    apart,
+    BESIDE_NOTE,
     commandsOf,
     installProvider,
     report,
@@ -14,8 +17,8 @@ import {
  * External and interactive video in the desktop app's isolated preview.
  *
  * The opaque frame contains the shared child. The editor page (app://localhost)
- * is its host. The video plays in place for an ordinary embed. The Interactive Video
- * iDevice uses a separate panel so its questions remain visible in the course.
+ * is its host. The video plays in place: an ordinary embed in its box, and the video of
+ * the Interactive Video iDevice in the iDevice's own video area, beside its questions.
  *
  * The first test scripts the provider and leaves the machine alone. The second asks YouTube
  * itself, to see that the desktop app's player is not refused where a `file://` or custom
@@ -26,18 +29,21 @@ import {
 
 const ROOT = resolve(__dirname, '../../..');
 const LIVE = process.env.EXE_LIVE_PROVIDERS === '1';
-const EMBED = 'M7lc1UVf-VE';
-const VIDEO = 'aqz-KE-bpKQ';
 
 /** An authored embed and a marker for script execution. */
 const TEXT_HTML = `
 <div id="media-content">
 <script>document.body.setAttribute('data-marker', 'ran');</script>
-<iframe title="A film" src="https://www.youtube.com/embed/${EMBED}" width="480" height="270"></iframe>
+<iframe title="A film" src="https://www.youtube.com/embed/${DEMO}" width="480" height="270"></iframe>
 </div>`;
 
-const MEDIA = '#previewsidenav .preview-panel-body > .preview-media-panel';
-const PLAYER = `${MEDIA} .exe-media-panel iframe`;
+/** The panel beside the preview, where a video with no place in the content is shown. */
+const SIDE_PANEL = '#previewsidenav .preview-panel-body > .preview-media-panel';
+/** The editor page's player over the content, and the provider frame in it. */
+const INLINE = '#previewsidenav .preview-panel-body .exe-media-inline';
+const PLAYER = `${INLINE} .exe-media-panel iframe`;
+/** The editor page's own Play control, drawn when the app refuses to start the video. */
+const HOST_PLAY = '#previewsidenav .exe-media-clip .exe-media-panel__play';
 
 let app: ElectronApplication;
 let page: Page;
@@ -72,7 +78,7 @@ test.beforeAll(async () => {
                 htmlContent: interactive,
             });
         },
-        { html: TEXT_HTML, interactive: storedIdevice('interactive-video').html.replaceAll('v_rGjOBtvhI', VIDEO) },
+        { html: TEXT_HTML, interactive: storedIdevice('interactive-video').html.replaceAll('v_rGjOBtvhI', FILM) },
     );
 });
 
@@ -121,7 +127,9 @@ async function isolateAndStart(): Promise<void> {
 test('the editor keeps embeds in place and interactive video questions visible', async () => {
     test.skip(LIVE, 'the live run asks the provider instead');
     test.setTimeout(180_000);
-    const provider = await installProvider(page);
+    // The provider answers as it does where a video is let start: left without an answer, the
+    // editor page offers its own Play control over the video.
+    const provider = await installProvider(page, { autoplay: true });
     await page.route('https://www.youtube.com/iframe_api', route =>
         route.fulfill({ contentType: 'text/javascript', body: '' }),
     );
@@ -135,8 +143,17 @@ test('the editor keeps embeds in place and interactive video questions visible',
     // The interactive video asked the editor page for its player, and that is the one load.
     const player = await scriptedPlayerFrame(page, PLAYER);
     expect(provider.playerLoads).toHaveLength(1);
-    expect(player.url()).toMatch(new RegExp(`^https://www\\.youtube-nocookie\\.com/embed/${VIDEO}\\?`));
-    await expect(page.locator(MEDIA)).toHaveAttribute('data-exe-media-open', 'true');
+    expect(player.url()).toMatch(new RegExp(`^https://www\\.youtube-nocookie\\.com/embed/${FILM}\\?`));
+    await expect(page.locator(INLINE)).toHaveAttribute('data-exe-media-open', 'true');
+    // The player is the iDevice's video area: over it and of its size, with no bar of the
+    // editor's and nothing beside the preview. The video area does not say the video is elsewhere.
+    await expect
+        .poll(() => apart(page.locator(INLINE), preview().locator('.exe-interactive-video #player')))
+        .toBeLessThan(1.5);
+    await expect(video().locator('#player')).toBeEmpty();
+    await expect(preview().getByText(BESIDE_NOTE)).toHaveCount(0);
+    await expect(page.locator(`${INLINE} .exe-media-panel__bar`)).toHaveCount(0);
+    await expect(page.locator(`${SIDE_PANEL} iframe`)).toHaveCount(0);
 
     // … follows the time it reports, asks its question at its second, and pauses that player.
     await report(player, { currentTime: 3, duration: 60, playerState: 1 });
@@ -151,20 +168,20 @@ test('the editor keeps embeds in place and interactive video questions visible',
     await report(player, { currentTime: 5.2, duration: 60 });
     await expect(video().locator('.question')).toContainText('1+1');
     await expect.poll(() => commandsOf(player)).toContain('pauseVideo');
+    // The question opens beside the video, which moves over, and the player with it.
+    await expect
+        .poll(() => apart(page.locator(INLINE), preview().locator('.exe-interactive-video #player')))
+        .toBeLessThan(1.5);
 
+    // The pasted embed takes the one player the editor page has, and plays in its own box.
     const facade = preview().locator('[data-exe-embed-facade]');
     await facade.locator('button').click();
-    const slot = page.locator('#previewsidenav .exe-media-inline');
-    await expect(slot.locator('iframe')).toHaveAttribute('src', new RegExp(`/embed/${EMBED}\\?`));
-    await expect(page.locator(PLAYER)).toHaveCount(0);
+    const slot = page.locator(INLINE);
+    await expect(slot.locator('iframe')).toHaveAttribute('src', new RegExp(`/embed/${DEMO}\\?`));
+    await expect(page.locator(PLAYER)).toHaveCount(1);
     await expect
-        .poll(async () => {
-            const box = await facade.boundingBox();
-            const surface = await slot.boundingBox();
-            if (!box || !surface) return false;
-            return (['x', 'y', 'width', 'height'] as const).every(key => Math.abs(surface[key] - box[key]) < 1.5);
-        })
-        .toBe(true);
+        .poll(() => apart(page.locator(INLINE), preview().locator('[data-exe-embed-facade]')))
+        .toBeLessThan(1.5);
     await expect(slot.locator('.exe-media-panel__bar')).toHaveCount(0);
     await slot.locator('.exe-media-panel').press('Escape');
     await expect(slot).toHaveCount(0);
@@ -190,7 +207,7 @@ test('YouTube itself plays in the editor page and stops at the question', async 
 
     // Not refused (error 153 is what a page with no usable referrer gets), and playing.
     await expect.poll(async () => (await playing()) !== null, { timeout: 30_000 }).toBe(true);
-    const hostPlay = page.locator(`${MEDIA} .exe-media-panel__play`);
+    const hostPlay = page.locator(HOST_PLAY);
     await expect
         .poll(async () => (await playing())?.paused === false || (await hostPlay.isVisible()), { timeout: 30_000 })
         .toBe(true);

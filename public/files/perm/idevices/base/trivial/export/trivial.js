@@ -1457,7 +1457,7 @@ var $eXeTrivial = {
                             );
                         }
                     }
-                    $exeDevices.iDevice.gamification.media.stopVideo(instance);
+                    $eXeTrivial.stopVideo(instance);
                     const ts = mOptions.showSolution
                         ? mOptions.timeShowSolution * 1000
                         : 3000;
@@ -2779,7 +2779,7 @@ var $eXeTrivial = {
         $('#trivialVideoLocal-' + instance).hide();
 
         $eXeTrivial.startVideo('', 0, 0, instance);
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
         $exeDevices.iDevice.gamification.media.stopSound();
 
         $('#trivialDivModeBoard-' + instance).hide();
@@ -2979,7 +2979,7 @@ var $eXeTrivial = {
         $('#trivialLinkAudio-' + instance).hide();
 
         $eXeTrivial.startVideo('', 0, 0, instance);
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
 
         $('#trivialCursor-' + instance).hide();
 
@@ -3059,17 +3059,7 @@ var $eXeTrivial = {
                     $('#trivialVideo-' + instance).show();
                 }
             }
-            if (mQuextion.soundVideo === 0) {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    true,
-                    instance
-                );
-            } else {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    false,
-                    instance
-                );
-            }
+            $eXeTrivial.muteVideo(mQuextion.soundVideo === 0, instance);
         }
 
         if (mQuextion.typeSelect < 2) {
@@ -3191,7 +3181,7 @@ var $eXeTrivial = {
             }
         }
 
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
         $eXeTrivial.showMessage(type, message, instance);
 
         clearInterval(mOptions.counterClock);
@@ -3237,7 +3227,7 @@ var $eXeTrivial = {
             }
         }
 
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
         $eXeTrivial.showMessage(type, message, instance);
         clearInterval(mOptions.counterClock);
 

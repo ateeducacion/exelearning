@@ -19,7 +19,7 @@
  *    torn down and its port closed before a fresh one is issued, so an arriving document
  *    never inherits a channel granted to its predecessor.
  */
-import { INLINE_SLOT, MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
+import { INLINE_SLOT, INLINE_SLOT_V2, MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
 import { validateMediaCommand } from '../protocol/schemas';
 
 export interface MediaPort {
@@ -117,7 +117,7 @@ export function createMediaSessionHost(options: MediaSessionOptions): MediaSessi
 
         // targetOrigin '*' because an opaque document has no stable origin to address; the
         // child authenticates US by window identity, exactly as we do it.
-        const capabilities = options.inline ? [INLINE_SLOT] : [];
+        const capabilities = options.inline ? [INLINE_SLOT, INLINE_SLOT_V2] : [];
         contentWindow.postMessage(
             { type: MEDIA_TYPE, v: PROTOCOL_VERSION, action: 'welcome', helloId, capabilities },
             '*',

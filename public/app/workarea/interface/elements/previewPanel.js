@@ -6,7 +6,12 @@
 
 import { createReportingPreviewContentPolicy, shouldInvalidatePreview } from '../../../utils/previewContentPolicy.js';
 import { escapeHtml } from '../../utils/escapeHtml.js';
-import { cancelPreviewDocument, loadPreviewDocument, PREVIEW_SANDBOX } from './preview/previewDocument.js';
+import {
+    cancelledPageLink,
+    cancelPreviewDocument,
+    loadPreviewDocument,
+    PREVIEW_SANDBOX,
+} from './preview/previewDocument.js';
 import {
     addExternalMediaChild,
     collectImages,
@@ -774,11 +779,12 @@ export default class PreviewPanelManager {
         window.__exeNavigate(location.hash || '#');
     });
     document.addEventListener('click', function(e) {
-        if (e.defaultPrevented) return;
         var link = e.target.closest('a[href]');
         if (!link) return;
         var href = link.getAttribute('href');
         if (!href) return;
+        // A cancelled click is followed only where the shared rule gives it an address.
+        if (e.defaultPrevented && !(href = (${cancelledPageLink})(e, link, href))) return;
 
         // Allow anchors, mailto, tel, javascript, blob, data
         if (/^(#|mailto:|tel:|javascript:|blob:|data:)/i.test(href)) return;

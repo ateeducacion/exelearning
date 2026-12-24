@@ -10,7 +10,8 @@
  * own terms rather than leaving the learner looking at a frozen control; the next caller
  * announces afresh, because a host may have arrived since.
  */
-import { INLINE_SLOT, MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
+import { follow, type Measured, watchSlot } from '../child/follow';
+import { INLINE_SLOT, INLINE_SLOT_V2, MEDIA_TYPE, PROTOCOL_VERSION } from '../protocol/messages';
 import { createControllerFactory, type MediaController, type MediaPortLike, type OpenOptions } from './controller';
 
 export interface MediaBridgeOptions {
@@ -36,7 +37,11 @@ export interface MediaBridgeOptions {
  */
 export const DEFAULT_HELLO_TIMEOUT_MS = 3000;
 
-export type OpenMediaRequest = OpenOptions;
+/**
+ * What to open, and the element of the page it has a place in, if it has one. Where that is
+ * is measured here, once the host has answered, and from then on (`child/follow`).
+ */
+export type OpenMediaRequest = OpenOptions & { element?: Element | null };
 
 export interface MediaBridge {
     /**
@@ -53,8 +58,9 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
     const helloTimeoutMs = options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
     const startTimer = options.setTimeout ?? ((handler, ms) => setTimeout(handler, ms));
     const controllers = createControllerFactory({ createPlaybackId });
-    // One handshake per page: many embeds, one parent, one transferred port.
-    let inline = false;
+    // One handshake per page: many embeds, one parent, one transferred port. What the host
+    // said it takes is kept as it said it.
+    let capabilities: unknown;
     let pending: Promise<MediaPortLike | null> | null = null;
     let current: MediaController | null = null;
     let leaving = false;
@@ -99,7 +105,7 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
                 // nothing to talk over, and accepting it would strand the caller.
                 const port = message.ports?.[0] as MediaPortLike | undefined;
                 if (!port) return;
-                inline = Array.isArray(data.capabilities) && data.capabilities.includes(INLINE_SLOT);
+                capabilities = data.capabilities;
 
                 settled = true;
                 win.removeEventListener('message', onMessage);
@@ -147,10 +153,49 @@ export function createMediaBridge(options: MediaBridgeOptions): MediaBridge {
 
             // The old controller stops tracking its slot even if the host refuses the replacement.
             current?.close();
-            const media = controllers.create(port, inline);
+            const has = (name: string) => Array.isArray(capabilities) && capabilities.includes(name);
+            const more = has(INLINE_SLOT_V2);
+            const media = controllers.create(port, has(INLINE_SLOT), more);
             current = media;
             closeOnLeave();
-            media.open(request);
+
+            // The controller sends what it knows of a request, and the element is not that.
+            const { element } = request;
+            const passive = 'passive' in request && request.passive;
+            // A host that only takes a rectangle takes it for an embed nobody drives.
+            const measure = element && (more || passive) ? watchSlot(element, !more) : undefined;
+            const first = measure?.();
+            // Out of the document, or an embed nobody drives that has no box: there is no
+            // place for it in the page, and what was playing there is closed.
+            const lost = (measured: Measured) => measured === undefined || (passive && !measured);
+            if (!element || !measure || lost(first)) {
+                media.open(request);
+                return media;
+            }
+
+            // Unseen, and then all of where it is in the same breath: an open cannot say how
+            // much of the element shows, and a player must not flash over what covers it.
+            media.open(Object.assign({}, request, more ? { hidden: true } : { slot: first?.slot }));
+            if (!media.inline) return media;
+            if (more && first) media.place(first);
+            const stop = follow(
+                element,
+                measure,
+                measured => {
+                    if (lost(measured)) {
+                        stop();
+                        media.close();
+                    } else media.place(measured ?? { hidden: true });
+                },
+                first,
+            );
+            media.on('closed', stop);
+            media.on('error', event => {
+                if ((event as { fatal?: boolean }).fatal) stop();
+            });
+            media.on('ready', () => {
+                if (!media.inline) stop();
+            });
             return media;
         },
     };

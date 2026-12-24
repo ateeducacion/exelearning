@@ -62,6 +62,15 @@ provider URLs from the registry. Keep the provider outside the opaque frame
 and clip it to the slot. Normal inline playback uses the provider controls.
 Failure and separate panels can offer a link and dismissal.
 
+A video an iDevice drives plays in the iDevice's own video area when the
+host places videos in the frame and both sides have `inline-slot-v2`. The
+child reports the whole placement each time: the rectangle, the part that
+scrolling leaves in view, what the page paints over it, whether it is hidden
+and whether a see-through layer must keep the pointer off the player. The
+host cuts the player to that and promotes it over a course frame that is the
+fullscreen element. The panel and the floating box remain the fallback for an
+older side, a missing element and a frame without inline playback.
+
 Use `attach` for a known frame and `observe` for collections of trusted
 wrappers. `close` dismisses playback. `detach` releases the host. A separate
 link port requires recent activation and frame focus for a credential-free
@@ -70,7 +79,10 @@ retains a separate SCORM bridge and confirms saves through its own server.
 
 Distribute the paired scripts, manifest and generated verifier from one
 build. Protocol 1 identifies the wire format. Runtime 1.2.0-rc.2 adds the
-`viewer-lifecycle-v1` capability. Consumers verify the pinned build hash,
+`viewer-lifecycle-v1` capability. Runtime 1.2.0-rc.3 adds `inline-slot-v2`,
+advertised exactly when `inline-slot-v1` is: more fields of `place`, the
+`load` command, and optional fields of `open` and `ready`, none of them sent
+to a side that did not advertise it. Consumers verify the pinned build hash,
 including capabilities and file digests.
 
 ## Consequences
@@ -78,6 +90,11 @@ including capabilities and file digests.
 The same host code serves installed plugins and detached editor windows.
 No additional service or JavaScript package manager is required on a
 production host. Adapters keep their authorization, markup and storage.
+
+A driven video in the page differs from the same course without the sandbox
+in ways that are accepted. The vendoring guide lists them under "What differs
+from the same course without the sandbox"
+(`doc/development/external-media-vendoring.md`).
 
 ## Risks
 

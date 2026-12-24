@@ -1548,7 +1548,7 @@ var $quickquestionsmultiplechoice = {
             `#seleccionaDivModeBoard-${instance}, #seleccionaVideo-${instance}, #seleccionaVideoLocal-${instance}, #seleccionaLinkAudio-${instance}, #seleccionaImagen-${instance}, #seleccionaEText-${instance}, #seleccionaCursor-${instance}, #seleccionaCover-${instance}`
         ).hide();
 
-        $quickquestionsmultiplechoice.stopVideo(instance);
+        $quickquestionsmultiplechoice.stopVideo(mOptions);
         $exeDevices.iDevice.gamification.media.stopSound();
 
         const message =
@@ -1729,7 +1729,7 @@ var $quickquestionsmultiplechoice = {
         ).hide();
         $(`#seleccionaCover-${instance}`).show();
 
-        $quickquestionsmultiplechoice.stopVideo(instance);
+        $quickquestionsmultiplechoice.stopVideo(mOptions);
         $quickquestionsmultiplechoice.showMessage(0, '', instance);
 
         if (mOptions.answersRamdon) {
@@ -1788,17 +1788,10 @@ var $quickquestionsmultiplechoice = {
                     $(`#seleccionaVideo-${instance}`).show();
                 }
             }
-            if (mQuestion.soundVideo === 0) {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    true,
-                    mOptions
-                );
-            } else {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    false,
-                    instance
-                );
-            }
+            $exeDevices.iDevice.gamification.media.muteVideo(
+                mQuestion.soundVideo === 0,
+                mOptions
+            );
         }
 
         $(`#seleccionaDivModeBoard-${instance}`).hide();

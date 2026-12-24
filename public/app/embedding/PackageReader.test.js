@@ -129,6 +129,65 @@ describe('renderPackage', () => {
         expect(frame.src).toBe(last);
     });
 
+    /** The click listener of the script the page carries, run here in place of the frame. */
+    function clicks() {
+        dispose = renderPackage(frame, input, options);
+        send('#');
+        const listen = vi.spyOn(document, 'addEventListener').mockImplementation(() => {});
+        new Function(port.postMessage.mock.calls[0][0].html.match(/<script>([^<]+)<\/script>$/)[1])();
+        const [type, listener] = listen.mock.calls[0];
+        expect(type).toBe('click');
+        const navigate = vi.fn();
+        vi.stubGlobal('__exeNavigate', navigate);
+        return { listener, navigate };
+    }
+
+    it('takes a link to a packaged file that wants a new window, which the sandbox cannot open', () => {
+        const { listener, navigate } = clicks();
+        const links = document.createElement('p');
+        links.innerHTML = '<a href="blob:null/a" target="_blank"><b>New window</b></a>' +
+            '<a href="BLOB:null/b" target="_BLANK">New window</a><a href="blob:null/a">Here</a>' +
+            '<a href="blob:null/a" target="_blank" download>Save</a>' +
+            '<a href="#top">Top</a><a href="html/next.html">Next</a><a>None</a>';
+        const taken = Array.from(links.children, link => {
+            const event = { target: link.firstElementChild ?? link, defaultPrevented: false, preventDefault: vi.fn() };
+            listener(event);
+            return event.preventDefault.mock.calls.length;
+        });
+        expect(navigate.mock.calls).toEqual([['blob:null/a'], ['BLOB:null/b'], ['html/next.html']]);
+        expect(taken).toEqual([1, 1, 0, 0, 0, 1, 0]);
+    });
+
+    it('follows a page link whose click a script of the page cancelled', () => {
+        const { listener, navigate } = clicks();
+        const links = document.createElement('p');
+        // A theme closes its menu on a narrow screen by cancelling the click and assigning the location.
+        links.innerHTML = '<a href="html/next.html">Page</a><a href="../index.htm?nav=false#top">Page</a>' +
+            '<a href="resources/photo.png">Lightbox</a><a href="resources/guide.pdf">File</a>' +
+            '<a href="https://example.org/a.html">Site</a><a href="//example.org/a.html">Site</a><a href="#top">Top</a>';
+        for (const link of links.children) listener({ target: link, defaultPrevented: true, preventDefault: vi.fn() });
+        expect(navigate.mock.calls).toEqual([['html/next.html'], ['../index.htm?nav=false#top']]);
+    });
+
+    it('follows a cancelled click only where it fell on the link itself, and a menu link with the menu closed', () => {
+        const { listener, navigate } = clicks();
+        // What the package carries, and what the theme that cancels the click would have gone to with it.
+        vi.stubGlobal('$exeExport', { setUrlParam: (href, name, value) => `${href}?${name}=${value}` });
+        const menu = document.createElement('nav');
+        menu.id = 'siteNav';
+        // A theme puts the button that unfolds a submenu inside the link of its page, and cancels its click.
+        menu.innerHTML = '<a href="html/next.html">Page <button>More</button></a>';
+        const cancelled = target => listener({ target, defaultPrevented: true, preventDefault: vi.fn() });
+        cancelled(menu.querySelector('button'));
+        expect(navigate).not.toHaveBeenCalled();
+        cancelled(menu.querySelector('a'));
+        expect(navigate.mock.calls).toEqual([['html/next.html?nav=false']]);
+        // A package that has no such function is taken to the link's own address.
+        vi.stubGlobal('$exeExport', undefined);
+        cancelled(menu.querySelector('a'));
+        expect(navigate.mock.calls[1]).toEqual(['html/next.html']);
+    });
+
     it('reports unavailable attachments and never fabricates an original from expanded files', () => {
         vi.stubGlobal('navigator', { userActivation: { isActive: true } });
         const onMissing = vi.fn();

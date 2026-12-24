@@ -65,9 +65,9 @@ describe('youtube', () => {
 
     it('decodes ready, errors and playback state', () => {
         expect(yt?.decodeEvent(JSON.stringify({ event: 'onReady' }))).toEqual({ kind: 'ready' });
-        expect(yt?.decodeEvent(JSON.stringify({ event: 'onError', info: 150 }))).toEqual({
+        expect(yt?.decodeEvent(JSON.stringify({ event: 'onError', info: 5 }))).toEqual({
             kind: 'error',
-            code: '150',
+            code: '5',
         });
         expect(yt?.decodeEvent(JSON.stringify({ event: 'onStateChange', info: 1 }))).toEqual({
             kind: 'state',
@@ -132,6 +132,52 @@ describe('youtube', () => {
 
     it('addresses commands to the player origin, never a wildcard', () => {
         expect(yt?.targetOrigin).toBe('https://www.youtube-nocookie.com');
+    });
+
+    /**
+     * An owner who does not let the video be embedded has said so for good: this player
+     * will never show it. A video that was removed, or a player that stumbled, shows what
+     * the provider has to say about it, as it does in any page.
+     */
+    it('tells an embedding that was refused from an error the player explains itself', () => {
+        for (const code of [101, 150, 153]) {
+            expect(yt?.decodeEvent({ event: 'onError', info: code })).toEqual({
+                kind: 'error',
+                code: String(code),
+                fatal: true,
+            });
+        }
+        for (const code of [2, 5, 100]) {
+            expect(yt?.decodeEvent({ event: 'onError', info: code })).toEqual({ kind: 'error', code: String(code) });
+        }
+    });
+
+    /** An activity that asked for a bare picture: no bar of the provider's, and none of its keys. */
+    it('leaves the provider’s controls out only when asked to', () => {
+        const options = { origin: 'https://lms.example' };
+        for (const controls of [undefined, true]) {
+            const usual = new URL(yt?.buildPlayerUrl('aqz-KE-bpKQ', { ...options, controls }) ?? '');
+            expect(usual.searchParams.has('controls')).toBe(false);
+            expect(usual.searchParams.has('disablekb')).toBe(false);
+        }
+
+        const bare = new URL(yt?.buildPlayerUrl('aqz-KE-bpKQ', { ...options, controls: false }) ?? '');
+        expect(bare.searchParams.get('controls')).toBe('0');
+        expect(bare.searchParams.get('disablekb')).toBe('1');
+    });
+
+    it('puts another video in the player that is there, from a time that is a number', () => {
+        expect(yt?.encodeLoad?.('M7lc1UVf-VE', 12.5)).toEqual({
+            event: 'command',
+            func: 'loadVideoById',
+            args: ['M7lc1UVf-VE', 12.5],
+        });
+        expect(yt?.encodeLoad?.('M7lc1UVf-VE')).toEqual({
+            event: 'command',
+            func: 'loadVideoById',
+            args: ['M7lc1UVf-VE', 0],
+        });
+        expect(yt?.encodeLoad?.('M7lc1UVf-VE', Number.NaN)).toMatchObject({ args: ['M7lc1UVf-VE', 0] });
     });
 });
 
@@ -219,6 +265,11 @@ describe('vimeo', () => {
 
     it('addresses commands to the player origin, never a wildcard', () => {
         expect(vimeo?.targetOrigin).toBe('https://player.vimeo.com');
+    });
+
+    /** Nothing an activity drives asks it to, so there is no message to get wrong. */
+    it('has no way to put another video in a player that is there', () => {
+        expect(vimeo?.encodeLoad).toBeUndefined();
     });
 });
 

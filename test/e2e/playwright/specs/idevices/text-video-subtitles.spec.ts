@@ -229,6 +229,10 @@ test.describe('Text iDevice video subtitles (issue #2034)', () => {
 
         const track = previewFrame.locator('video track').first();
         await expect(track).toBeAttached({ timeout: 10000 });
+        // An address the preview mints has no name. The file's own follows it, for the scripts and
+        // the media player that tell a video from a subtitle file by the end of the address.
+        await expect(video.locator('source')).toHaveAttribute('src', /^blob:null\/[^#]+#\/[^/]+\.webm$/);
+        await expect(track).toHaveAttribute('src', /^blob:null\/[^#]+#\/[^/]+\.vtt$/);
 
         // The opaque document creates its own object URL. Verify the media type and the bytes.
         const vtt = await track.evaluate(async (el: HTMLTrackElement) => {

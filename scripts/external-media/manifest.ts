@@ -5,12 +5,12 @@
  * intact?" is a hash comparison.
  */
 import { createHash } from 'node:crypto';
-import { INLINE_SLOT, PROTOCOL_VERSION } from '../../src/shared/external-media/protocol/messages';
+import { INLINE_SLOT, INLINE_SLOT_V2, PROTOCOL_VERSION } from '../../src/shared/external-media/protocol/messages';
 
 import { artifactHash } from './dist-verifier.mjs';
 
 /** Bumped when the artifact set or its public API changes. */
-export const LIBRARY_VERSION = '1.2.0-rc.2';
+export const LIBRARY_VERSION = '1.2.0-rc.3';
 
 /**
  * The wire protocol the child and host speak. A client whose adapter was written
@@ -65,7 +65,7 @@ export function buildManifest({ artifacts }: { artifacts: Record<string, Artifac
     const manifest = {
         libraryVersion: LIBRARY_VERSION,
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: [INLINE_SLOT, 'viewer-lifecycle-v1'],
+        capabilities: [INLINE_SLOT, INLINE_SLOT_V2, 'viewer-lifecycle-v1'],
         files,
     };
     return { ...manifest, buildHash: artifactHash(manifest) };

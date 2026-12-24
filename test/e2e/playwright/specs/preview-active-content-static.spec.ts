@@ -197,6 +197,8 @@ test.describe('Static browser preview isolation', () => {
         expect(sandbox).toContain('allow-scripts');
         expect(sandbox).not.toContain('allow-same-origin');
         expect(await iframe.getAttribute('srcdoc')).toBeNull();
+        // Fullscreen is granted to every origin: the document has none for a bare token to name.
+        await expect(iframe).toHaveAttribute('allow', /(^|; )fullscreen \*$/);
 
         // The author's code RUNS — script and inline handler alike. This is the point: the
         // boundary is the origin, not a filter.
@@ -225,7 +227,9 @@ test.describe('Static browser preview isolation', () => {
         // The provider embed is offered as a box with a button (the opaque origin
         // fails YouTube's embedder check); the raw iframe is gone. The child that does it
         // was inlined with the document: nothing is fetched from inside the frame.
-        await expect(frame.locator('#local-sound')).toHaveAttribute('src', /^blob:null\//);
+        // The sound of the project has an address minted in the frame, which has no name: the
+        // file's own follows it, for the scripts that read the kind of a media file there.
+        await expect(frame.locator('#local-sound')).toHaveAttribute('src', /^blob:null\/[^#]+#\/quiet\.wav$/);
         await expect
             .poll(() => frame.locator('#local-sound').evaluate((el: HTMLAudioElement) => el.duration))
             .toBeGreaterThan(0);
@@ -282,6 +286,7 @@ test.describe('Static browser preview isolation', () => {
         await expect(pinned).toHaveAttribute('src', /^data:text\/html/);
         await expect(page.frameLocator('#preview-pinned-iframe').locator('#page-two-marker')).toBeVisible();
         expect((await pinned.getAttribute('sandbox')) ?? '').not.toContain('allow-same-origin');
+        await expect(pinned).toHaveAttribute('allow', /(^|; )fullscreen \*$/);
         await expect(iframe).not.toHaveAttribute('src', /^data:text\/html/);
         await page.locator('#preview-unpin-button').click();
         await expect(page.locator('#previewsidenav')).toHaveClass(/active/);
@@ -301,6 +306,8 @@ test.describe('Static browser preview isolation', () => {
         expect(await detached.locator('html').evaluate(() => document.referrer)).toBe('');
         await expect(popup.locator('#custom-content')).toHaveCount(0);
         expect(await detached.locator('html').evaluate(() => window.origin)).toBe('null');
+        await expect(popup.locator('body > iframe[sandbox]')).toHaveAttribute('allow', /(^|; )fullscreen \*$/);
+        expect(await detached.locator('html').evaluate(() => document.fullscreenEnabled)).toBe(true);
         expect(new URL(popup.url()).pathname).toMatch(/\/app\/preview(?:\.html)?$/);
         await expect
             .poll(() => detached.locator('#local-sound').evaluate((el: HTMLAudioElement) => el.duration))

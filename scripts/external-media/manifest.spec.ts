@@ -28,7 +28,7 @@ describe('buildManifest', () => {
         const m = buildManifest({ artifacts });
         expect(m.libraryVersion).toBe(LIBRARY_VERSION);
         expect(m.protocolVersion).toBe(PROTOCOL_VERSION);
-        expect(m.capabilities).toEqual(['inline-slot-v1', 'viewer-lifecycle-v1']);
+        expect(m.capabilities).toEqual(['inline-slot-v1', 'inline-slot-v2', 'viewer-lifecycle-v1']);
     });
 
     /**

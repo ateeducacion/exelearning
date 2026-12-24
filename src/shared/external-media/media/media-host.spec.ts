@@ -5,6 +5,8 @@ import {
     DEFAULT_PLAY_GRACE_MS,
     DEFAULT_READY_GRACE_MS,
     type MediaHostOptions,
+    type MediaSurface,
+    type MediaSurfaceOptions,
 } from './media-host';
 
 /**
@@ -175,6 +177,18 @@ describe('pairing', () => {
 
         expect(players()).toHaveLength(0);
         expect(byClass('exe-media-panel')).toHaveLength(0);
+    });
+
+    /** Both names or neither: a frame that places a video places one an activity drives too. */
+    it('says it places videos only for a frame it was told to place them in', () => {
+        hello();
+        expect(contentPosts[0].message).toMatchObject({ capabilities: [] });
+
+        host.detach();
+        winListeners = [];
+        host = attach({ inlineFrame: {} as never });
+        hello();
+        expect(contentPosts[1].message).toMatchObject({ capabilities: ['inline-slot-v1', 'inline-slot-v2'] });
     });
 });
 
@@ -869,5 +883,642 @@ describe('in a container of the host’s own, beside the content', () => {
 
             expect(frameListeners.load).toEqual([]);
         });
+    });
+});
+
+/**
+ * A video an activity drives, in the place the activity has for it. What a place looks
+ * like is the surface's own business (`panel`, `inline-player`); here it is what the host
+ * asks of one, so the surface is a stand-in that writes it down.
+ */
+describe('in the place the content gave it', () => {
+    interface Stand extends MediaSurface {
+        options: MediaSurfaceOptions;
+        container: StubNode;
+        placed: unknown[];
+        fallback: boolean[];
+        links: string[];
+        focused: number;
+        closed: number;
+        resume: (() => void) | null;
+    }
+
+    const slot = { left: 100, top: 50, width: 300, height: 200 };
+    let surfaces: Stand[];
+    let timers: { handler: () => void; ms: number; cleared: boolean }[];
+    /** Whether the page could give the player the place that was asked for. */
+    let placeable: boolean;
+
+    const surface = () => surfaces.at(-1) as Stand;
+    const overdue = (ms: number) => timers.filter(timer => timer.ms === ms && !timer.cleared);
+    const fire = (ms: number) => overdue(ms).forEach(timer => timer.handler());
+    const toPlayer = () => playerPosts.map(post => JSON.parse(post.message as string));
+    const openPlaced = (extra: Record<string, unknown> = {}) => openYoutube({ playbackId: 'p1', slot, ...extra });
+
+    function stand(options: MediaSurfaceOptions): Stand {
+        const made: Stand = {
+            options,
+            container: node('div'),
+            placed: [],
+            fallback: [],
+            links: [],
+            focused: 0,
+            closed: 0,
+            resume: null,
+            inline: placeable && Boolean(options.slot || options.hidden),
+            body: () => made.container,
+            place: placement => made.placed.push(placement),
+            showFallback: visible => made.fallback.push(visible),
+            relink: href => made.links.push(href),
+            focus: () => {
+                made.focused += 1;
+            },
+            close: () => {
+                made.closed += 1;
+                options.onClose();
+            },
+            offerPlay: resume => {
+                made.resume = resume;
+            },
+            withdrawPlay: () => {
+                made.resume = null;
+            },
+        };
+        surfaces.push(made);
+        return made;
+    }
+
+    function attachPlacing(extra: Partial<MediaHostOptions> = {}): void {
+        host.detach();
+        winListeners = [];
+        host = attach({
+            inlineFrame: {} as never,
+            createSurface: stand,
+            setTimeout: (handler, ms) => timers[timers.push({ handler, ms, cleared: false }) - 1],
+            clearTimeout: handle => {
+                (handle as { cleared: boolean }).cleared = true;
+            },
+            ...extra,
+        });
+        hello();
+    }
+
+    beforeEach(() => {
+        surfaces = [];
+        timers = [];
+        placeable = true;
+        attachPlacing();
+    });
+
+    describe('opening', () => {
+        it('asks for the place whether or not anybody drives the video, and leaves the learner where they are', () => {
+            openPlaced();
+
+            expect(surface().options.slot).toEqual(slot);
+            expect(surface().container.children).toEqual([players()[0]]);
+            expect(surface().focused).toBe(0);
+            // No bar of the host's while it works.
+            expect(surface().fallback).toEqual([]);
+        });
+
+        /**
+         * An embed is opened unseen and placed in the next message. A player that cannot be
+         * seen cannot be given focus, so the learner who pressed Play is taken to it once it shows.
+         */
+        it('takes the learner who asked for an embed to its player once it is shown, and only once', () => {
+            openPlaced({ slot: undefined, hidden: true, passive: true });
+            expect(surface().focused).toBe(0);
+
+            command({ action: 'place', playbackId: 'p1', hidden: true });
+            expect(surface().focused).toBe(0);
+            command({ action: 'place', playbackId: 'p1', slot });
+            expect(surface().focused).toBe(1);
+            command({ action: 'place', playbackId: 'p1', slot });
+            expect(surface().focused).toBe(1);
+        });
+
+        it('takes them there at once when the embed is opened where it can be seen', () => {
+            openPlaced({ passive: true });
+            expect(surface().focused).toBe(1);
+
+            command({ action: 'place', playbackId: 'p1', slot });
+            expect(surface().focused).toBe(1);
+        });
+
+        it('leaves the learner in the activity when the video it drives is shown', () => {
+            openPlaced({ slot: undefined, hidden: true });
+            command({ action: 'place', playbackId: 'p1', slot });
+
+            expect(surface().focused).toBe(0);
+        });
+
+        /** A game loads its video before showing where it goes: there is no rectangle to give yet. */
+        it('asks for the place unseen for a player that has no box yet', () => {
+            openPlaced({ slot: undefined, hidden: true });
+
+            expect(surface().options).toMatchObject({ hidden: true });
+            expect(surface().options.slot).toBeUndefined();
+            expect(players()).toHaveLength(1);
+        });
+
+        it('tells the content the player is where it asked, so it need not look for it elsewhere', () => {
+            openPlaced();
+            fromPlayer({ event: 'onReady' });
+
+            expect(sentToContent()).toEqual([
+                expect.objectContaining({ action: 'ready', playbackId: 'p1', inline: true }),
+            ]);
+        });
+
+        /** No element to hold it, or no way to follow the frame: the panel, as before, and no claim otherwise. */
+        it('does not say so where the page could not give it that place', () => {
+            placeable = false;
+            openPlaced();
+            fromPlayer({ event: 'onReady' });
+
+            expect(sentToContent()).toHaveLength(1);
+            expect(sentToContent()[0]).not.toHaveProperty('inline');
+        });
+
+        it('says so for a frame nobody drives too', () => {
+            command({
+                action: 'open',
+                provider: 'dailymotion',
+                videoId: 'x8abcd1',
+                passive: true,
+                playbackId: 'p1',
+                slot,
+            });
+
+            expect(sentToContent()).toEqual([expect.objectContaining({ action: 'ready', inline: true })]);
+        });
+
+        /**
+         * Content from before a driven video had a place asks for it with no place at all,
+         * also of a host that could give it one.
+         */
+        it('shows a video that was asked for with no place beside the content, controls and all', () => {
+            openPlaced({ slot: undefined });
+            fromPlayer({ event: 'onReady' });
+
+            expect(surface().options.slot).toBeUndefined();
+            expect(surface().options.hidden).toBeUndefined();
+            expect(new URL(players()[0].attrs.src).searchParams.has('controls')).toBe(false);
+            expect(sentToContent()).toHaveLength(1);
+            expect(sentToContent()[0]).toMatchObject({ action: 'ready' });
+            expect(sentToContent()[0]).not.toHaveProperty('inline');
+        });
+
+        /** The games show a bare picture under a layer of their own. */
+        it('leaves the provider’s controls out when the activity asked for the picture alone', () => {
+            openPlaced({ controls: false });
+
+            const src = new URL(players()[0].attrs.src);
+            expect(src.searchParams.get('controls')).toBe('0');
+            expect(src.searchParams.get('disablekb')).toBe('1');
+        });
+
+        /** In a panel beside the content nothing covers the player, and nothing else stops it. */
+        it('keeps them where the player is not in the content’s place', () => {
+            placeable = false;
+            openPlaced({ controls: false });
+
+            expect(new URL(players()[0].attrs.src).searchParams.has('controls')).toBe(false);
+        });
+
+        /** Some videos play only in the player their publisher configured, which the address named. */
+        it('mounts the player an address named, for a provider that has players', () => {
+            command({
+                action: 'open',
+                provider: 'dailymotion',
+                videoId: 'xc7eaxq',
+                player: 'xtv3w',
+                passive: true,
+                playbackId: 'p1',
+                slot,
+            });
+
+            expect(players()[0].attrs.src).toBe('https://geo.dailymotion.com/player/xtv3w.html?video=xc7eaxq');
+        });
+
+        it('mounts nothing for a player id that is not one', () => {
+            command({
+                action: 'open',
+                provider: 'dailymotion',
+                videoId: 'xc7eaxq',
+                player: '../x',
+                passive: true,
+                playbackId: 'p1',
+            });
+            command({ action: 'open', provider: 'youtube', videoId: 'aqz-KE-bpKQ', player: 'xtv3w', playbackId: 'p1' });
+
+            expect(players()).toHaveLength(0);
+        });
+    });
+
+    describe('placing', () => {
+        it('hands the surface all a place says: where, how much of it, what is cut out, unseen, and let through', () => {
+            openPlaced();
+            const placement = {
+                slot: { left: 5, top: 6, width: 70, height: 80 },
+                clip: { left: 5, top: 6, width: 30, height: 80 },
+                holes: [{ left: 10, top: 10, width: 4, height: 4 }],
+                through: true,
+            };
+
+            command({ action: 'place', playbackId: 'p1', ...placement });
+            command({ action: 'place', playbackId: 'p1', hidden: true });
+
+            expect(surface().placed).toEqual([
+                expect.objectContaining(placement),
+                expect.objectContaining({ hidden: true }),
+            ]);
+            expect(surface().placed[1]).not.toHaveProperty('slot');
+            expect(players()[0].removed).toBe(false);
+        });
+
+        /** The earlier form of a place, from content that says where and nothing more. */
+        it('passes on a place that is a rectangle and nothing else', () => {
+            openPlaced();
+
+            command({ action: 'place', playbackId: 'p1', slot: { left: 1, top: 2, width: 30, height: 40 } });
+
+            expect(surface().placed).toHaveLength(1);
+            expect(surface().placed[0]).toMatchObject({ slot: { left: 1, top: 2, width: 30, height: 40 } });
+            expect(surface().placed[0]).not.toHaveProperty('clip');
+            expect(surface().placed[0]).not.toHaveProperty('hidden');
+        });
+
+        it('moves nothing for a place that names another playback', () => {
+            openPlaced();
+
+            command({ action: 'place', playbackId: 'p0', slot });
+            command({ action: 'place', playbackId: 'p0', hidden: true });
+
+            expect(surface().placed).toEqual([]);
+        });
+
+        /** Refused whole by the protocol: nine holes, a hole with no area, a clip that is no rectangle. */
+        it('moves nothing for a place that is not well formed', () => {
+            openPlaced();
+            const hole = { left: 10, top: 10, width: 4, height: 4 };
+
+            command({ action: 'place', playbackId: 'p1', slot, holes: Array(9).fill(hole) });
+            command({ action: 'place', playbackId: 'p1', slot, holes: [{ ...hole, width: 0 }] });
+            command({ action: 'place', playbackId: 'p1', slot, clip: { left: 0, top: 0 } });
+            command({ action: 'place', playbackId: 'p1', slot, hidden: 1 });
+            command({ action: 'place', playbackId: 'p1', slot, through: 'yes' });
+            command({ action: 'place', playbackId: 'p1' });
+
+            expect(surface().placed).toEqual([]);
+        });
+    });
+
+    /**
+     * A game asks for a video with each question. The player that is there takes the next
+     * one: one frame, and one click where the browser wants one, for the whole game.
+     */
+    /**
+     * A game goes on to its next question a second after an answer, and a learner can answer
+     * before the provider's frame has loaded. A command sent to the player then is lost, and
+     * the video of the question before would start under the next question.
+     */
+    describe('another video before the player is ready', () => {
+        const loads = () => toPlayer().filter(message => message.func === 'loadVideoById');
+
+        it('is kept, and loaded when the player is ready: the last one that was asked for', () => {
+            openPlaced({ autoplay: true });
+            command({ action: 'load', playbackId: 'p1', videoId: 'x'.repeat(11), start: 3 });
+            command({ action: 'load', playbackId: 'p1', videoId: 'M7lc1UVf-VE', start: 5 });
+            expect(loads()).toEqual([]);
+
+            players()[0].listeners.load?.forEach(fn => fn());
+            fromPlayer({ event: 'onReady' });
+
+            expect(loads()).toEqual([{ event: 'command', func: 'loadVideoById', args: ['M7lc1UVf-VE', 5] }]);
+            expect(surface().links.at(-1)).toBe('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+            // Asked for once: the next video that is ready is not given it again.
+            fromPlayer({ event: 'onReady' });
+            expect(loads()).toHaveLength(1);
+        });
+    });
+
+    describe('another video in the same player', () => {
+        const next = 'M7lc1UVf-VE';
+
+        beforeEach(() => {
+            openPlaced({ autoplay: true });
+            players()[0].listeners.load?.forEach(fn => fn());
+            fromPlayer({ event: 'onReady' });
+            fromPlayer({ event: 'onStateChange', info: 1 });
+            playerPosts.length = 0;
+            lastPort().posted.length = 0;
+        });
+
+        it('is asked of the player that is mounted, from the time that was given', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: next, start: 30 });
+
+            expect(toPlayer()).toEqual([{ event: 'command', func: 'loadVideoById', args: [next, 30] }]);
+            expect(players()).toHaveLength(1);
+            expect(surfaces).toHaveLength(1);
+            expect(sentToContent()).toEqual([]);
+        });
+
+        it('starts from the beginning when no time was given, or none that is a number', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: next });
+            command({ action: 'load', playbackId: 'p1', videoId: next, start: null });
+
+            expect(toPlayer().map(message => message.args)).toEqual([
+                [next, 0],
+                [next, 0],
+            ]);
+        });
+
+        /** The link of the host's own that an error shows leads to what is in the player now. */
+        it('moves the link to the page of the video that is now in the player', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: next });
+
+            expect(surface().links).toEqual([`https://www.youtube.com/watch?v=${next}`]);
+        });
+
+        /** It has to start, like the first one; a browser that will not start it is noticed the same way. */
+        it('expects it to play, and offers the learner the Play control when it does not', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: next });
+            expect(overdue(DEFAULT_PLAY_GRACE_MS)).toHaveLength(1);
+
+            fire(DEFAULT_PLAY_GRACE_MS);
+
+            expect(surface().resume).not.toBeNull();
+            expect(sentToContent()).toEqual([
+                expect.objectContaining({ action: 'error', code: 'play_blocked', fatal: false }),
+            ]);
+        });
+
+        it('offers nothing once the new video plays', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: next });
+            fromPlayer({ event: 'onStateChange', info: 1 });
+
+            expect(overdue(DEFAULT_PLAY_GRACE_MS)).toHaveLength(0);
+        });
+
+        /**
+         * The playback keeps its id, so a time the player reported for the video before, still
+         * on its way, would be read as the new one's: past the end of a question's clip, it
+         * ends the question at once.
+         */
+        it('holds back the time until the player says the new video is playing', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: next, start: 10 });
+            fromPlayer({ event: 'infoDelivery', info: { currentTime: 95, duration: 300 } });
+            expect(actionsToContent()).toEqual([]);
+
+            fromPlayer({ event: 'infoDelivery', info: { playerState: 1 } });
+            fromPlayer({ event: 'infoDelivery', info: { currentTime: 10.2, duration: 120 } });
+
+            expect(sentToContent()).toEqual([
+                expect.objectContaining({ action: 'play' }),
+                expect.objectContaining({ action: 'timeupdate', currentTime: 10.2, duration: 120 }),
+            ]);
+        });
+
+        it('is refused for a playback that is not the one playing', () => {
+            command({ action: 'load', playbackId: 'p0', videoId: next });
+
+            expect(toPlayer()).toEqual([]);
+            expect(overdue(DEFAULT_PLAY_GRACE_MS)).toHaveLength(0);
+        });
+
+        /**
+         * The protocol can only ask that some provider would call it an id. Which provider is
+         * mounted is known here, and the id goes to that provider's player.
+         */
+        it('is refused for an id that is not one of the provider that is mounted', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: '123456789' });
+            command({ action: 'load', playbackId: 'p1', videoId: 'x8abcd1' });
+
+            expect(toPlayer()).toEqual([]);
+            expect(surface().links).toEqual([]);
+        });
+
+        it('is refused by the protocol for an id no provider has, a time that is not one, or no playback', () => {
+            command({ action: 'load', playbackId: 'p1', videoId: '../../evil' });
+            command({ action: 'load', playbackId: 'p1', videoId: 'x'.repeat(4096) });
+            command({ action: 'load', playbackId: 'p1', videoId: next, start: -1 });
+            command({ action: 'load', playbackId: 'p1', videoId: next, start: '30' });
+            command({ action: 'load', videoId: next });
+            command({ action: 'load', playbackId: 'p1' });
+
+            expect(toPlayer()).toEqual([]);
+        });
+
+        it('is nothing a provider without the means can be asked, nor a frame nobody drives', () => {
+            command({ action: 'open', provider: 'vimeo', videoId: '123456789', playbackId: 'p2', slot });
+            playerPosts.length = 0;
+            command({ action: 'load', playbackId: 'p2', videoId: '987654321' });
+            expect(playerPosts).toEqual([]);
+            expect(overdue(DEFAULT_PLAY_GRACE_MS)).toHaveLength(0);
+
+            command({
+                action: 'open',
+                provider: 'dailymotion',
+                videoId: 'x8abcd1',
+                passive: true,
+                playbackId: 'p3',
+                slot,
+            });
+            command({ action: 'load', playbackId: 'p3', videoId: 'x8abcd2' });
+            expect(playerPosts).toEqual([]);
+            expect(players().at(-1)?.attrs.src).toBe('https://www.dailymotion.com/embed/video/x8abcd1');
+        });
+
+        it('does nothing when there is no player at all', () => {
+            command({ action: 'close' });
+            playerPosts.length = 0;
+
+            expect(() => command({ action: 'load', playbackId: 'p1', videoId: next })).not.toThrow();
+            expect(playerPosts).toEqual([]);
+        });
+    });
+
+    describe('when the video does not start', () => {
+        it('offers the Play control, plays on it, and tells the content all the same', () => {
+            openPlaced({ autoplay: true });
+            players()[0].listeners.load?.forEach(fn => fn());
+            fromPlayer({ event: 'onReady' });
+            lastPort().posted.length = 0;
+            playerPosts.length = 0;
+
+            fire(DEFAULT_PLAY_GRACE_MS);
+            expect(sentToContent()).toEqual([
+                expect.objectContaining({ action: 'error', code: 'play_blocked', fatal: false, playbackId: 'p1' }),
+            ]);
+
+            surface().resume?.();
+            expect(toPlayer().map(message => message.func)).toEqual(['playVideo']);
+        });
+
+        /**
+         * A press is no promise either: a provider that was refused the video it had just been
+         * given may not start it for a command. The control must not be gone for good then.
+         */
+        it('offers the control again when the press on it starts nothing either', () => {
+            openPlaced({ autoplay: true });
+            fromPlayer({ event: 'onReady' });
+            const first = overdue(DEFAULT_PLAY_GRACE_MS);
+            fire(DEFAULT_PLAY_GRACE_MS);
+            for (const timer of first) timer.cleared = true;
+            lastPort().posted.length = 0;
+
+            // As the surface does on the learner's press: the control goes, then the player is asked.
+            const press = surface().resume;
+            surface().withdrawPlay?.();
+            press?.();
+            expect(surface().resume).toBeNull();
+            fire(DEFAULT_PLAY_GRACE_MS);
+
+            expect(surface().resume).not.toBeNull();
+            expect(sentToContent()).toEqual([expect.objectContaining({ action: 'error', code: 'play_blocked' })]);
+        });
+
+        it('offers it no more once the press did start the video', () => {
+            openPlaced({ autoplay: true });
+            fromPlayer({ event: 'onReady' });
+            const first = overdue(DEFAULT_PLAY_GRACE_MS);
+            fire(DEFAULT_PLAY_GRACE_MS);
+            for (const timer of first) timer.cleared = true;
+            const press = surface().resume;
+            surface().withdrawPlay?.();
+            press?.();
+            expect(overdue(DEFAULT_PLAY_GRACE_MS)).toHaveLength(1);
+
+            fromPlayer({ event: 'onStateChange', info: 1 });
+
+            expect(overdue(DEFAULT_PLAY_GRACE_MS)).toHaveLength(0);
+            expect(surface().resume).toBeNull();
+        });
+
+        /**
+         * An embed the learner started has the provider's own button under their hand, as it
+         * always had: nothing of the host's is drawn over it.
+         */
+        it('draws nothing of its own over an embed nobody drives, and still says so', () => {
+            openPlaced({ passive: true, autoplay: true });
+            fromPlayer({ event: 'onReady' });
+            lastPort().posted.length = 0;
+
+            fire(DEFAULT_PLAY_GRACE_MS);
+
+            expect(surface().resume).toBeNull();
+            expect(sentToContent()).toEqual([expect.objectContaining({ action: 'error', code: 'play_blocked' })]);
+        });
+    });
+
+    /**
+     * The activity has an answer of its own to a video that may not be embedded, drawn
+     * where its player goes: under ours. Ours gets out of the way.
+     */
+    describe('when the video will not play', () => {
+        it('closes a video an activity drives whose owner does not let it be embedded, and says why once', () => {
+            openPlaced();
+            fromPlayer({ event: 'onReady' });
+            lastPort().posted.length = 0;
+
+            fromPlayer({ event: 'onError', info: 150 });
+
+            expect(sentToContent()).toEqual([
+                { type: 'exe-media', v: 1, action: 'error', code: '150', fatal: true, playbackId: 'p1' },
+            ]);
+            expect(players()[0].removed).toBe(true);
+            expect(surface().closed).toBe(1);
+            expect(surface().fallback).toEqual([false]);
+            // It is over: nothing is waited for, and nothing more is said about it.
+            expect(timers.filter(timer => !timer.cleared)).toEqual([]);
+            command({ action: 'place', playbackId: 'p1', slot });
+            expect(surface().placed).toEqual([]);
+        });
+
+        /** What the provider shows for these is what any page shows: it stays, with the host's bar. */
+        it('keeps it for an error the provider explains in the player, with the bar', () => {
+            openPlaced();
+
+            fromPlayer({ event: 'onError', info: 100 });
+            fire(DEFAULT_READY_GRACE_MS);
+
+            expect(sentToContent()).toEqual([expect.objectContaining({ action: 'error', code: '100', fatal: false })]);
+            expect(surface().fallback).toEqual([true]);
+            expect(players()[0].removed).toBe(false);
+        });
+
+        it('keeps it, with the bar, when the player never answers', () => {
+            openPlaced();
+
+            fire(DEFAULT_READY_GRACE_MS);
+
+            expect(sentToContent()).toEqual([expect.objectContaining({ code: 'no_response', fatal: false })]);
+            expect(surface().fallback).toEqual([true]);
+            expect(surface().closed).toBe(0);
+        });
+
+        /** The box of an embed is the content's, and has nothing under the player to show instead. */
+        it('keeps an embed nobody drives, as before', () => {
+            openPlaced({ passive: true });
+
+            fromPlayer({ event: 'onError', info: 150 });
+
+            expect(sentToContent()).toEqual([expect.objectContaining({ code: '150', fatal: false })]);
+            expect(surface().fallback).toEqual([true]);
+            expect(surface().closed).toBe(0);
+        });
+
+        it('keeps a driven video that is in the panel, as before', () => {
+            placeable = false;
+            openPlaced();
+
+            fromPlayer({ event: 'onError', info: 150 });
+
+            expect(sentToContent()).toEqual([expect.objectContaining({ code: '150', fatal: false })]);
+            expect(players()[0].removed).toBe(false);
+        });
+    });
+});
+
+/**
+ * A host that did not say it places videos is one the content sends none of this to. Sent
+ * anyway, it changes nothing: the panel, as for any content from before.
+ */
+describe('asked for a place by content it promised none', () => {
+    const slot = { left: 100, top: 50, width: 300, height: 200 };
+    let timers: number[];
+
+    beforeEach(() => {
+        host.detach();
+        winListeners = [];
+        timers = [];
+        host = attach({ setTimeout: (_handler, ms) => timers.push(ms) });
+        hello();
+    });
+
+    it('shows the video in the panel, with its controls, and claims no place for it', () => {
+        openYoutube({ playbackId: 'p1', slot, hidden: true, controls: false });
+        fromPlayer({ event: 'onReady' });
+
+        expect(byClass('exe-media-float')).toHaveLength(1);
+        expect(new URL(players()[0].attrs.src).searchParams.has('controls')).toBe(false);
+        expect(sentToContent()).toHaveLength(1);
+        expect(sentToContent()[0]).not.toHaveProperty('inline');
+    });
+
+    it('takes no place, and no other video for the player it has', () => {
+        openYoutube({ playbackId: 'p1', slot });
+        players()[0].listeners.load?.forEach(fn => fn());
+        playerPosts.length = 0;
+        timers.length = 0;
+
+        command({ action: 'place', playbackId: 'p1', slot, hidden: true, through: true });
+        command({ action: 'load', playbackId: 'p1', videoId: 'M7lc1UVf-VE' });
+
+        expect(playerPosts).toEqual([]);
+        expect(timers).toEqual([]);
+        expect(byClass('exe-media-float')[0].removed).toBe(false);
+        expect(players()).toHaveLength(1);
     });
 });

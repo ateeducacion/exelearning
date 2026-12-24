@@ -102,7 +102,8 @@ function mount(providerId = 'youtube', options: Record<string, unknown> = {}): P
             play: () => events.push('play'),
             pause: () => events.push('pause'),
             ended: () => events.push('ended'),
-            error: code => errors.push(code),
+            // Marked, so a test can tell an error that ends the player from one that may pass.
+            error: (code, fatal) => errors.push(fatal ? `${code}, for good` : code),
             time: (currentTime, duration) => times.push({ currentTime, duration }),
         },
         ...options,
@@ -158,6 +159,12 @@ describe('mounting', () => {
 
         expect(url.searchParams.get('start')).toBe('42');
         expect(url.searchParams.get('autoplay')).toBe('1');
+    });
+
+    it('leaves the provider’s own controls out for an activity that asked for the picture alone', () => {
+        adapter = mount('youtube', { controls: false });
+
+        expect(new URL(frame().attrs.src).searchParams.get('controls')).toBe('0');
     });
 
     /** The player is third-party content: it gets what it needs and nothing else. */
@@ -230,6 +237,30 @@ describe('commanding', () => {
 });
 
 /**
+ * A game asks for a video with each question. The frame that is there takes the next one,
+ * so the click a browser wanted before the first is not wanted again before every other.
+ */
+describe('another video in the player that is mounted', () => {
+    it('asks for it in the provider dialect, and mounts nothing', () => {
+        adapter = mount('youtube');
+        fireLoad();
+        posted.length = 0;
+
+        adapter?.load?.('M7lc1UVf-VE', 30);
+
+        expect(sentMessages()).toEqual([{ event: 'command', func: 'loadVideoById', args: ['M7lc1UVf-VE', 30] }]);
+        expect(posted[0].target).toBe('https://www.youtube-nocookie.com');
+        expect(created.filter(node => node.tag === 'iframe')).toHaveLength(1);
+    });
+
+    it('is not there to call for a provider that has no message for it', () => {
+        adapter = mount('vimeo');
+
+        expect(adapter?.load).toBeUndefined();
+    });
+});
+
+/**
  * The provider's own fullscreen button covers the whole screen with the player. A pause
  * the content asks for is a question it wants answered, and the learner cannot see it.
  */
@@ -290,10 +321,16 @@ describe('listening', () => {
         deliver(JSON.stringify({ event: 'onStateChange', info: 1 }));
         deliver(JSON.stringify({ event: 'onStateChange', info: 2 }));
         deliver(JSON.stringify({ event: 'onStateChange', info: 0 }));
-        deliver(JSON.stringify({ event: 'onError', info: 150 }));
+        deliver(JSON.stringify({ event: 'onError', info: 100 }));
 
         expect(events).toEqual(['ready', 'play', 'pause', 'ended']);
-        expect(errors).toEqual(['150']);
+        expect(errors).toEqual(['100']);
+    });
+
+    it('says so when the error is one this player will not get past', () => {
+        deliver(JSON.stringify({ event: 'onError', info: 150 }));
+
+        expect(errors).toEqual(['150, for good']);
     });
 
     /**

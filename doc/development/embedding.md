@@ -215,6 +215,14 @@ to load packaged icons, MathJax extensions and fonts, with case-insensitive
 lookup for older web exports. It needs no editor or content service worker.
 An incomplete export must be fixed at its source.
 
+The loader writes the frame's `allow` on every page: no camera, microphone,
+geolocation or payment, and `fullscreen *`, so that a game's fullscreen button
+works in every engine. A bare `fullscreen` names the origin of the frame's
+address. A `data:` document has none, and Firefox and Safari then refuse.
+A host that writes the course frame itself, as for published content, gives
+the same permission: `fullscreen *` in `allow`, or `allowfullscreen` with no
+`fullscreen` entry in `allow`.
+
 The editor calls `preparePreviewPage` with its in-memory export. The reader
 calls it with decoded entries, then uses the same opaque document loader.
 Only the reader imports the ZIP decoder. Neither host reads the course DOM.
@@ -229,9 +237,26 @@ Set `openExternal: false` to retain native web links in the sandbox. Use
 a legacy restored course. Call the returned `dispose()` and detach the
 media host before replacing the frame.
 
+The reader follows a link to a page of the package even when a script
+cancelled the click, provided the click fell on the link itself. Themes
+exported by earlier versions close their menu on a narrow screen this way:
+they cancel the click and assign the location, which a document without an
+address cannot resolve. The reader follows the link's own address, and for a
+link of the course menu (`#siteNav`) adds `nav=false`, as those themes do, so
+the next page opens with its menu closed. A cancelled click on something
+inside a link, such as the button that unfolds a submenu, is left alone. The sandbox
+opens no window, so a link that asks for one (`target="_blank"`) on a
+packaged image downloads the file, like other attachments. A link with a
+`download` attribute is left to the browser.
+
 The reader checks paths, entry count and byte limits before returning
 binary entries. Audio and video use a reusable `Blob` per entry. Other
-entries are `Uint8Array` values. The host can still download the original
+entries are `Uint8Array` values. In the course page the address of an audio
+or video file, or of a subtitle track, ends in the file name as a fragment
+(`blob:…#/clip.mp4`): page scripts and the media player read the kind of
+file from it. An image that a script names at run time, in a `src` or in a
+`url(...)` of a style it sets on an element of the page, resolves to the
+packaged file. The host can still download the original
 ELPX or pass it to the editor. Budget for both the original and expanded
 data. Published content can continue using HTTP and range requests
 without this module.

@@ -131,6 +131,10 @@ test('a standalone reader uses packaged game images and the host controls page h
     const course = page.frameLocator('iframe');
     await expect(course.locator('img')).toHaveJSProperty('naturalWidth', 17);
     expect(await course.locator('body').evaluate(() => location.search)).toBe('?exe-presentation=0');
+    // The reader lets the course go fullscreen. The grant names every origin: the document has
+    // none, and a bare `fullscreen` names the origin of an address.
+    await expect(page.locator('iframe')).toHaveAttribute('allow', /(^|; )fullscreen \*$/);
+    expect(await course.locator('body').evaluate(() => document.fullscreenEnabled)).toBe(true);
     await course.locator('body').evaluate(body => {
         body.addEventListener('click', () => {
             localStorage.setItem('progress', '7');

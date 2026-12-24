@@ -26,6 +26,22 @@ describe('source set', () => {
     });
 
     /**
+     * A module that esbuild wraps for CommonJS is named in the output by its path from the
+     * directory the build ran in, and costs every package the wrappers besides. So the same
+     * sources would give other bytes, and another build hash, from another directory.
+     */
+    it.each(['child', 'host'] as const)('names no source file in the %s bundle', which => {
+        // A boolean, so that a failure does not print the bundle.
+        expect(read(join(DIST_DIR, ARTIFACT_NAMES[which])).includes('src/shared/external-media')).toBe(false);
+    });
+
+    /** One function, called on the spot: a host adds it with a script tag and gets no new global from that. */
+    it.each(['child', 'host'] as const)('builds the %s bundle as a plain script that declares nothing', which => {
+        const code = read(join(DIST_DIR, ARTIFACT_NAMES[which])).replace(/^\/\*![\s\S]*?\*\/\n/, '');
+        expect(/^"use strict";\(\(\)=>\{[\s\S]*\}\)\(\);\n$/.test(code)).toBe(true);
+    });
+
+    /**
      * The privilege split is the whole point of shipping two bundles: the child runs
      * inside untrusted author content and must never contain the trusted half.
      */

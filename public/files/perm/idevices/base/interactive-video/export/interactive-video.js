@@ -977,14 +977,22 @@ var $interactivevideo = {
 
     enableJWPlayer: function (id, h, w) {
         var img =
-            'http://mediateca.educa.madrid.org/imagen.php?id=' +
+            'https://mediateca.educa.madrid.org/imagen.php?id=' +
             id +
             '&type=1&m=0';
         jwplayer('player').setup({
+            // The player fetches the rest of itself over http unless the page
+            // address starts with https. A page shown from a data: document
+            // inside an https site does not, and the browser refuses the
+            // request: name the https address of this version's files.
+            base:
+                'https://ssl.p.jwpcdn.com/player/v/' +
+                jwplayer.version.split('+')[0] +
+                '/',
             sources: [
                 {
                     file:
-                        'http://mediateca.educa.madrid.org/streaming.php?id=' +
+                        'https://mediateca.educa.madrid.org/streaming.php?id=' +
                         id,
                     label: '480p',
                     type: 'mp4',
@@ -994,12 +1002,12 @@ var $interactivevideo = {
             ],
             image: img,
             logo: {
-                file: 'http://mediateca.educa.madrid.org/images/player/educamadrid.png',
-                link: 'http://mediateca.educa.madrid.org/video/' + id,
+                file: 'https://mediateca.educa.madrid.org/images/player/educamadrid.png',
+                link: 'https://mediateca.educa.madrid.org/video/' + id,
                 hide: true,
             },
             abouttext: 'Mediateca',
-            aboutlink: 'http://mediateca.educa.madrid.org/ayuda.php',
+            aboutlink: 'https://mediateca.educa.madrid.org/ayuda.php',
             // controls: false,
             height: h,
             width: w,

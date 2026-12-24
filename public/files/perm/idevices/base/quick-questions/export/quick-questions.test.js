@@ -319,6 +319,63 @@ describe('quick-questions iDevice export', () => {
             expect($quickquestions.uptateTime).not.toHaveBeenCalledWith(29, instance);
         });
     });
+
+    // The shared helper mutes the player of the game it is handed, and does nothing when
+    // handed the game's number: a clip meant to be seen and not heard was heard.
+    describe('the sound of a clip', () => {
+        const instance = 0;
+        const gamification = () => global.$exeDevices.iDevice.gamification;
+        let shared;
+        let helpers;
+        let player;
+
+        function ask(question) {
+            $quickquestions.options[instance].questionsGame = [
+                { time: 0, quextion: 'Q', type: 2, url: 'https://youtu.be/aqz-KE-bpKQ', audio: '', ...question },
+            ];
+            // Only the question is under test: every other method of the game stands still.
+            for (const [name, value] of Object.entries($quickquestions)) {
+                if (typeof value === 'function' && name !== 'showQuestion') {
+                    vi.spyOn($quickquestions, name).mockImplementation(() => {});
+                }
+            }
+            $quickquestions.showQuestion(0, instance);
+        }
+
+        beforeEach(() => {
+            shared = gamification().media;
+            helpers = { ...gamification().helpers };
+            gamification().media = {
+                muteVideo: (mute, game) => (mute ? game?.player?.mute() : game?.player?.unMute()),
+                stopSound: () => {},
+                getIDYoutube: () => 'aqz-KE-bpKQ',
+                getURLVideoMediaTeca: () => '',
+            };
+            Object.assign(gamification().helpers, { getTimeSeconds: () => 30, getTimeToString: () => '00:30' });
+            player = { mute: vi.fn(), unMute: vi.fn() };
+            $quickquestions.options[instance] = { player, msgs: {} };
+        });
+
+        afterEach(() => {
+            gamification().media = shared;
+            gamification().helpers.getTimeSeconds = helpers.getTimeSeconds;
+            gamification().helpers.getTimeToString = helpers.getTimeToString;
+        });
+
+        it('is off for a question that plays it without sound', () => {
+            ask({ soundVideo: 0 });
+
+            expect(player.mute).toHaveBeenCalled();
+            expect(player.unMute).not.toHaveBeenCalled();
+        });
+
+        it('is back on for a question that plays it with sound', () => {
+            ask({ soundVideo: 1 });
+
+            expect(player.unMute).toHaveBeenCalled();
+            expect(player.mute).not.toHaveBeenCalled();
+        });
+    });
 });
 
 describe('quick-questions minimum score notice', () => {

@@ -137,6 +137,35 @@ describe('resolveEmbedUrl — strict mode', () => {
         expect(check('https://www.dailymotion.com/embed/video/x8abc12', strict)).toBeNull();
     });
 
+    /** Some Dailymotion videos play in no other player than the one their address names. */
+    it('rebuilds a Dailymotion address with the player it named, and nothing else of its query', () => {
+        const geo = 'https://geo.dailymotion.com/player/xtv3w.html?video=xc7eaxq';
+
+        expect(check(geo, { strict: true })).toBe(geo);
+        expect(check(`${geo}&mute=0&startTime=30`, { strict: true })).toBe(geo);
+        expect(check(geo)).toBe(geo);
+        // Any host of the provider on the list switches the provider on.
+        for (const listed of ['geo.dailymotion.com', 'www.dailymotion.com', 'dai.ly']) {
+            expect(check(geo, { strict: true, allowlist: [listed] }), listed).toBe(geo);
+        }
+        expect(check(geo, strict)).toBeNull();
+        expect(check('https://geo.dailymotion.com/player.html?video=xc7eaxq', { strict: true })).toBe(
+            'https://www.dailymotion.com/embed/video/xc7eaxq',
+        );
+        expect(check('https://dai.ly/xc7eaxq', { strict: true })).toBe(
+            'https://www.dailymotion.com/embed/video/xc7eaxq',
+        );
+    });
+
+    /** Not a video the registry can rebuild: an address like any other, which strict mode does not show. */
+    it('treats a YouTube playlist as an address it does not know', () => {
+        const playlist = 'https://www.youtube.com/embed/videoseries?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG';
+
+        expect(check(playlist, { strict: true })).toBeNull();
+        expect(check(playlist, strict)).toBeNull();
+        expect(check(playlist)).toBe(playlist);
+    });
+
     it('refuses a provider whose id does not parse', () => {
         expect(check('https://www.youtube.com/embed/tooshort', strict)).toBeNull();
     });

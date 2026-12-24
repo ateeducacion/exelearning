@@ -29,7 +29,8 @@ export interface PlayerCallbacks {
     play?(): void;
     pause?(): void;
     ended?(): void;
-    error?(code: string): void;
+    /** `fatal`: this player will never show the video. */
+    error?(code: string, fatal?: boolean): void;
     time?(currentTime?: number, duration?: number): void;
 }
 
@@ -59,6 +60,8 @@ export interface MountPlayerOptions {
     origin: string;
     start?: number;
     autoplay?: boolean;
+    /** False: without the provider's own controls. */
+    controls?: boolean;
     on: PlayerCallbacks;
 }
 
@@ -67,6 +70,8 @@ export interface PlayerAdapter {
     pause(): void;
     seek(seconds: number): void;
     setMuted(muted: boolean): void;
+    /** Another video of the same provider in this same frame. Absent where the provider cannot. */
+    load?(videoId: string, start?: number): void;
     destroy(): void;
 }
 
@@ -112,7 +117,7 @@ export function mountFrame(options: Pick<MountPlayerOptions, 'container' | 'doc'
 const YOUTUBE_STATE = { ended: 0, playing: 1, paused: 2 } as const;
 
 export function mountPlayer(options: MountPlayerOptions): PlayerAdapter | null {
-    const { container, doc, win, videoId, origin, start, autoplay, on } = options;
+    const { container, doc, win, videoId, origin, start, autoplay, controls, on } = options;
     // No dialect means this provider cannot be controlled. Refusing here is better than
     // mounting a player that will ignore everything said to it.
     if (!options.dialect) return null;
@@ -187,7 +192,7 @@ export function mountPlayer(options: MountPlayerOptions): PlayerAdapter | null {
                 on.ended?.();
                 break;
             case 'error':
-                on.error?.(decoded.code);
+                on.error?.(decoded.code, decoded.fatal);
                 break;
             case 'info':
                 remember(decoded.currentTime, decoded.duration);
@@ -203,7 +208,7 @@ export function mountPlayer(options: MountPlayerOptions): PlayerAdapter | null {
     }
 
     // src last: everything governing the load is set before it starts.
-    frame.setAttribute('src', dialect.buildPlayerUrl(videoId, { origin, start, autoplay }));
+    frame.setAttribute('src', dialect.buildPlayerUrl(videoId, { origin, start, autoplay, controls }));
 
     win.addEventListener('message', onMessage);
     // Subscribing before the frame exists would be shouting at nothing; YouTube in
@@ -231,6 +236,7 @@ export function mountPlayer(options: MountPlayerOptions): PlayerAdapter | null {
         },
         setMuted: muted => post(dialect.encodeCommand(muted ? 'mute' : 'unmute')),
         seek: seconds => post(dialect.encodeCommand('seek', seconds)),
+        load: dialect.encodeLoad && ((next, from) => post(dialect.encodeLoad?.(next, from))),
         destroy() {
             if (destroyed) return;
             destroyed = true;

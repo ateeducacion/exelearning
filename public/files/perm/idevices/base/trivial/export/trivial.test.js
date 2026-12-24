@@ -475,6 +475,90 @@ describe('trivial iDevice export', () => {
     });
   });
 
+  // The shared video helpers act on the game they are handed, and do nothing when
+  // handed its number: a clip went on sounding on the board, and was never muted.
+  describe('the clip of a question', () => {
+    const instance = 0;
+    const gamification = () => global.$exeDevices.iDevice.gamification;
+    let shared;
+    let helpers;
+    let player;
+
+    /** Run one method as it is, with every other method of the game standing still. */
+    function alone(...kept) {
+      for (const [name, value] of Object.entries($eXeTrivial)) {
+        if (typeof value === 'function' && !kept.includes(name)) {
+          vi.spyOn($eXeTrivial, name).mockImplementation(() => {});
+        }
+      }
+    }
+
+    function ask(question) {
+      $eXeTrivial.options[instance].temas = [
+        [{ time: 0, quextion: 'Q', type: 2, url: 'https://youtu.be/aqz-KE-bpKQ', iVideo: 10, fVideo: 20, audio: '', ...question }],
+      ];
+      alone('showQuestion', 'startVideo', 'stopVideo', 'muteVideo');
+      $eXeTrivial.showQuestion(0, 0, instance);
+    }
+
+    beforeEach(() => {
+      shared = gamification().media;
+      helpers = { ...gamification().helpers };
+      gamification().media = {
+        stopVideo: game => game?.player?.pauseVideo(),
+        muteVideo: (mute, game) => (mute ? game?.player?.mute() : game?.player?.unMute()),
+        stopSound: () => {},
+        extractURLGD: url => url,
+        getIDYoutube: () => 'aqz-KE-bpKQ',
+        getURLVideoMediaTeca: () => '',
+      };
+      Object.assign(gamification().helpers, { getTimeSeconds: () => 30, getTimeToString: () => '00:30' });
+      player = { loadVideoById: vi.fn(), pauseVideo: vi.fn(), mute: vi.fn(), unMute: vi.fn() };
+      $eXeTrivial.options[instance] = {
+        player,
+        activeTema: 0,
+        activesQuestions: [0],
+        activeCounter: true,
+        temas: [[{ typeSelect: 0 }]],
+      };
+    });
+
+    afterEach(() => {
+      gamification().media = shared;
+      gamification().helpers.getTimeSeconds = helpers.getTimeSeconds;
+      gamification().helpers.getTimeToString = helpers.getTimeToString;
+      vi.restoreAllMocks();
+    });
+
+    it('is paused when the question is answered', () => {
+      alone('answerQuestionBoard', 'stopVideo');
+
+      $eXeTrivial.answerQuestionBoard(false, instance);
+
+      expect(player.pauseVideo).toHaveBeenCalled();
+    });
+
+    it('is paused before the next question is shown', () => {
+      ask({ type: 0 });
+
+      expect(player.pauseVideo).toHaveBeenCalled();
+    });
+
+    it('is muted when the question plays it without sound', () => {
+      ask({ soundVideo: 0 });
+
+      expect(player.mute).toHaveBeenCalled();
+      expect(player.unMute).not.toHaveBeenCalled();
+    });
+
+    it('is given its sound back by a question that plays it with sound', () => {
+      ask({ soundVideo: 1 });
+
+      expect(player.unMute).toHaveBeenCalled();
+      expect(player.mute).not.toHaveBeenCalled();
+    });
+  });
+
   // A duplicated board carries the same trivialID. Kept under it, the two
   // copies shared one entry and each resumed the other's game.
   describe('where a board keeps its game', () => {

@@ -529,6 +529,32 @@ describe('PreviewPanelManager', () => {
       expect(result).toContain('mailto:|tel:|');
     });
 
+    it('follows a page link whose click a script of the page cancelled, and nothing else', () => {
+      const result = manager._injectInlinedNavigationHandler('<html><body></body></html>', 'index.html');
+      const listen = vi.spyOn(document, 'addEventListener').mockImplementation(() => {});
+      const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {});
+      const navigate = vi.fn();
+      vi.stubGlobal('__exeNavigate', navigate);
+      try {
+        // The script the page carries, run here in place of the frame.
+        new Function(result.match(/<script>([\s\S]+)<\/script>/)[1])();
+        const listener = listen.mock.calls.find(([type]) => type === 'click')[1];
+        const links = document.createElement('p');
+        // A theme closes its menu on a narrow screen by cancelling the click and assigning the location.
+        links.innerHTML = '<a href="html/next.html">Page</a><a href="../index.htm?nav=false#top">Page</a>' +
+          '<a href="resources/photo.png">Lightbox</a><a href="resources/guide.pdf">File</a>' +
+          '<a href="https://example.org/a.html">Site</a><a href="#top">Top</a>';
+        for (const link of links.children) listener({ target: link, defaultPrevented: true, preventDefault: vi.fn() });
+        expect(navigate.mock.calls).toEqual([['html/next.html'], ['../index.htm?nav=false#top']]);
+        expect(post).not.toHaveBeenCalled();
+        expect(links.children[4].hasAttribute('target')).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+        listen.mockRestore();
+        post.mockRestore();
+      }
+    });
+
     it('should inject script before closing body tag', () => {
       const html = '<html><body><p>hello</p></body></html>';
       const result = manager._injectInlinedNavigationHandler(html, 'index.html');

@@ -25,6 +25,11 @@ export function receiveLinkPort(win: Window): void {
         if (event.source !== win.parent || event.data !== LINK_PORT || event.ports.length !== 1) return;
         port?.close();
         port = event.ports[0];
+        // A window a script opens is refused as a link's is, and is asked for the same way.
+        win.open = (href?: string | URL) => {
+            port?.postMessage(`${href}`);
+            return null;
+        };
         // Replace the exporter only when the parent explicitly offers its own download button.
         const page = win as Window & { downloadElpx?: () => void };
         port.onmessage = ({ data }) => {

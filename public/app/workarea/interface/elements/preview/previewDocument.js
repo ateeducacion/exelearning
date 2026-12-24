@@ -3,6 +3,22 @@
  * page before author scripts run. Only embedded websites can request more pages.
  */
 export const PREVIEW_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-presentation';
+
+/**
+ * Source of a function for the scripts that follow links in the opaque document: the address
+ * to follow for a click that a script of the page cancelled, or nothing.
+ *
+ * A theme that closes its menu on a narrow screen cancels the click and assigns the location,
+ * which a document without an address cannot resolve. So a cancelled click on a link to a page
+ * is still followed, with the menu closed for a link of the menu, which is the address such a
+ * theme assigns. Only a click on the link itself, as in those themes: one on the button a menu
+ * link holds unfolds its submenu.
+ */
+export const cancelledPageLink = String.raw`(event, link, href) =>
+    event.target === link && /^(?!\/\/)[^:?#]*\.x?html?(?:[?#]|$)/i.test(href)
+        ? (link.closest('#siteNav') && window.$exeExport?.setUrlParam?.(href, 'nav', 'false')) || href
+        : ''`;
+
 const pending = new WeakMap();
 
 export function cancelPreviewDocument(frame) {
@@ -19,7 +35,9 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
 
     // Replace src directly. Clearing it first navigates through about:blank on every page change.
     frame.setAttribute('referrerpolicy', 'no-referrer');
-    frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; fullscreen");
+    // Fullscreen takes the star: a bare token names the origin of the address, and a data: document has
+    // none. Chromium grants it either way, Firefox and Safari only like this.
+    frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; fullscreen *");
     frame.removeAttribute('srcdoc');
     const owner = frame.ownerDocument.defaultView;
     const token = crypto.getRandomValues(new Uint32Array(4)).join('-');
@@ -129,7 +147,14 @@ const render = String.raw`(() => {
     document.open();
     if (state !== undefined) {
         window.__exeStorage = { state, save: value => channel.postMessage(value) };
-        window.__exeNavigate = href => channel.postMessage({ href });
+        window.__exeNavigate = href => {
+            if (!/^blob:/i.test(href)) return channel.postMessage({ href });
+            // The host knows a packaged image by its path. An address minted here means nothing to it.
+            const name = images?.find(([, i]) => urls[i] === href)?.[0];
+            if (name) channel.postMessage({
+                href: '../'.repeat(page.split('/').length - 1) + encodeURIComponent(name).replaceAll('%2F', '/'),
+            });
+        };
     }
     const urls = [];
     const url = i => urls[i] ??= blobs[i] instanceof Blob
@@ -175,6 +200,19 @@ const render = String.raw`(() => {
         proto.setAttribute = function(key, value) {
             return set.call(this, key, /^src$/i.test(key) ? resolve(value) : value);
         };
+        // They also name images in the styles they set: a map's markers, the faces of a dice.
+        // ponytail: only a style set on an element already in the page. Watch childList as well
+        // if a game styles an element before it inserts it.
+        new MutationObserver(records => {
+            for (const target of new Set(records.map(record => record.target))) {
+                const style = target.getAttribute('style');
+                const next = style?.replace(/url\(\s*(["']?)(.*?)\1\s*\)/g, (all, quote, ref) => {
+                    const to = resolve(ref);
+                    return to === ref ? all : 'url("' + to + '")';
+                });
+                if (next !== style) target.setAttribute('style', next);
+            }
+        }).observe(document, { attributes: true, attributeFilter: ['style'], subtree: true });
     }
     document.write(html.replace(/exe-preview-asset:(\d+)/g, (original, i) => Object.hasOwn(blobs, i) ? url(i) : original));
     document.close();

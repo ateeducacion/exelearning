@@ -46,11 +46,11 @@ describe('sending commands', () => {
     it('stamps slot updates with the current playback id and stops on replacement', () => {
         const media = factory.create(port, true);
         const slot = { left: 0, top: 5, width: 400, height: 236 };
-        media.place(slot);
+        media.place({ slot });
         media.open({ provider: 'youtube', videoId: 'aqz-KE-bpKQ', passive: true, slot });
-        media.place({ ...slot, top: 10 });
+        media.place({ slot: { ...slot, top: 10 } });
         factory.create(port);
-        media.place(slot);
+        media.place({ slot });
         expect(actions()).toEqual(['open', 'place']);
         expect(sent()[0].slot).toEqual(slot);
         expect(sent()[1].playbackId).toBe(sent()[0].playbackId);
@@ -95,15 +95,18 @@ describe('sending commands', () => {
         expect(sent()[0]).not.toHaveProperty('exelearningBridge');
     });
 
-    /** A command the protocol would reject must not reach the wire at all. */
-    it('refuses to send a command it cannot validate', () => {
+    /**
+     * The host checks every command it is sent, and drops what the protocol would reject
+     * (`media/session`). Checking the same thing here first only made the page's script
+     * bigger: what comes of such a command is the same nothing either way.
+     */
+    it('leaves a command the protocol would reject for the host to refuse', () => {
         const media = factory.create(port);
 
         media.seek(-1);
         media.open({ provider: 'evil.example', videoId: 'aqz-KE-bpKQ' });
-        media.open({ provider: 'youtube', videoId: '../../evil' });
 
-        expect(posted).toHaveLength(0);
+        expect(actions()).toEqual(['seek', 'open']);
     });
 
     it('asks for the player to be closed', () => {
@@ -139,6 +142,146 @@ describe('sending commands', () => {
         factory.create(port);
 
         expect(port.started).toBe(true);
+    });
+});
+
+/**
+ * A host says what it takes when it welcomes the document. One that puts a passive embed in
+ * a slot and no more is sent exactly what it was sent before there was more to say: a field
+ * it does not know makes it drop the whole message, and the video with it.
+ */
+describe('what each host is sent', () => {
+    const slot = { left: 40, top: 20, width: 400, height: 225 };
+    const VIDEO = { provider: 'youtube', videoId: 'aqz-KE-bpKQ' };
+    /** Every field of an `open` as it was sent before a host could take more. */
+    const OPEN_FIELDS = 'action autoplay passive playbackId provider slot start type v videoId'.split(' ');
+    const placed = (said: Record<string, unknown>) => ({ ...event('place', said), playbackId: sent()[0].playbackId });
+    const hosts = {
+        none: () => factory.create(port),
+        slots: () => factory.create(port, true),
+        all: () => factory.create(port, true, true),
+    };
+
+    it('asks a host that takes it for the inline surface of a video it will drive, hidden or bare', () => {
+        hosts.all().open({ ...VIDEO, autoplay: true, hidden: true, controls: false });
+
+        expect(sent()[0]).toMatchObject({ action: 'open', ...VIDEO, autoplay: true, hidden: true, controls: false });
+        expect(sent()[0]).not.toHaveProperty('url');
+    });
+
+    it('sends none of it to a host that did not say it takes it', () => {
+        for (const host of [hosts.none, hosts.slots]) {
+            posted.length = 0;
+            const media = host();
+            media.open({ ...VIDEO, autoplay: true, slot, hidden: true, controls: false });
+
+            expect(Object.keys(sent()[0]).sort()).toEqual(OPEN_FIELDS);
+            // A slot is a passive embed's to such a host, which refuses any other with one.
+            expect(sent()[0].slot).toBeUndefined();
+            expect(media.inline).toBe(false);
+            expect(media.load('dQw4w9WgXcQ')).toBe(false);
+            media.place({ slot, hidden: true });
+            expect(actions()).toEqual(['open']);
+        }
+    });
+
+    it('says whether the open asked for the inline surface', () => {
+        const media = hosts.all();
+        expect(media.inline).toBe(false);
+        media.open({ ...VIDEO, hidden: true });
+        expect(media.inline).toBe(true);
+        media.open({ ...VIDEO });
+        expect(media.inline).toBe(false);
+        media.open({ ...VIDEO, slot });
+        expect(media.inline).toBe(true);
+        media.open({ url: 'https://maps.example/embed?x=1' });
+        expect(media.inline).toBe(false);
+
+        const old = hosts.slots();
+        old.open({ ...VIDEO, passive: true, slot });
+        expect(old.inline).toBe(true);
+        expect(sent().at(-1)?.slot).toEqual(slot);
+    });
+
+    /** The host may still show it elsewhere: it says so when the player is ready. */
+    it('takes the word of a host that says more for where the player ended up', () => {
+        const media = hosts.all();
+        media.open({ ...VIDEO, hidden: true });
+        const heard: boolean[] = [];
+        media.on('ready', () => heard.push(media.inline));
+        deliver(event('ready', { inline: true }));
+        deliver(event('ready'));
+        expect(heard).toEqual([true, false]);
+        media.place({ slot });
+        expect(actions()).toEqual(['open']);
+
+        // A host that only takes slots never says, and is taken to have done as it was asked.
+        const old = hosts.slots();
+        old.open({ ...VIDEO, passive: true, slot });
+        deliver(event('ready'));
+        expect(old.inline).toBe(true);
+    });
+
+    it('says all of where the player is to a host that takes it, and only the rectangle to one that does not', () => {
+        const placement = { slot, clip: { ...slot, height: 100 }, holes: [{ ...slot, width: 82 }], through: true };
+        const media = hosts.all();
+        media.open({ ...VIDEO, hidden: true });
+        media.place(placement);
+        media.place({ hidden: true });
+        expect(sent()[1]).toEqual(placed(placement));
+        expect(sent()[2]).toEqual(placed({ hidden: true }));
+
+        posted.length = 0;
+        const old = hosts.slots();
+        old.open({ ...VIDEO, passive: true, slot });
+        old.place(placement);
+        old.place({ hidden: true });
+        expect(sent().slice(1)).toEqual([placed({ slot })]);
+    });
+
+    it('puts another video in the player that is open, where the host can', () => {
+        const media = hosts.all();
+        expect(media.load('dQw4w9WgXcQ')).toBe(false);
+        media.open({ ...VIDEO, hidden: true });
+
+        expect(media.load('dQw4w9WgXcQ', 12.5)).toBe(true);
+        expect(sent()[1]).toEqual({
+            type: 'exe-media',
+            v: 1,
+            action: 'load',
+            videoId: 'dQw4w9WgXcQ',
+            start: 12.5,
+            playbackId: sent()[0].playbackId,
+        });
+    });
+
+    /** Dailymotion plays some videos only in the player their publisher set up. */
+    it('names the player an address named to a host that knows of players, and sends any other the address', () => {
+        const request = {
+            provider: 'dailymotion',
+            videoId: 'xc7eaxq',
+            passive: true,
+            player: 'xtv3w',
+            address: 'https://geo.dailymotion.com/player/xtv3w.html?video=xc7eaxq',
+        };
+        hosts.all().open({ ...request, hidden: true });
+        expect(sent()[0]).toMatchObject({ provider: 'dailymotion', videoId: 'xc7eaxq', player: 'xtv3w', hidden: true });
+        expect(sent()[0]).not.toHaveProperty('url');
+        expect(sent()[0]).not.toHaveProperty('address');
+
+        for (const host of [hosts.none, hosts.slots]) {
+            posted.length = 0;
+            const media = host();
+            media.open({ ...request, slot });
+            expect(sent()[0]).toEqual({
+                type: 'exe-media',
+                v: 1,
+                action: 'open',
+                url: request.address,
+                playbackId: media.playbackId(),
+            });
+            expect(media.inline).toBe(false);
+        }
     });
 });
 
@@ -205,6 +348,18 @@ describe('one active media per page', () => {
 
         expect(closed).toHaveLength(1);
         expect(closed[0].superseded).toBe(true);
+    });
+
+    /** Whoever opened it may come to listen after the next video took the player. */
+    it('tells of the takeover a listener that comes after it', () => {
+        const first = factory.create(port);
+        factory.create(port);
+
+        const closed: { superseded?: boolean }[] = [];
+        first.on('closed', e => closed.push(e as { superseded?: boolean }));
+        first.on('play', () => closed.push({}));
+
+        expect(closed).toEqual([expect.objectContaining({ action: 'closed', superseded: true })]);
     });
 
     it('routes inbound events to the current owner only', () => {

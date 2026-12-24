@@ -7,7 +7,8 @@ import {
     expandIdeviceCategory,
     getPreviewFrame,
 } from '../../helpers/workarea-helpers';
-import { installProvider, report, scriptedPlayerFrame } from '../../helpers/scripted-video-provider';
+import { routeViewerBuild } from '../../helpers/opaque-reader';
+import { apart, installProvider, report, scriptedPlayerFrame } from '../../helpers/scripted-video-provider';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page, FrameLocator } from '@playwright/test';
 
@@ -33,6 +34,9 @@ const TEST_DATA = {
     questionAnswers: ['3', '4', '5', '6'],
     correctAnswer: 1, // Index of correct answer (0-based) = "4"
 };
+
+/** The editor page's player over the content of the preview. */
+const PREVIEW_PLAYER = '#previewsidenav .preview-panel-body .exe-media-inline';
 
 /**
  * Helper to select a page in the navigation tree (required before adding iDevices)
@@ -820,6 +824,7 @@ test.describe('Interactive Video iDevice', () => {
             createProject,
         }) => {
             await fakeYouTubeApi(page);
+            await routeViewerBuild(page);
             const uuid = await createProject(page, `YouTube timer ${view}`);
             await gotoWorkarea(page, uuid);
             await waitForAppReady(page);
@@ -858,10 +863,8 @@ test.describe('Interactive Video iDevice', () => {
             await page.clock.install({ time: now });
             await page.clock.pauseAt(new Date(now.getTime() + 1000));
             await root.locator('#start-link').click();
-            const provider =
-                view === 'preview'
-                    ? await scriptedPlayerFrame(page, '#previewsidenav .preview-media-panel iframe')
-                    : null;
+            // In the preview the editor page plays the video, in its player over the content.
+            const provider = view === 'preview' ? await scriptedPlayerFrame(page, `${PREVIEW_PLAYER} iframe`) : null;
             if (provider) {
                 for (const playerState of [2, 3, 1, 2, 1])
                     await report(provider, { playerState, currentTime: 4, duration: 60 });
@@ -877,6 +880,11 @@ test.describe('Interactive Video iDevice', () => {
             await page.clock.runFor(500);
             expect(await body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(1);
             if (provider) {
+                // The player is the iDevice's own video area, and nothing plays beside the preview.
+                await expect
+                    .poll(() => apart(page.locator(PREVIEW_PLAYER), root.locator('.exe-interactive-video #player')))
+                    .toBeLessThan(1.5);
+                await expect(page.locator('#previewsidenav .preview-media-panel iframe')).toHaveCount(0);
                 await report(provider, { currentTime: 5, duration: 60 });
                 await expect.poll(() => body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(1);
             } else {

@@ -19,8 +19,7 @@
 import { isFramed, isSandboxedOpaque, type RuntimeWindow } from './child/environment';
 import { createFacades } from './child/facade';
 import { installLegacyYoutube } from './child/legacy-youtube';
-import type { OpenOptions } from './media/controller';
-import { createMediaBridge, type MediaBridge } from './media/media-child';
+import { createMediaBridge, type MediaBridge, type OpenMediaRequest } from './media/media-child';
 
 interface ObserverConstructor {
     new (callback: () => void): { observe(target: unknown, options?: unknown): void };
@@ -45,21 +44,25 @@ export function startChild(win: ChildWindow, media: MediaBridge): ChildEntry {
     if (!isSandboxedOpaque(win)) return { started: false };
 
     // An unframed document has nobody to ask, and a button that could only fail.
-    const openMedia = isFramed(win) ? (request: OpenOptions) => media.openMedia(request) : undefined;
+    const openMedia = isFramed(win) ? (request: OpenMediaRequest) => media.openMedia(request) : undefined;
     const facades = createFacades({
         win,
         openMedia,
         // The interactive video of an export from before it could ask a host itself.
         legacyDriven: !!openMedia && installLegacyYoutube({ win: win as never, openMedia }),
     });
-    const scan = () => {
-        facades.scan((win.document.body ?? win.document) as never);
+    const scan = (live?: boolean) => {
+        facades.scan((win.document.body ?? win.document) as never, live);
     };
 
     scan();
-    // An iDevice may render its embed after load. childList only: nothing here measures.
+    // An iDevice may render its embed after load, and a page may write a block again from
+    // its markup. childList only: nothing here measures.
     if (win.MutationObserver && win.document.documentElement) {
-        new win.MutationObserver(scan).observe(win.document.documentElement, { childList: true, subtree: true });
+        new win.MutationObserver(() => scan(true)).observe(win.document.documentElement, {
+            childList: true,
+            subtree: true,
+        });
     }
     return { started: true };
 }

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'bun:test';
-import { MEDIA_COMMANDS, MEDIA_EVENTS, MEDIA_TYPE, PROTOCOL_VERSION, isMediaCommand, isMediaEvent } from './messages';
+import {
+    INLINE_SLOT,
+    INLINE_SLOT_V2,
+    MAX_HOLES,
+    MEDIA_COMMANDS,
+    MEDIA_EVENTS,
+    MEDIA_TYPE,
+    PROTOCOL_VERSION,
+    isMediaCommand,
+    isMediaEvent,
+} from './messages';
 
 describe('protocol vocabulary', () => {
     it('keeps the wire namespace the shipped runtimes already use', () => {
@@ -13,6 +23,22 @@ describe('protocol vocabulary', () => {
     it('has no command to hide or show what the host is showing', () => {
         expect(MEDIA_COMMANDS).not.toContain('hide');
         expect(MEDIA_COMMANDS).not.toContain('show');
+    });
+
+    /**
+     * What a host advertises is what a content document decides by, and a host that is
+     * already deployed advertises the first name only: neither string may change.
+     */
+    it('names the second generation of the inline surface apart from the first', () => {
+        expect(INLINE_SLOT).toBe('inline-slot-v1');
+        expect(INLINE_SLOT_V2).toBe('inline-slot-v2');
+        expect(MAX_HOLES).toBe(8);
+    });
+
+    it('has a command for another video in the player that is already there', () => {
+        expect(MEDIA_COMMANDS).toContain('load');
+        expect(isMediaCommand('load')).toBe(true);
+        expect(isMediaEvent('load')).toBe(false);
     });
 
     it('publishes closed command and event enums', () => {

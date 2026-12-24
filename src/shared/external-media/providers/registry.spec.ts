@@ -113,6 +113,91 @@ describe('provider registry', () => {
         expect(buildCanonicalEmbedUrl('vimeo', '76979871/0a1b2c3d4e&autoplay=1')).toBeNull();
     });
 
+    /**
+     * Dailymotion serves some videos only in the player their address was written for. That
+     * player is kept, apart from the video id: the provider's own page takes the id alone.
+     */
+    it('reads every address Dailymotion publishes for a video, and the player where one is named', () => {
+        const video = { provider: 'dailymotion', resourceId: 'xc7eaxq' };
+
+        expect(parseExternalMedia('https://geo.dailymotion.com/player/xtv3w.html?video=xc7eaxq')).toStrictEqual({
+            ...video,
+            player: 'xtv3w',
+        });
+        expect(parseExternalMedia('https://geo.dailymotion.com/player.html?video=xc7eaxq')).toStrictEqual(video);
+        expect(parseExternalMedia('https://dai.ly/xc7eaxq')).toStrictEqual(video);
+        expect(parseExternalMedia('https://www.dailymotion.com/embed/video/xc7eaxq?autoplay=1')).toStrictEqual(video);
+        expect(parseExternalMedia('https://www.dailymotion.com/video/xc7eaxq')).toStrictEqual(video);
+    });
+
+    it('builds the Dailymotion address with the player that was named, and as before without one', () => {
+        expect(buildCanonicalEmbedUrl('dailymotion', 'xc7eaxq', 'xtv3w')).toBe(
+            'https://geo.dailymotion.com/player/xtv3w.html?video=xc7eaxq',
+        );
+        expect(buildCanonicalEmbedUrl('dailymotion', 'xc7eaxq')).toBe(
+            'https://www.dailymotion.com/embed/video/xc7eaxq',
+        );
+        expect(getProvider('dailymotion')?.buildWatchUrl('xc7eaxq')).toBe('https://www.dailymotion.com/video/xc7eaxq');
+        // A provider with no players builds what it always built.
+        expect(buildCanonicalEmbedUrl('youtube', 'aqz-KE-bpKQ', 'xtv3w')).toBe(
+            'https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ',
+        );
+    });
+
+    it('refuses a player id that could escape the template, and drops one that an address spells wrongly', () => {
+        for (const player of ['', 'ab', 'x'.repeat(17), '../x', 'x/y', 'x?y=1', 'x#y', 'xtv3w.html?video=other']) {
+            expect(buildCanonicalEmbedUrl('dailymotion', 'xc7eaxq', player), player).toBeNull();
+            expect(getProvider('dailymotion')?.playerPattern?.test(player), player).toBe(false);
+        }
+        expect(getProvider('dailymotion')?.playerPattern?.test('xtv3w')).toBe(true);
+        expect(parseExternalMedia('https://geo.dailymotion.com/player/ab.html?video=xc7eaxq')).toStrictEqual({
+            provider: 'dailymotion',
+            resourceId: 'xc7eaxq',
+        });
+    });
+
+    it('takes no Dailymotion address for a video without a well-formed id', () => {
+        expect(parseExternalMedia('https://geo.dailymotion.com/player/xtv3w.html')).toBeNull();
+        expect(parseExternalMedia('https://geo.dailymotion.com/player/xtv3w.html?video=../x')).toBeNull();
+        expect(parseExternalMedia('https://geo.dailymotion.com/player/../x.html?video=xc7eaxq')).toBeNull();
+        expect(parseExternalMedia('https://dai.ly/')).toBeNull();
+        expect(parseExternalMedia('https://dai.ly/video/xc7eaxq')).toBeNull();
+        // Only the short host has the id as its whole path.
+        expect(parseExternalMedia('https://www.dailymotion.com/signin')).toBeNull();
+    });
+
+    /** An id crosses the port and goes into a URL: whatever its alphabet, it is never long. */
+    it('bounds the id of every provider, and the player id', () => {
+        for (const provider of PROVIDERS) {
+            for (const fill of ['a', '1']) {
+                expect(provider.resourceIdPattern.test(fill.repeat(100)), provider.id).toBe(false);
+                expect(provider.buildCanonicalEmbedUrl(fill.repeat(100)), provider.id).toBeNull();
+                expect(provider.playerPattern?.test(fill.repeat(100)) ?? false, provider.id).toBe(false);
+            }
+        }
+        expect(parseExternalMedia(`https://dai.ly/${'a'.repeat(100)}`)).toBeNull();
+        expect(parseExternalMedia(`https://mediateca.educa.madrid.org/video/${'a'.repeat(100)}`)).toBeNull();
+        // The ids in use are well inside the bounds.
+        expect(parseExternalMedia('https://mediateca.educa.madrid.org/video/ywxnnec399bb1seu')?.resourceId).toBe(
+            'ywxnnec399bb1seu',
+        );
+    });
+
+    /**
+     * Both words are eleven characters of the id alphabet, in the place an id has. The
+     * playlist or the channel is in the query, which a rebuilt address would drop.
+     */
+    it('does not take a YouTube playlist or live stream address for a video', () => {
+        expect(
+            parseExternalMedia('https://www.youtube.com/embed/videoseries?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG'),
+        ).toBeNull();
+        expect(parseExternalMedia('https://www.youtube-nocookie.com/embed/videoseries')).toBeNull();
+        expect(
+            parseExternalMedia('https://www.youtube.com/embed/live_stream?channel=UC4R8DWoMoI7CAwX8_LjQHig'),
+        ).toBeNull();
+        expect(parseExternalMedia('https://www.youtube.com/watch?v=live_stream')).toBeNull();
+    });
+
     it("builds the provider's own page for a resource, and refuses a malformed id", () => {
         expect(getProvider('youtube')?.buildWatchUrl('aqz-KE-bpKQ')).toBe(
             'https://www.youtube.com/watch?v=aqz-KE-bpKQ',

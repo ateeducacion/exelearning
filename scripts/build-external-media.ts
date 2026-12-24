@@ -36,6 +36,12 @@ function read(relative: string): string {
  * publishes nothing of its own — the entry's own `window.*` assignments are the entire
  * public surface. ES2017 keeps it parseable by the older engines a package can be opened
  * in.
+ *
+ * The entries are ES modules (each ends its imports with `export {}`), so the modules are
+ * joined into that one function as they are. Read as CommonJS, which is what this package's
+ * `"type"` makes of a file with no export, each would be wrapped and named by its path from
+ * the working directory: more bytes in every package, and bytes that depend on where the
+ * build ran.
  */
 async function bundleEntry(relative: string, label: string): Promise<string> {
     const result = await build({

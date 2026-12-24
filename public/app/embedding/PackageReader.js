@@ -2,7 +2,11 @@
 // Standalone reader adapted from ateeducacion/gdrive-exelearning. Only hosts opening local ZIPs need it.
 import { unzipSync } from 'fflate';
 import { openExternalLink } from '../../../src/shared/external-media/links.ts';
-import { cancelPreviewDocument, loadPreviewDocument } from '../workarea/interface/elements/preview/previewDocument.js';
+import {
+    cancelledPageLink,
+    cancelPreviewDocument,
+    loadPreviewDocument,
+} from '../workarea/interface/elements/preview/previewDocument.js';
 import {
     addExternalMediaChild, collectImages, indexLegacyNames, inlineMime, isHtmlEntry, packageEntry, preparePreviewPage,
 } from '../workarea/interface/elements/preview/previewResources.js';
@@ -101,10 +105,16 @@ export async function readPackage(buffer, limits = DEFAULT_LIMITS) {
 }
 
 // Runs in the opaque document. The parent resolves links against the current package.
+// A cancelled click is followed only where the shared rule gives it an address.
 const links = openExternal => `<script>
 document.addEventListener('click', event => {
-    const href = event.target.closest('a[href]')?.getAttribute('href');
-    if (event.defaultPrevented || !href || /^(#|blob:|data:|javascript:)/i.test(href)) return;
+    const link = event.target.closest('a[href]');
+    let href = link?.getAttribute('href');
+    if (!href || /^(#|data:|javascript:)/i.test(href)) return;
+    if (event.defaultPrevented && !(href = (${cancelledPageLink})(event, link, href))) return;
+    // The sandbox opens no window. The reader opens a packaged file that a link wants in a new one,
+    // unless the browser is to download it, which the sandbox allows.
+    if (/^blob:/i.test(href) && (link.hasAttribute('download') || !/^_blank$/i.test(link.target))) return;
     if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return event.stopPropagation();
     event.preventDefault();
     window.__exeNavigate(href);

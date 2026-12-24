@@ -150,7 +150,8 @@ describe('inlineResources', () => {
         ])('resolves %s', (html, path) => {
             const [output, size] = run(html, { [path]: bytes });
             expect(output).toContain('exe-preview-asset:0');
-            expect(output).not.toContain('eau');
+            // A link to media keeps its name, encoded, after the new address.
+            expect(output).not.toContain(path.split('/').pop());
             expect(size).toBe(1);
         });
 
@@ -482,6 +483,33 @@ describe('inlineResources', () => {
         expect(assets.get(files['tone.wav']).blob.size).toBe(100);
         expect(html).not.toContain('base64');
     });
+
+    it('keeps the file name after the address of audio, video and subtitles, where page scripts read it', () => {
+        const assets = new Map();
+        const files = {
+            'content/resources/clip.mp4': new Blob(['video'], { type: 'video/mp4' }),
+            "content/resources/it's a #1 tone.mp3": new Blob(['audio'], { type: 'audio/mpeg' }),
+            'content/resources/clip.srt': new Uint8Array([1]),
+            'content/resources/scene.png': new Uint8Array([2]),
+            'old.ogv': new Uint8Array([3]),
+        };
+        const html = inlineResources(
+            '<a rel="lightbox" href="content/resources/clip.mp4?v=1#t=2">Video</a>' +
+            '<a href="content/resources/it&#39;s%20a%20%231%20tone.mp3">Audio</a>' +
+            '<a href="content/resources/scene.png">Image</a>' +
+            '<video src="content/resources/clip.mp4" poster="content/resources/scene.png">' +
+            "<source src=\"old.ogv\"><TRACK src='content/resources/clip.srt'></video>",
+            files, assets,
+        );
+        // The name follows a slash, so the last segment of the address is the file name.
+        expect(html).toBe(
+            '<a rel="lightbox" href="exe-preview-asset:0#/clip.mp4">Video</a>' +
+            '<a href="exe-preview-asset:1#/it%27s%20a%20%231%20tone.mp3">Audio</a>' +
+            '<a href="exe-preview-asset:2">Image</a>' +
+            '<video src="exe-preview-asset:0#/clip.mp4" poster="exe-preview-asset:2">' +
+            "<source src=\"exe-preview-asset:3#/old.ogv\"><TRACK src='exe-preview-asset:4#/clip.srt'></video>",
+        );
+    });
 });
 
 it('renders a page with a very large value in any attribute, as an embedded video leaves one', () => {
@@ -541,7 +569,7 @@ it('indexes known image directories, with one handle per native object and indep
     expect(assets.get(logo).blob).toBe(logo);
     const page = new Map(assets);
     const html = inlineResources('<video poster="theme/logo.png" src="content/resources/movie.mp4"></video>', files, page);
-    expect(html).toContain('poster="exe-preview-asset:0" src="exe-preview-asset:1"');
+    expect(html).toContain('poster="exe-preview-asset:0" src="exe-preview-asset:1#/movie.mp4"');
     expect(page.size).toBe(2);
     expect(assets.size).toBe(1);
 });

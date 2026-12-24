@@ -83,6 +83,28 @@ describe('external links in an opaque viewer', () => {
         expect(sent.slice(4)).toEqual(['tel:+34900']);
     });
 
+    /** A lightbox opens an address it cannot show, and a game the link of a point, with `window.open`. */
+    it('asks the host for a window a script of the package opens, once there is a host to ask', () => {
+        const events: Record<string, (event: unknown) => void> = {};
+        const native = () => null;
+        const win = {
+            parent: {},
+            open: native as (href?: string | URL) => unknown,
+            addEventListener(type: string, fn: (event: unknown) => void) {
+                events[type] = fn;
+            },
+        };
+        receiveLinkPort(win as unknown as Window);
+        expect(win.open).toBe(native);
+        const sent: string[] = [];
+        const port = { postMessage: (url: string) => sent.push(url), close() {} };
+        events.message({ source: win.parent, data: 'exe-link-port', ports: [port] });
+
+        expect(win.open('https://dai.ly/xc7eaxq')).toBeNull();
+        expect(win.open(new URL('https://example.org/map'))).toBeNull();
+        expect(sent).toEqual(['https://dai.ly/xc7eaxq', 'https://example.org/map']);
+    });
+
     it('uses the existing course download until the host offers the original', () => {
         let receive!: (event: unknown) => void;
         let rebuilds = 0;

@@ -453,6 +453,46 @@ describe('interactive-video iDevice export', () => {
     });
   });
 
+  // A course page shown inside an https site can be a document with no http(s)
+  // address of its own, and there the browser refuses what is asked for over
+  // plain http instead of upgrading it.
+  describe('Mediateca player setup', () => {
+    let setup;
+
+    beforeEach(() => {
+      setup = vi.fn();
+      global.jwplayer = vi.fn(() => ({ setup }));
+      global.jwplayer.version = '7.6.1+commercial_v7-6-1.116.commercial.54b551';
+    });
+
+    afterEach(() => {
+      delete global.jwplayer;
+    });
+
+    // Left alone, the player chooses http for them whenever the page address
+    // does not start with https.
+    it("tells the player to fetch its own version's files over https", () => {
+      $interactivevideo.enableJWPlayer('abc123', 356, 448);
+
+      expect(setup.mock.calls[0][0].base).toBe('https://ssl.p.jwpcdn.com/player/v/7.6.1/');
+    });
+
+    it('asks for the video, its poster, its logo and its links over https', () => {
+      $interactivevideo.enableJWPlayer('abc123', 356, 448);
+
+      expect(global.jwplayer).toHaveBeenCalledWith('player');
+      const config = setup.mock.calls[0][0];
+      expect(config.sources[0].file).toBe('https://mediateca.educa.madrid.org/streaming.php?id=abc123');
+      expect(config.image).toBe('https://mediateca.educa.madrid.org/imagen.php?id=abc123&type=1&m=0');
+      expect(config.logo.file).toBe('https://mediateca.educa.madrid.org/images/player/educamadrid.png');
+      expect(config.logo.link).toBe('https://mediateca.educa.madrid.org/video/abc123');
+      expect(config.aboutlink).toBe('https://mediateca.educa.madrid.org/ayuda.php');
+      expect(JSON.stringify(config)).not.toContain('http://');
+      expect(config.height).toBe(356);
+      expect(config.width).toBe(448);
+    });
+  });
+
   describe('showYoutubeFallback', () => {
     let capturedHtml;
     let capturedAfterHtml;

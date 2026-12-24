@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { JSDOM } from 'jsdom';
 import { createMediaPanel, PANEL_OPEN_ATTR, type MediaPanel } from './panel';
 
 /**
@@ -125,6 +126,21 @@ describe('the surface', () => {
             rel: 'noopener noreferrer',
         });
         expect(link.textContent).toBe('t(Open in a new window)');
+    });
+
+    /** One player takes a game's next video, and the link has to lead to that one. */
+    it('can be given another page to link to, and has nothing to change where it links to none', () => {
+        expect(() => panel.relink('https://www.youtube.com/watch?v=M7lc1UVf-VE')).not.toThrow();
+        expect(find('exe-media-panel__link')).toBeUndefined();
+
+        mount = node('div');
+        open({ link: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' });
+        panel.relink('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+        expect(find('exe-media-panel__link').attrs.href).toBe('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+    });
+
+    it('is not the content’s own place, and says so', () => {
+        expect(panel.inline).toBe(false);
     });
 
     it('can say why there is nothing to show, in place of a player', () => {
@@ -259,5 +275,164 @@ describe('the Play control', () => {
         panel.offerPlay(() => {});
 
         expect(find('exe-media-panel__play').hidden).toBe(true);
+    });
+});
+
+/**
+ * In the place the content gave it, inside the content frame's own rectangle. A real page
+ * here: where things are, and what is in what, is the whole of it.
+ */
+describe('in the content’s own place', () => {
+    const slot = { left: 100, top: 50, width: 300, height: 200 };
+    let dom: JSDOM;
+    let frame: HTMLIFrameElement;
+    let clicks: { on: Element; listener(event?: unknown): void }[];
+    let resumed: number;
+
+    const one = <T extends Element = HTMLElement>(selector: string) => dom.window.document.querySelector<T>(selector);
+
+    function inline(options: { slot?: typeof slot; hidden?: boolean; link?: string } = { slot }) {
+        const doc = dom.window.document;
+        panel = createMediaPanel({
+            doc: {
+                // The page's own elements, with the listener of each button kept: a click a
+                // test can make is never the learner's, and the difference is the point.
+                createElement: (tag: string) => {
+                    const element = doc.createElement(tag);
+                    const listen = element.addEventListener.bind(element);
+                    element.addEventListener = (type: string, listener: (event?: unknown) => void) => {
+                        if (type === 'click') clicks.push({ on: element, listener });
+                        listen(type, listener as EventListener);
+                    };
+                    return element;
+                },
+                body: doc.body,
+            } as never,
+            inlineFrame: frame,
+            translate: key => `t(${key})`,
+            onClose: () => {},
+            ...options,
+        });
+    }
+
+    beforeEach(() => {
+        dom = new JSDOM('<body><div id="wrapper"><iframe></iframe></div></body>');
+        Object.assign(dom.window, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
+        frame = one<HTMLIFrameElement>('iframe')!;
+        Object.defineProperties(frame, { clientWidth: { value: 520 }, clientHeight: { value: 300 } });
+        clicks = [];
+        resumed = 0;
+    });
+
+    afterEach(() => dom.window.close());
+
+    it('is there for a slot, and says so', () => {
+        inline();
+
+        expect(panel.inline).toBe(true);
+        expect(one('.exe-media-clip > .exe-media-inline > .exe-media-panel')).not.toBeNull();
+        expect(one('.exe-media-inline')?.style).toMatchObject({ left: '100px', top: '50px', opacity: '' });
+        expect(one('.exe-media-float')).toBeNull();
+    });
+
+    /** A game that loads its video before showing where it goes has no slot to give yet. */
+    it('is there, unseen, for a player that is opened hidden', () => {
+        inline({ hidden: true });
+
+        expect(panel.inline).toBe(true);
+        expect(one('.exe-media-inline')?.style.opacity).toBe('0');
+
+        panel.place?.({ slot });
+        expect(one('.exe-media-inline')?.style).toMatchObject({ left: '100px', opacity: '' });
+    });
+
+    it('is not, with neither, or in a page where the frame has nothing to hold it', () => {
+        inline({});
+        expect(panel.inline).toBe(false);
+        expect(one('#wrapper > .exe-media-float')).not.toBeNull();
+        panel.close();
+
+        frame.remove();
+        inline();
+        expect(panel.inline).toBe(false);
+        expect(one('.exe-media-clip')).toBeNull();
+    });
+
+    /** While it works there is nothing of the host's to see. What is shown on an error is in reach whatever is not. */
+    it('shows no bar until something goes wrong, and then one that takes the pointer', () => {
+        inline({ slot, link: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' });
+        expect(one('.exe-media-panel__bar')).toBeNull();
+
+        panel.place?.({ slot, through: true });
+        panel.showFallback(true);
+
+        expect(one('.exe-media-inline')?.style.pointerEvents).toBe('none');
+        expect(one('.exe-media-inline .exe-media-panel__bar')?.style.pointerEvents).toBe('auto');
+    });
+
+    describe('the Play control', () => {
+        const control = () => one<HTMLButtonElement>('.exe-media-panel__play')!;
+        const press = (event: unknown) => {
+            for (const click of clicks) if (click.on === control()) click.listener(event);
+        };
+
+        beforeEach(() => {
+            inline();
+            panel.offerPlay(() => {
+                resumed += 1;
+            });
+        });
+
+        /** Most hosts pass no words of their own: a picture needs none, and a screen reader gets the name. */
+        it('is a picture with a name, beside the player and not in it', () => {
+            expect(control().getAttribute('aria-label')).toBe('t(Play video)');
+            expect(control().textContent).not.toContain('Play');
+            expect(control().hidden).toBe(false);
+            expect(control().closest('.exe-media-clip')).not.toBeNull();
+            expect(control().closest('.exe-media-inline')).toBeNull();
+            expect(control().parentElement?.style).toMatchObject({ display: '', left: '226px', top: '126px' });
+        });
+
+        it('is where no see-through layer of the content’s keeps the learner off it', () => {
+            panel.place?.({ slot, through: true });
+
+            expect(control().closest('[inert]')).toBeNull();
+            expect(control().parentElement?.style.pointerEvents).toBe('auto');
+        });
+
+        /** It is a control of this page that the content chose the place of. Only the learner's hand counts. */
+        it('plays on the learner’s own click, and on nothing a script made', () => {
+            control().click();
+            press({ isTrusted: false });
+            press(undefined);
+            expect(resumed).toBe(0);
+            expect(control().hidden).toBe(false);
+
+            press({ isTrusted: true });
+
+            expect(resumed).toBe(1);
+            expect(control().hidden).toBe(true);
+            expect(control().parentElement?.style.display).toBe('none');
+        });
+
+        it('does that one thing: no focus is moved and nothing is opened', () => {
+            const active = dom.window.document.activeElement;
+
+            press({ isTrusted: true });
+
+            expect(dom.window.document.activeElement).toBe(active);
+            expect(one('.exe-media-panel__bar')).toBeNull();
+        });
+
+        it('goes when playback started some other way, and with the panel', () => {
+            panel.withdrawPlay();
+            expect(control().parentElement?.style.display).toBe('none');
+            press({ isTrusted: true });
+            expect(resumed).toBe(0);
+
+            panel.offerPlay(() => {});
+            panel.close();
+            expect(one('.exe-media-panel__play')).toBeNull();
+        });
     });
 });

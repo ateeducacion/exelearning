@@ -1,27 +1,44 @@
+import * as path from 'node:path';
+
 import { test, expect } from '../fixtures/auth.fixture';
-import { installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
+import { FILM, routeViewerBuild } from '../helpers/opaque-reader';
+import {
+    apart,
+    BESIDE_NOTE,
+    commandsOf,
+    installProvider,
+    playerOf,
+    scriptedPlayerFrame,
+} from '../helpers/scripted-video-provider';
 import {
     getPreviewFrame,
     gotoWorkarea,
+    openElpFile,
     openPreviewPanel,
     selectFirstPage,
     waitForAppReady,
 } from '../helpers/workarea-helpers';
 
 /**
- * Standalone embedded video in the opaque preview. The editor owns the provider
- * frame, and the course supplies its on-screen position.
+ * External video in the opaque preview. The editor owns the provider frame, and the
+ * course supplies its on-screen position: the box of an embed the author wrote, or the
+ * video area of a game that drives its video.
  */
-const VIDEO = 'aqz-KE-bpKQ';
+
+/** A QuExt game with an intro video and two questions: a clip of the film (seconds 10 to 20) and one in words. */
+const GAME = path.resolve(__dirname, '../../../fixtures/external-media/game-quext-video.elpx');
 
 const COMPONENT_HTML = `
 <div id="media-content">
     <script>document.body.setAttribute('data-marker', 'ran');</script>
-    <iframe title="A film" src="https://www.youtube.com/embed/${VIDEO}" width="480" height="270"></iframe>
+    <iframe title="A film" src="https://www.youtube.com/embed/${FILM}" width="480" height="270"></iframe>
 </div>`;
 
+/** The editor page's player over the content, and the provider frame in it. */
 const MEDIA_CONTAINER = '#previewsidenav .preview-panel-body .exe-media-inline';
 const PLAYER = `${MEDIA_CONTAINER} .exe-media-panel iframe`;
+/** The panel beside the preview, where a video with no place in the content is shown. */
+const SIDE_PANEL = '#previewsidenav .preview-panel-body > .preview-media-panel';
 const PINNED_PLAYER = '#preview-pinned-container .preview-pinned-body .exe-media-inline .exe-media-panel iframe';
 
 test.describe('Isolated preview — external video on demand', () => {
@@ -30,6 +47,7 @@ test.describe('Isolated preview — external video on demand', () => {
         createProject,
     }) => {
         const page = authenticatedPage;
+        await routeViewerBuild(page);
         const projectUuid = await createProject(page, 'Preview opaque external media');
         await gotoWorkarea(page, projectUuid);
         await waitForAppReady(page);
@@ -69,7 +87,7 @@ test.describe('Isolated preview — external video on demand', () => {
         const before = await page.locator('#preview-iframe').boundingBox();
         await facade.locator('button').click();
         const player = await scriptedPlayerFrame(page, PLAYER);
-        expect(player.url()).toMatch(new RegExp(`^https://www\\.youtube-nocookie\\.com/embed/${VIDEO}`));
+        expect(player.url()).toMatch(new RegExp(`^https://www\\.youtube-nocookie\\.com/embed/${FILM}`));
         await expect(page.locator(PLAYER)).toHaveAttribute('src', /^https:\/\/www\.youtube-nocookie\.com\/embed\//);
         await expect(media.locator('.exe-media-panel__bar')).toHaveCount(0);
         await expect(media).toHaveAttribute('data-exe-media-open', 'true');
@@ -109,5 +127,64 @@ test.describe('Isolated preview — external video on demand', () => {
         await page.locator('#previewsidenavclose').click();
         await expect(page.locator('.exe-media-panel')).toHaveCount(0);
         await expect(page.locator('.preview-media-panel[data-exe-media-open]')).toHaveCount(0);
+    });
+
+    test("plays the video a game drives in the game's own video area", async ({
+        authenticatedPage: page,
+        createProject,
+    }) => {
+        await routeViewerBuild(page);
+        // The game's script asks YouTube for its API wherever it runs, the editor's own view
+        // included. Answered with nothing: in the preview the player it gets is the editor page's.
+        await page.route('https://www.youtube.com/iframe_api', route =>
+            route.fulfill({ contentType: 'text/javascript', body: '' }),
+        );
+        await gotoWorkarea(page, await createProject(page, 'Preview opaque game video'));
+        await waitForAppReady(page);
+        await openElpFile(page, GAME);
+
+        const provider = await installProvider(page, { autoplay: true });
+        await page.locator('#head-bottom-preview').click();
+        await openPreviewPanel(page);
+        const frame = getPreviewFrame(page);
+        await expect(page.locator('#preview-iframe')).not.toHaveAttribute('sandbox', /allow-same-origin/);
+
+        // Before the game starts its video area has no box, the editor page shows no player,
+        // and nothing has been asked of the provider.
+        const area = frame.locator('#quextVideo-0');
+        await expect(frame.locator('#quextStartGame-0')).toBeVisible();
+        await expect(area).toBeHidden();
+        await expect(page.locator(MEDIA_CONTAINER)).toHaveCount(0);
+        expect(provider.playerLoads).toEqual([]);
+
+        // Started, the first question's clip plays from its first second in the editor page's
+        // player, which is the video area: same place, same size, nothing written in it,
+        // nothing in the panel beside the preview, and no word of a video elsewhere.
+        await frame.locator('#quextStartGame-0').click();
+        const player = await scriptedPlayerFrame(page, PLAYER);
+        expect(await playerOf(player)).toMatchObject({ videoId: FILM, start: '10', autoplay: '1' });
+        await expect(area).toBeVisible();
+        await expect.poll(() => apart(page.locator(MEDIA_CONTAINER), area)).toBeLessThan(1.5);
+        await expect(area).toBeEmpty();
+        await expect(frame.getByText(BESIDE_NOTE)).toHaveCount(0);
+        await expect(page.locator(`${MEDIA_CONTAINER} .exe-media-panel__bar`)).toHaveCount(0);
+        await expect(page.locator(`${SIDE_PANEL} iframe`)).toHaveCount(0);
+
+        // The game keeps a see-through layer over its video: a press there is the game's, and
+        // the provider hears nothing of it. A press on an answer reaches the game, which counts it.
+        await frame
+            .locator('#quextProtector-0')
+            .evaluate(layer => layer.addEventListener('click', () => layer.setAttribute('data-pressed', '')));
+        const centre = await area.boundingBox();
+        await page.mouse.click(centre!.x + centre!.width / 2, centre!.y + centre!.height / 2);
+        await expect(frame.locator('#quextProtector-0')).toHaveAttribute('data-pressed', '');
+        expect(await commandsOf(player)).toEqual([]);
+        await frame.locator('#quextOption1-0').click();
+        await expect(frame.locator('#quextPHits-0')).toHaveText('1');
+        expect(provider.playerLoads).toHaveLength(1);
+
+        // Closing the preview takes the player away.
+        await page.locator('#previewsidenavclose').click();
+        await expect(page.locator(PLAYER)).toHaveCount(0);
     });
 });

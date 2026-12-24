@@ -17,11 +17,15 @@ import { attachMediaHost, type AttachedMediaHost } from './media/media-host';
 
 export interface AttachOptions {
     /**
-     * Where to show driven videos, notices and content without a usable inline slot.
-     * Without a container the panel floats in a corner of the page.
+     * Where to show what has no place of its own in the content: notices, an address the
+     * content named, and any video when `inline` is off or the content is from before
+     * videos had places. Without a container the panel floats in a corner of the page.
      */
     panel?: unknown;
-    /** Keep ordinary provider embeds in their original place within this frame. */
+    /**
+     * Keep provider video in its own place within this frame: an ordinary embed in its box,
+     * and a video an iDevice drives in the iDevice's video area.
+     */
     inline?: boolean;
     /** Return the enabled original-file button belonging to this frame, if any. */
     download?: DownloadButton;

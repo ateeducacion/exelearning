@@ -94,6 +94,19 @@ describe('a sandboxed document', () => {
         expect(facades()).toHaveLength(2);
     });
 
+    /** A lightbox, a hotspot: the press that made the page add the frame was the asking. */
+    it('opens a frame the page adds while a press is being answered, and none that was there before', () => {
+        startChild(sandboxed({ navigator: { userActivation: { isActive: true } } } as never), media);
+        expect(opened).toEqual([]);
+        // The page shows what it adds: a DOM library lays nothing out.
+        dom.window.HTMLSpanElement.prototype.getBoundingClientRect = () => ({ width: 300, height: 150 }) as DOMRect;
+
+        dom.window.document.body.insertAdjacentHTML('beforeend', '<iframe src="https://vimeo.com/76979871"></iframe>');
+        observers[0].callback();
+
+        expect(opened).toEqual([expect.objectContaining({ provider: 'vimeo', videoId: '76979871', autoplay: false })]);
+    });
+
     it('asks the host through the media bridge when the learner presses Play', () => {
         startChild(sandboxed(), media);
         (facades()[0].querySelector('button') as HTMLButtonElement).click();
@@ -138,7 +151,15 @@ describe('a sandboxed document', () => {
             expect(dom.window.document.querySelector('#start-link')).not.toBeNull();
             expect(facades()).toHaveLength(0);
             new (win.YT as NonNullable<typeof win.YT>).Player('player', { videoId: 'aqz-KE-bpKQ' }).playVideo();
-            expect(opened).toEqual([{ provider: 'youtube', videoId: 'aqz-KE-bpKQ', autoplay: true }]);
+            expect(opened).toEqual([
+                {
+                    provider: 'youtube',
+                    videoId: 'aqz-KE-bpKQ',
+                    autoplay: true,
+                    // Where the script expects its player: the host puts it there if it can.
+                    element: dom.window.document.getElementById('player'),
+                },
+            ]);
         });
 
         /** Nobody to play it: starting would report an attempt that cannot be finished. */

@@ -1,5 +1,17 @@
+import type { Frame, Page } from '@playwright/test';
+
 import { test, expect, skipInStaticMode } from '../fixtures/auth.fixture';
-import { installProvider, scriptedPlayerFrame } from '../helpers/scripted-video-provider';
+import { storedIdevice } from '../helpers/idevice-clock-helpers';
+import { DEMO, FILM, INLINE_PLAYER, INLINE_PLAYER_FRAME, routeViewerBuild } from '../helpers/opaque-reader';
+import {
+    apart,
+    BESIDE_NOTE,
+    commandsOf,
+    installProvider,
+    playerIsBuilt,
+    report,
+    scriptedPlayerFrame,
+} from '../helpers/scripted-video-provider';
 import { ShareModalPage } from '../pages/share-modal.page';
 import { waitForAppReady, saveProject, selectFirstPage } from '../helpers/workarea-helpers';
 
@@ -15,7 +27,55 @@ import { waitForAppReady, saveProject, selectFirstPage } from '../helpers/workar
  *
  * Requires the server API (project creation + public view), so it is skipped in
  * static mode.
+ *
+ * A provider's player cannot run in that document. The viewer page plays the video instead,
+ * in the place the content has for it. The provider is scripted
+ * (helpers/scripted-video-provider.ts).
  */
+
+/**
+ * Two YouTube videos in the author's content: one written as an embed, and one the author's
+ * own script puts in the page when its button is pressed, as a lightbox does.
+ */
+const VIDEOS = `
+<p><iframe class="written" src="https://www.youtube.com/embed/${DEMO}" width="320" height="180"></iframe></p>
+<p><button id="show-film" type="button" onclick="
+    const film = document.createElement('iframe');
+    film.className = 'pressed';
+    film.src = 'https://www.youtube.com/embed/${FILM}';
+    film.width = '426';
+    film.height = '240';
+    this.after(film);
+">Show the film</button></p>`;
+/** The boxes that stand for them in the published course. */
+const WRITTEN = '.written[data-exe-embed-facade]';
+const PRESSED = '.pressed[data-exe-embed-facade]';
+
+/** Save the project, turn its public read-only link on, and read the link. */
+async function publish(page: Page): Promise<string> {
+    await saveProject(page);
+    const shareModal = new ShareModalPage(page);
+    await page.locator('#head-top-share-button').click();
+    await shareModal.waitForOpen();
+    await shareModal.setPublicView('enabled');
+
+    let publicUrl = '';
+    await expect(async () => {
+        publicUrl = await shareModal.getPublicViewerLink();
+        expect(publicUrl).toContain('/view/');
+    }).toPass();
+    await shareModal.close();
+    return publicUrl;
+}
+
+/** The published course: the document in the viewer page's sandboxed frame. */
+async function courseFrame(page: Page): Promise<Frame> {
+    await expect(page.locator('#viewer-iframe')).toBeVisible();
+    const frame = await (await page.locator('#viewer-iframe').elementHandle())?.contentFrame();
+    if (!frame) throw new Error('the viewer frame has no document');
+    return frame;
+}
+
 test.describe('Public view isolation (opaque-origin sandbox)', () => {
     test.beforeEach(async ({}, testInfo) => {
         skipInStaticMode(test, testInfo, 'Server API for public view');
@@ -26,6 +86,12 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         createProject,
     }) => {
         const page = authenticatedPage;
+        await routeViewerBuild(page);
+        // The editor shows the author's embed as it is, and the published course asks for the
+        // frame its script writes before that frame becomes a box. Answered here, with nothing.
+        await page.route('https://www.youtube.com/embed/**', route =>
+            route.fulfill({ contentType: 'text/html; charset=utf-8', body: '' }),
+        );
 
         // Create and persist a project so the server can build its export.
         const uuid = await createProject(page, 'Public Isolation Project');
@@ -40,29 +106,20 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
             },
         });
         expect(movie.ok()).toBe(true);
-        await page.evaluate(id => {
-            const bridge = (window as any).eXeLearning.app.project._yjsBridge;
-            const pageId = bridge.documentManager.getNavigation().get(0).get('id');
-            const block = bridge.structureBinding.createBlock(pageId, 'Published video');
-            bridge.structureBinding.createComponent(pageId, block, 'text', {
-                htmlContent: '<video controls preload="none" src="asset://' + id + '"></video>',
-            });
-        }, clientId);
-        await saveProject(page);
+        await page.evaluate(
+            ({ id, videos }) => {
+                const bridge = (window as any).eXeLearning.app.project._yjsBridge;
+                const pageId = bridge.documentManager.getNavigation().get(0).get('id');
+                const block = bridge.structureBinding.createBlock(pageId, 'Published video');
+                bridge.structureBinding.createComponent(pageId, block, 'text', {
+                    htmlContent: '<video controls preload="none" src="asset://' + id + '"></video>' + videos,
+                });
+            },
+            { id: clientId, videos: VIDEOS },
+        );
 
         // Enable the public read-only link and read its URL.
-        const shareModal = new ShareModalPage(page);
-        await page.locator('#head-top-share-button').click();
-        await shareModal.waitForOpen();
-        await shareModal.setPublicView('enabled');
-
-        let publicUrl = '';
-        await expect(async () => {
-            publicUrl = await shareModal.getPublicViewerLink();
-            expect(publicUrl).toContain('/view/');
-        }).toPass();
-        await shareModal.close();
-
+        const publicUrl = await publish(page);
         const publicViewId = publicUrl.split('/view/')[1].replace(/\/.*$/, '').replace(/\/$/, '');
 
         // R3: the content response itself carries the `sandbox` CSP directive, so
@@ -91,7 +148,10 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         expect(outside.headers()['content-range']).toBe('bytes */10');
 
         // Open the public viewer page and verify the iframe is sandboxed without
-        // allow-same-origin.
+        // allow-same-origin. The editor is left first: it shows the author's embed as it is
+        // and may still be asking the provider for it, and what is counted from here on has
+        // to be the published page's alone.
+        await page.goto('about:blank');
         const providers = await installProvider(page);
         await page.goto(publicUrl);
         const iframeEl = page.locator('#viewer-iframe');
@@ -102,13 +162,10 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         expect(await iframeEl.getAttribute('referrerpolicy')).toBe('no-referrer');
 
         // Probe isolation from INSIDE the content frame.
-        await expect(iframeEl).toBeVisible();
-        const handle = await iframeEl.elementHandle();
-        const frame = await handle!.contentFrame();
-        expect(frame).not.toBeNull();
+        const frame = await courseFrame(page);
 
-        await expect(frame!.locator('video')).toHaveAttribute('src', /content\/resources\/movie\.mp4$/);
-        const probe = await frame!.evaluate(() => {
+        await expect(frame.locator('video')).toHaveAttribute('src', /content\/resources\/movie\.mp4$/);
+        const probe = await frame.evaluate(() => {
             const out = { origin: '', parentBlocked: false, cookieBlocked: false, idbBlocked: false };
             // Opaque origins report 'null'.
             out.origin = String(window.origin);
@@ -139,21 +196,107 @@ test.describe('Public view isolation (opaque-origin sandbox)', () => {
         expect(probe.origin).toBe('null');
         expect(probe.parentBlocked).toBe(true);
         expect(probe.cookieBlocked).toBe(true);
+        // Isolated as it is, the course may still go fullscreen, as a game of its own does.
+        expect(await frame.evaluate(() => document.fullscreenEnabled)).toBe(true);
 
-        // A dynamically rendered iDevice also reaches the paired player. No network before activation.
-        await frame!.evaluate(() => {
-            const video = document.createElement('iframe');
-            video.dataset.exeEmbedSrc = 'https://www.youtube.com/embed/aqz-KE-bpKQ';
-            video.width = '426';
-            video.height = '240';
-            document.body.prepend(video);
-        });
-        const button = frame!.locator('[data-exe-embed-facade] button').first();
-        await expect(button).toBeVisible();
+        // An embed the author wrote is a box of the frame's size with a button, and nothing has
+        // been asked of the provider. Pressed, it reaches the paired player: the viewer page
+        // plays the video in the box.
+        const written = frame.locator(WRITTEN);
+        await expect(written).toHaveAttribute('data-exe-embed-facade', 'idle');
+        await expect(written.locator('button')).toBeVisible();
+        await expect(written).toHaveCSS('width', '320px');
+        await expect(written).toHaveCSS('height', '180px');
+        await expect(frame.locator('iframe')).toHaveCount(0);
         expect(providers.providerRequests).toEqual([]);
-        await button.click();
-        const player = await scriptedPlayerFrame(page, '.exe-media-inline iframe');
+        await written.locator('button').click();
+        const demo = await scriptedPlayerFrame(page, INLINE_PLAYER_FRAME);
+        expect(new URL(demo.url()).hostname).toBe('www.youtube-nocookie.com');
+        expect(new URL(demo.url()).pathname).toBe(`/embed/${DEMO}`);
+        await expect(written).toHaveAttribute('data-exe-embed-facade', 'open');
+        await expect.poll(() => apart(page.locator(INLINE_PLAYER), frame.locator(WRITTEN))).toBeLessThan(1.5);
+
+        // A frame the content adds while a press is being answered needs no second press: the
+        // viewer page plays it at once, in the frame's place. It takes the one player there is,
+        // and the box of the video before it offers that video again.
+        await frame.locator('#show-film').click();
+        const pressed = frame.locator(PRESSED);
+        await expect(pressed).toHaveAttribute('data-exe-embed-facade', 'open');
+        await expect(written).toHaveAttribute('data-exe-embed-facade', 'idle');
+        const film = await scriptedPlayerFrame(page, INLINE_PLAYER_FRAME);
+        expect(new URL(film.url()).hostname).toBe('www.youtube-nocookie.com');
+        expect(new URL(film.url()).pathname).toBe(`/embed/${FILM}`);
+        await expect(frame.locator('iframe')).toHaveCount(0);
+        await expect.poll(() => apart(page.locator(INLINE_PLAYER), frame.locator(PRESSED))).toBeLessThan(1.5);
+        await expect(pressed).toHaveCSS('width', '426px');
+        await expect(pressed).toHaveCSS('height', '240px');
+        expect(providers.playerLoads).toHaveLength(2);
+        expect(await frame.evaluate(() => window.origin)).toBe('null');
+    });
+
+    test("a video an iDevice drives plays in the iDevice's own video area", async ({
+        authenticatedPage: page,
+        createProject,
+    }) => {
+        await routeViewerBuild(page);
+        const uuid = await createProject(page, 'Public Interactive Video');
+        await page.goto(`/workarea?project=${uuid}`);
+        await waitForAppReady(page);
+        await selectFirstPage(page);
+        // The stored iDevice: a YouTube video with a single-choice question, "1+1 =", at its
+        // fifth second.
+        await page.evaluate(html => {
+            const bridge = (window as any).eXeLearning.app.project._yjsBridge;
+            const pageId = bridge.documentManager.getNavigation().get(0).get('id');
+            const binding = bridge.structureBinding;
+            binding.createComponent(pageId, binding.createBlock(pageId, 'Video'), 'interactive-video', {
+                htmlContent: html,
+            });
+        }, storedIdevice('interactive-video').html);
+        const publicUrl = await publish(page);
+
+        const providers = await installProvider(page, { autoplay: true });
+        // The iDevice's script asks YouTube for its API wherever it runs. Answered with nothing:
+        // the player it gets is the one the viewer page plays for it.
+        await page.route('https://www.youtube.com/iframe_api', route =>
+            route.fulfill({ contentType: 'text/javascript', body: '' }),
+        );
+        await page.goto(publicUrl);
+        await expect(page.locator('#viewer-iframe')).not.toHaveAttribute('sandbox', /allow-same-origin/);
+        const frame = await courseFrame(page);
+
+        // The cover and the start link are the iDevice's own, and no box stands for the video.
+        const start = frame.locator('.exe-interactive-video #start-link');
+        await expect(start).toBeVisible();
+        await expect(frame.locator('[data-exe-embed-facade]')).toHaveCount(0);
+        expect(providers.playerLoads).toEqual([]);
+        // (Its script shows the link before it has its player, which it looks for twice a second.)
+        await playerIsBuilt(frame);
+        await start.click();
+
+        // The viewer page plays the video over the video area: same place, same size (the height
+        // is the iDevice's, the width what the page leaves it), with no bar of the viewer's, no
+        // box floating over the page, and no word of a video elsewhere.
+        const player = await scriptedPlayerFrame(page, INLINE_PLAYER_FRAME);
         expect(new URL(player.url()).hostname).toBe('www.youtube-nocookie.com');
-        expect(await frame!.evaluate(() => window.origin)).toBe('null');
+        const area = '.exe-interactive-video #player';
+        await expect.poll(() => apart(page.locator(INLINE_PLAYER), frame.locator(area))).toBeLessThan(1.5);
+        await expect(frame.locator(area)).toHaveCSS('height', '356px');
+        await expect(frame.locator(area)).toBeEmpty();
+        await expect(frame.getByText(BESIDE_NOTE)).toHaveCount(0);
+        await expect(page.locator('.exe-media-float, .exe-media-panel__bar')).toHaveCount(0);
+
+        // The iDevice drives it: at the question's second it shows the question and pauses the
+        // video, which moves over to make room, and the player with it.
+        await report(player, { currentTime: 3, duration: 60, playerState: 1 });
+        await expect.poll(() => frame.evaluate(() => (window as any).InteractiveVideo.slides[0].current)).toBe(false);
+        const before = await frame.locator(area).boundingBox();
+        await report(player, { currentTime: 5.2, duration: 60 });
+        await expect(frame.locator('.exe-interactive-video .question')).toContainText('1+1');
+        await expect.poll(() => commandsOf(player)).toContain('pauseVideo');
+        await expect.poll(async () => (await frame.locator(area).boundingBox())?.x).not.toBe(before?.x);
+        await expect.poll(() => apart(page.locator(INLINE_PLAYER), frame.locator(area))).toBeLessThan(1.5);
+        expect(providers.playerLoads).toHaveLength(1);
+        expect(await frame.evaluate(() => window.origin)).toBe('null');
     });
 });

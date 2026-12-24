@@ -102,6 +102,10 @@ test('browser preview isolates author content from the first paint without uploa
     expect(await iframe.getAttribute('srcdoc')).toBeNull();
     expect(await iframe.evaluate(element => (element as HTMLIFrameElement).contentDocument === null)).toBe(true);
     expect(await frame.locator('body').evaluate(() => [window.origin, document.referrer])).toEqual(['null', '']);
+    // The course may go fullscreen, as a game or a video of its own does. The grant names every
+    // origin: the document has none, and a bare `fullscreen` names the origin of an address.
+    await expect(iframe).toHaveAttribute('allow', /(^|; )fullscreen \*$/);
+    expect(await frame.locator('body').evaluate(() => document.fullscreenEnabled)).toBe(true);
     const shield = page.locator('#preview-active-content-button');
     await expect(shield).toHaveAccessibleName(/about author scripts/i);
     await expect(shield).toHaveText('');
@@ -129,6 +133,7 @@ test('browser preview isolates author content from the first paint without uploa
     const tab = await opened;
     const detached = tab.frameLocator('iframe[sandbox]');
     await expect(detached.locator('body')).toHaveAttribute('data-marker', 'ran');
+    await expect(tab.locator('iframe[sandbox]')).toHaveAttribute('allow', /(^|; )fullscreen \*$/);
     expect(await tab.evaluate(() => window.opener)).toBeNull();
     expect(await detached.locator('body').evaluate(() => window.origin)).toBe('null');
 

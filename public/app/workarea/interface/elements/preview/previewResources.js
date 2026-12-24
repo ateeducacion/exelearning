@@ -174,8 +174,10 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
             const mime = inlineMime(path);
             const embedded = !/^\shref/i.test(name);
             if (!/^(image|audio|video)\//.test(mime) && !(embedded && /^(text\/html|model\/)/.test(mime))) return match;
-            const file = local(path);
-            return file ? name + quote + inlineUrl(file, path, assets) + quote : match;
+            const entry = packageEntry(files, path, page);
+            if (!entry?.content) return match;
+            const media = /^(audio|video)\//.test(mime) ? fileName(entry.path) : '';
+            return name + quote + inlineUrl(entry.content, path, assets) + media + quote;
         },
     );
     // JSON iDevices can offer any packaged file for download.
@@ -273,15 +275,24 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
     ));
 
     // A video may carry both src and poster, so rewrite the attributes inside each tag.
-    return html.replace(/<(?:img|video|audio|source|track)\b[^>]*>/gi, tag =>
+    return html.replace(/<(img|video|audio|source|track)\b[^>]*>/gi, (tag, kind) =>
         tag.replace(/(\s(?:src|poster)=)("[^"]+"|'[^']+')/gi, (match, name, value) => {
             const quote = value[0];
             const entry = attribute(value.slice(1, -1));
             const content = entry?.content;
             if (!(content instanceof ArrayBuffer || content instanceof Uint8Array || content instanceof Blob)) return match;
-            return name + quote + inlineUrl(content, entry.path, assets) + quote;
+            // The source of every one of these tags but an image, and never a poster.
+            const media = /^\ssrc/i.test(name) && !/^img$/i.test(kind) ? fileName(entry.path) : '';
+            return name + quote + inlineUrl(content, entry.path, assets) + media + quote;
         }),
     );
+}
+
+// Page scripts and the media player read the kind of an audio, video or subtitle file, and the label
+// of its download link, from the last segment of its address. One minted in the frame has no name,
+// so the name follows it as a fragment.
+function fileName(path) {
+    return '#/' + encodeURIComponent(path.split('/').pop()).replaceAll("'", '%27');
 }
 
 // Stylesheet references resolve against the sheet, inline styles against the page.

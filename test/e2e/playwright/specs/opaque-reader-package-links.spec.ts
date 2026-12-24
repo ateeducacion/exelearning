@@ -140,13 +140,16 @@ test.describe('Isolated viewer — sound and video of the package', () => {
     const VTT =
         'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nVTT cue one.\n\n00:00:01.000 --> 00:00:02.000\nVTT cue two.\n';
     const RESOURCES = '{{context_path}}/content/resources/';
-    /** A video the browser subtitles itself, and one for the JavaScript player, which reads `.srt`. */
+    /**
+     * A video the browser subtitles itself, and one for the JavaScript player, which reads `.srt`.
+     * The exporter writes `.srt` as `.vtt`: with one name for both, either file may be the `clip_1.vtt`.
+     */
     const SUBTITLED = `<p><video id="subtitled" width="320" height="180" controls="controls">
 <source src="${RESOURCES}clip.mp4" type="video/mp4" />
 <track label="Subtitles" kind="subtitles" srclang="en" default="default" src="${RESOURCES}clip.vtt" /></video></p>
 <p><video class="mediaelement" width="320" height="180" controls="controls">
 <source src="${RESOURCES}clip.mp4" />
-<track label="Subtitles" kind="subtitles" srclang="en" src="${RESOURCES}clip.srt" /></video></p>`;
+<track label="Subtitles" kind="subtitles" srclang="en" src="${RESOURCES}words.srt" /></video></p>`;
 
     let workdir: string;
     /** The lightbox fixture with one more text iDevice, which holds the two subtitled videos. */
@@ -168,7 +171,7 @@ test.describe('Isolated viewer — sound and video of the package', () => {
             .replace(/<odeComponentsOrder>\d+/, '<odeComponentsOrder>2');
         files['content.xml'] = strToU8(content.replace(first, () => `${first}\n${added}`));
         files['content/resources/clip.vtt'] = strToU8(VTT);
-        files['content/resources/clip.srt'] = strToU8(SRT);
+        files['content/resources/words.srt'] = strToU8(SRT);
         workdir = mkdtempSync(join(tmpdir(), 'exe-package-links-'));
         subtitled = join(workdir, 'subtitled-videos.elpx');
         writeFileSync(subtitled, zipSync(files));
@@ -236,10 +239,10 @@ test.describe('Isolated viewer — sound and video of the package', () => {
             files['index.html'] = strToU8(
                 strFromU8(files['index.html']).replace(
                     /(<video class="mediaelement"[^>]*>\s*<source[^>]*>\s*<track[^>]*\ssrc=")[^"]+/,
-                    '$1content/resources/clip.srt',
+                    '$1content/resources/words.srt',
                 ),
             );
-            files['content/resources/clip.srt'] = strToU8(SRT);
+            files['content/resources/words.srt'] = strToU8(SRT);
         });
         const { course } = await openPackage(page, subtitled);
 

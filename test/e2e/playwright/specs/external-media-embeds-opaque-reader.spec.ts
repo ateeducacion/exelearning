@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 
 import { FILM, INLINE_PLAYER, INLINE_PLAYER_FRAME, openPackage, type OpenedPackage } from '../helpers/opaque-reader';
+import { hasWebGL } from '../helpers/workarea-helpers';
 import {
     installProvider,
     playerOf,
@@ -376,6 +377,9 @@ test.describe('Isolated viewer — embeds written in the content', () => {
         page,
     }) => {
         await provider(page);
+        // The viewer draws its hotspots with WebGL, which Firefox lacks on the GPU-less runners.
+        // https://github.com/exelearning/exelearning/issues/2547
+        test.skip(!(await hasWebGL(page)), 'This browser has no WebGL to draw the viewer with (issue #2547)');
         const reader = await openPackage(page, 'three-sixty-video-hotspots');
         const { course } = reader;
         const shown = `.three-sixty-viewer-modal ${FACADE}`;

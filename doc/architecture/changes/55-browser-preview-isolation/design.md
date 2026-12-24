@@ -49,8 +49,8 @@ Viewing a published package requires no editor.
 let Drive, Nextcloud and Omeka share editor requests. Only Drive and
 Omeka Playground need the complete ZIP reader.
 
-For publication, WordPress and Omeka S vendor the namespace-isolated
-[AssetResponse helper](https://github.com/ateeducacion/exelearning-content-delivery/pull/2).
-Moodle uses its File API. Each host verifies the same viewer distribution,
-owns its file access policy and requires a complete compatible editor for
-in-place editing. See the [integration sequence](../../../development/preview-architecture.md).
+For publication, WordPress, Omeka S and Nextcloud each keep the same small
+`AssetResponse` class and its test. Moodle uses its File API. Each host
+verifies the same viewer distribution, owns its file access policy and
+requires a complete compatible editor for in-place editing. See the
+[integration sequence](../../../development/preview-architecture.md).

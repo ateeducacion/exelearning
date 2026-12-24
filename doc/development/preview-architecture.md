@@ -133,9 +133,9 @@ retains its question timing and scoring in the iDevice.
 1. Build the matching core with `make build-static`. Keep the paired host,
    child and manifest together. Verify the pinned build hash. Protocol
    compatibility alone does not establish editor compatibility.
-2. Update the shared PHP response helper for WordPress and Omeka S. Moodle
-   uses its native File API. Vendor the same viewer in every host. See the
-   [Nextcloud example](external-media-vendoring.md#loading-them).
+2. Carry any fix to `AssetResponse` to its copies in WordPress, Omeka S and
+   Nextcloud. Moodle uses its native File API. Vendor the same viewer in
+   every host. See the [Nextcloud example](external-media-vendoring.md#loading-them).
 3. Release a complete editor with the local loader and [embedding](embedding.md#preview)
    changes before updating plugin editor pins and Playground blueprints.
    The older v4.0.6 editor is incompatible. Do not copy a marker file into it.

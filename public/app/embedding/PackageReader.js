@@ -69,7 +69,7 @@ export async function readPackage(buffer, limits = DEFAULT_LIMITS) {
     let totalUncompressedBytes = 0;
     try {
         const decoded = unzipSync(new Uint8Array(buffer), {
-            filter({ name, originalSize }) {
+            filter({ name, size, originalSize, compression }) {
                 if (name.endsWith('/')) return false;
                 if (paths.size >= limits.maxEntries) {
                     throw new ZipReadError('TOO_MANY_ENTRIES', 'error.tooManyEntries', { max: limits.maxEntries });
@@ -79,7 +79,8 @@ export async function readPackage(buffer, limits = DEFAULT_LIMITS) {
                     throw new ZipReadError('UNSAFE_ENTRY', 'error.unsafeEntry', { name });
                 }
                 paths.set(path, name);
-                declared += originalSize;
+                // fflate copies a stored entry by `size`, whatever `originalSize` says.
+                declared += compression ? originalSize : size;
                 checkSize(declared);
                 return true;
             },

@@ -20,6 +20,15 @@ it('keeps normalized entries binary and checks compressed, expanded and entry li
     expect(DEFAULT_LIMITS).toMatchObject({ maxEntries: 5000, maxCompressedBytes: 250 * 1024 * 1024 });
 });
 
+it('counts a stored entry by the bytes it takes, whatever size it declares', async () => {
+    const bytes = zipSync({ 'a.bin': encode('12345678'), '../b': encode('') }, { level: 0 });
+    const directory = new TextDecoder('latin1').decode(bytes).indexOf('PK\x01\x02');
+    new DataView(bytes.buffer, bytes.byteOffset).setUint32(directory + 24, 0, true);
+    // The unsafe name comes later, so this error shows that the first entry was refused before copying it.
+    await expect(readPackage(bytes.slice().buffer, { ...DEFAULT_LIMITS, maxUncompressedBytes: 7 }))
+        .rejects.toMatchObject({ code: 'PACKAGE_TOO_LARGE' });
+});
+
 it('reuses decoded media as typed blobs and preserves the original download', async () => {
     const bytes = zip({ 'clip.MP4': 'movie', 'audio/tone.wav': 'sound', 'captions.vtt': 'text' });
     const original = bytes.slice(0);

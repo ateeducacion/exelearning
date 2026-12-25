@@ -276,11 +276,12 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
         },
     ));
 
-    // A video may carry both src and poster, so rewrite the attributes inside each tag.
+    // Skip quoted text in other attributes, even when it contains a literal src= example.
+    const mediaAttribute = /"[^"]*"|'[^']*'|(\s(?:src|poster)\s*=\s*)(?:(["'])(.*?)\2|([^\s"'`<>]+))/gis;
     return html.replace(/<(img|video|audio|source|track)\b[^>]*>/gi, (tag, kind) =>
-        tag.replace(/(\s(?:src|poster)=)("[^"]+"|'[^']+')/gi, (match, name, value) => {
-            const quote = value[0];
-            const entry = attribute(value.slice(1, -1));
+        tag.replace(mediaAttribute, (match, name, quote = '"', value, bare) => {
+            if (!name) return match;
+            const entry = attribute(value ?? bare);
             const content = entry?.content;
             if (!(content instanceof ArrayBuffer || content instanceof Uint8Array || content instanceof Blob)) return match;
             // The source of every one of these tags but an image, and never a poster.

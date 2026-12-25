@@ -466,6 +466,19 @@ describe('inlineResources', () => {
         expect(assets.size).toBe(1);
     });
 
+    it('resolves unquoted media and spaced assignments without changing attribute text', () => {
+        const files = { 'clip.mp4': new Uint8Array(4), 'cover.png': new Uint8Array(1) };
+        const html = inlineResources(
+            '<video title="Use src=clip.mp4 here" src=clip.mp4 poster = cover.png>' +
+            "<source src = 'clip.mp4'><track src=missing.vtt></video>",
+            files, new Map(),
+        );
+        expect(html).toBe(
+            '<video title="Use src=clip.mp4 here" src="exe-preview-asset:0#/clip.mp4" poster = "exe-preview-asset:1">' +
+            "<source src = 'exe-preview-asset:0#/clip.mp4'><track src=missing.vtt></video>",
+        );
+    });
+
     it('passes referenced media once per page without embedding binary data in the markup', () => {
         const assets = new Map();
         const files = {

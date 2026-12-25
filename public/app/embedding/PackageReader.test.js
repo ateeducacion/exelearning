@@ -1,4 +1,5 @@
 import { Zip, ZipDeflate, ZipPassThrough, zipSync } from 'fflate';
+import { MEDIA_MIME_TYPES } from '../../../src/shared/utils/media-helpers.ts';
 import { DEFAULT_LIMITS, PREVIEW_SANDBOX, readPackage, renderPackage, ZipReadError } from './PackageReader.js';
 
 const encode = value => new TextEncoder().encode(value);
@@ -58,6 +59,23 @@ describe('an archive read from its File', () => {
     }
     const contents = async entries => Promise.all(Array.from(entries, async ([path, value]) =>
         [path, value.type, value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value]));
+
+    it('keeps all stored formats recognised by the exporter as media slices', async () => {
+        const clip = noise(100_000);
+        const files = Object.keys(MEDIA_MIME_TYPES).map(ext => 'clip.' + ext);
+        const bytes = zipSync(Object.fromEntries(files.map(path => [path, [clip, { level: 0 }]])));
+        const source = new Blob([bytes]);
+        const read = await bytesRead(async () => {
+            const { entries } = await readPackage(source);
+            for (const path of files) {
+                const value = entries.get(path);
+                expect(value, path).toBeInstanceOf(Blob);
+                expect(value.type).toMatch(/^(audio|video)\//);
+                expect(value.size).toBe(clip.length);
+            }
+        });
+        expect(read).toBeLessThan(70_000);
+    });
 
     it('leaves stored audio and video in it, wherever they are', async () => {
         const clip = noise(200_000);

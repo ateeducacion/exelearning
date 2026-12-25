@@ -8,6 +8,8 @@ const PREVIEW_MIME_TYPES = {
     eot: 'application/vnd.ms-fontobject', css: 'text/css', json: 'application/json', js: 'text/javascript', mjs: 'text/javascript',
     html: 'text/html', htm: 'text/html', glb: 'model/gltf-binary', stl: 'model/stl',
     mp3: 'audio/mpeg', mp4: 'video/mp4', m4v: 'video/mp4', m4a: 'audio/mp4', webm: 'video/webm',
+    mov: 'video/quicktime', avi: 'video/x-msvideo', mkv: 'video/x-matroska',
+    aac: 'audio/aac', flac: 'audio/flac',
     ogg: 'audio/ogg', oga: 'audio/ogg', ogv: 'video/ogg', wav: 'audio/wav', vtt: 'text/vtt',
 };
 

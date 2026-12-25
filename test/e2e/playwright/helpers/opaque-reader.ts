@@ -229,7 +229,7 @@ frame.setAttribute('sandbox', PREVIEW_SANDBOX);
 window.media = window.exeExternalMediaHost.attach(frame, { inline: true, policy: { strict: true } });
 const [child, zip] = await Promise.all([
     fetch('./child.js').then(answer => answer.text()),
-    fetch('./package.zip').then(answer => answer.arrayBuffer()),
+    fetch('./package.zip').then(answer => answer.blob()),
 ]);
 const input = await readPackage(zip);
 window.reader = renderPackage(frame, { ...input, indexEntry: 'index.html' }, {

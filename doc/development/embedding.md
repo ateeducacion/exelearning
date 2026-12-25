@@ -263,11 +263,14 @@ without this module.
 
 `readPackage` takes a `Blob` or an `ArrayBuffer`. Prefer the `Blob`, for
 example `await response.blob()`: audio and video stored without
-compression, as the editor exports them, are then parts of it and take no
-memory of their own. Compressed media is still expanded when the package
-opens, so a damaged file is reported at once. A `File` picked by the user can
-change or be on a drive that is removed. The reader copies its stored media,
-one file at a time, and the course does not depend on it after opening.
+compression, as the editor exports them, are then parts of it and not copies.
+Compressed media is still expanded when the package opens, so data that cannot
+be expanded is reported at once. The checksums of the entries are not checked.
+A `File` picked by the user can change or be on a drive that is removed. The
+reader copies its stored media, one file at a time, and the course does not
+depend on it after opening. The browser may keep that copy on disk instead of
+in memory. Pass the `File` itself: a `Blob` made from it, with `slice()` or
+`new Blob([file])`, still depends on the file on disk and is not copied.
 Rebuild the distributed file with `bun scripts/build-package-reader.ts`
 after changing its source, preview helpers or fflate.
 

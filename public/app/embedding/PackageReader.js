@@ -52,7 +52,8 @@ export function looksLikeZip(buffer) {
 // The files of the archive and where each one is. fflate reads the same fields, but it needs the whole
 // archive in memory and does not tell the position. Stops one entry after the limit.
 async function readDirectory(read, total, maxEntries) {
-    const from = Math.max(0, total - 22 - 65535);
+    // The ZIP64 locator, the end record and the longest comment.
+    const from = Math.max(0, total - 20 - 22 - 65535);
     const tail = await read(from, total);
     let end = tail.byteLength - 22;
     while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
@@ -92,6 +93,7 @@ async function readDirectory(read, total, maxEntries) {
         }
         if (!entry.name.endsWith('/')) list.push(entry);
         at = extraEnd + view.getUint16(at + 32, true);
+        if (at > view.byteLength) throw new Error('Truncated directory');
     }
     return { list, start };
 }
@@ -118,16 +120,15 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS) {
     const read = async (start, end) => inFile
         ? new DataView(await archive.slice(start, end).arrayBuffer())
         : new DataView(archive, start, end - start);
-    if (!looksLikeZip(inFile ? await archive.slice(0, 4).arrayBuffer() : archive)) {
-        throw new ZipReadError('NOT_A_ZIP', 'error.notZip');
-    }
-
-    // Give the host a chance to paint. The async fflate API would require blob workers.
-    await new Promise(resolve => setTimeout(resolve, 0));
     const max = limits.maxUncompressedBytes;
     const entries = new Map();
     let totalUncompressedBytes = 0;
     try {
+        if (!looksLikeZip(inFile ? await archive.slice(0, 4).arrayBuffer() : archive)) {
+            throw new ZipReadError('NOT_A_ZIP', 'error.notZip');
+        }
+        // Give the host a chance to paint. The async fflate API would require blob workers.
+        await new Promise(resolve => setTimeout(resolve, 0));
         const { list, start } = await readDirectory(read, total, limits.maxEntries);
         const pending = [];
         for (const { name, compression, size, originalSize, offset } of list) {

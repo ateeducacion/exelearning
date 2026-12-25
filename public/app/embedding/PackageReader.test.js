@@ -110,7 +110,7 @@ describe('an archive read from its File', () => {
         expect(Array.from(parts.entries.keys())).toEqual(files.map(([, name]) => name));
     });
 
-    it('finds the sizes and the position of a ZIP64 entry', async () => {
+    it('finds the sizes and the position of a ZIP64 entry, also before the longest comment', async () => {
         const plain = zipSync({ 'clip.mp4': [encode('movie'), { level: 0 }] });
         const directory = plain.length - 22 - 46 - 'clip.mp4'.length;
         const header = plain.slice(directory, plain.length - 22);
@@ -131,7 +131,8 @@ describe('an archive read from its File', () => {
         const end = new DataView(plain.slice(-22).buffer);
         end.setUint16(8, 0xffff, true);
         end.setUint32(16, 0xffffffff, true);
-        const archive = new Blob([plain.slice(0, directory), header, extra, record, locator, end]);
+        end.setUint16(20, 0xffff, true);
+        const archive = new Blob([plain.slice(0, directory), header, extra, record, locator, end, new Uint8Array(0xffff)]);
         for (const input of [archive, await archive.arrayBuffer()]) {
             const { entries } = await readPackage(input);
             expect(await entries.get('clip.mp4').text()).toBe('movie');
@@ -166,6 +167,25 @@ describe('an archive read from its File', () => {
             }
         }
         await expect(readPackage(new Blob(['not a zip']))).rejects.toMatchObject({ code: 'NOT_A_ZIP' });
+    });
+
+    it('refuses a directory whose last record goes past its end', async () => {
+        const bytes = zipSync({ 'a.html': encode('one'), 'b.html': encode('two') });
+        const last = new TextDecoder('latin1').decode(bytes).lastIndexOf('PK\x01\x02');
+        // The length of its name and the length of its comment.
+        for (const [at, value] of [[28, 'b.html'.length + 2], [32, 60000]]) {
+            const broken = bytes.slice();
+            new DataView(broken.buffer).setUint16(last + at, value, true);
+            for (const input of [new Blob([broken]), broken.buffer]) {
+                await expect(readPackage(input)).rejects.toMatchObject({ code: 'CORRUPT' });
+            }
+        }
+    });
+
+    it('reports a File that can no longer be read as any other failure', async () => {
+        const file = new File([zip({ 'index.html': 'one' })], 'course.elpx');
+        file.slice = () => ({ arrayBuffer: () => Promise.reject(new DOMException('Gone', 'NotReadableError')) });
+        await expect(readPackage(file)).rejects.toMatchObject({ code: 'CORRUPT', cause: { name: 'NotReadableError' } });
     });
 });
 

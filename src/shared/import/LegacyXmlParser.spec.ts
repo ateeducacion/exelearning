@@ -2246,6 +2246,149 @@ ${textArea(`${ref}0`, html)}
         });
     });
 
+    describe('content that a project repeats', () => {
+        const long = `<p>${'x'.repeat(100_000)}</p>`;
+
+        const tooMany = expect.objectContaining({
+            name: 'ZipLimitError',
+            details: expect.objectContaining({ kind: 'node-count' }),
+        });
+        const limited = (maxNodes: number) =>
+            new LegacyXmlParser({ log: () => {}, warn: () => {}, error: () => {} }, maxNodes);
+
+        it('refuses activities that take much more than the document', () => {
+            const repeated = (count: number) =>
+                singlePage(freeText('30', long) + '<reference key="30"/>'.repeat(count));
+
+            // Twice, because each project is counted on its own
+            for (const _ of [1, 2]) expect(parser.parse(repeated(19)).pages[0].blocks).toHaveLength(20);
+            expect(() => parser.parse(repeated(20))).toThrow(tooMany);
+        });
+
+        it('refuses activities that repeat the same field', () => {
+            const activity = '<string role="key" value="fields"/><list><reference key="50"/></list>';
+            const activities = `<instance class="exe.engine.freetextidevice.FreeTextIdevice"><dictionary>${activity}</dictionary></instance>`;
+            const xml = singlePage(activities.repeat(50), `<string role="key" value="f"/>${textArea('50', long)}`);
+
+            expect(() => parser.parse(xml)).toThrow(tooMany);
+        });
+
+        const activity = (inner: string) =>
+            `<instance class="exe.engine.freetextidevice.FreeTextIdevice" reference="9"><dictionary>${inner}</dictionary></instance>`;
+        const tags = (count: number) => `<string role="key" value="other"/><list>${'<a/>'.repeat(count)}</list>`;
+        const field = `<instance class="exe.engine.field.TextAreaField" reference="8"><dictionary>${tags(1000)}</dictionary></instance>`;
+        const inside = (count: number): string =>
+            count ? activity(tags(100) + nodeXml(`n${count}`, 'Page', { idevices: inside(count - 1) })) : '';
+        const insideText = (count: number): string =>
+            count
+                ? activity(
+                      `<string role="key" value="content"/><unicode>${tags(100)}${nodeXml(`n${count}`, 'Page', { idevices: insideText(count - 1) })}</unicode>`,
+                  )
+                : '';
+
+        it.each([
+            [
+                'the same activity',
+                2000,
+                [9, 10],
+                (count: number) => singlePage(activity(tags(1000)) + '<reference key="9"/>'.repeat(count - 1)),
+            ],
+            [
+                'the same field',
+                2000,
+                [5, 15],
+                (count: number) =>
+                    singlePage(
+                        activity('<string role="key" value="fields"/><list><reference key="8"/></list>').repeat(count),
+                        `<string role="key" value="f"/>${field}`,
+                    ),
+            ],
+            [
+                'the same comments',
+                2000,
+                [5, 15],
+                (count: number) =>
+                    singlePage(activity('<!-- -->'.repeat(1000)) + '<reference key="9"/>'.repeat(count - 1)),
+            ],
+            [
+                'the same attributes',
+                2000,
+                [5, 15],
+                (count: number) =>
+                    singlePage(
+                        activity(`<a ${Array.from({ length: 1000 }, (_, i) => `a${i}=""`).join(' ')}/>`) +
+                            '<reference key="9"/>'.repeat(count - 1),
+                    ),
+            ],
+            [
+                'the same long text',
+                2000,
+                [5, 15],
+                (count: number) =>
+                    singlePage(activity(`<!--${'x'.repeat(100_000)}-->`) + '<reference key="9"/>'.repeat(count - 1)),
+            ],
+            [
+                'the field around them',
+                2000,
+                [5, 15],
+                (count: number) =>
+                    singlePage(
+                        '<reference key="9"/>'.repeat(count),
+                        `<string role="key" value="f"/><instance class="exe.engine.field.TextAreaField"><dictionary>${activity('')}${tags(1000)}</dictionary></instance>`,
+                    ),
+            ],
+            ['pages inside a text', 12_000, [5, 70], (count: number) => singlePage(insideText(count))],
+        ])('refuses a project that reads too many times %s', (_name, maxNodes, [few, many], project) => {
+            parser = limited(maxNodes);
+
+            for (const _ of [1, 2]) expect(() => parser.parse(project(few))).not.toThrow();
+            expect(() => parser.parse(project(many))).toThrow(tooMany);
+        });
+
+        it('does not count again the pages that are inside an activity', () => {
+            const { pages } = limited(12_000).parse(singlePage(inside(70)));
+
+            expect(pages).toHaveLength(71);
+        });
+
+        it('counts a page or an activity as 25 tags', () => {
+            const xml = singlePage(activity('') + '<reference key="9"/>'.repeat(9));
+
+            expect(limited(275).parse(xml).pages[0].blocks).toHaveLength(10);
+            expect(() => limited(274).parse(xml)).toThrow(tooMany);
+        });
+
+        it.each([
+            ['a page inside another one', 'a'],
+            ['a page next to the main one', null],
+        ])('knows the link path of %s if it has up to 2,000 characters', (_name, parent) => {
+            const knows = (length: number) => {
+                const pages = [
+                    { id: 'a', title: 'a', parent_id: null, position: 0, blocks: [] },
+                    { id: 'b', title: 'b'.repeat(length - 2), parent_id: parent, position: 1, blocks: [] },
+                ];
+                return (parser as any).buildFullPathMap(pages).has(`a:${pages[1].title}`);
+            };
+
+            expect(knows(2000)).toBe(true);
+            expect(knows(2001)).toBe(false);
+        });
+
+        it('leaves out of the link paths a page that is too deep for them', () => {
+            const pages = Array.from({ length: 5 }, (_, i) => ({
+                id: `p${i}`,
+                title: `${i}`.repeat(600),
+                parent_id: i ? `p${i - 1}` : null,
+                position: 0,
+                blocks: [],
+            }));
+            const paths = (parser as any).buildFullPathMap(pages) as Map<string, string>;
+
+            expect([...paths.values()]).toEqual(['p0', 'p1', 'p2']);
+            expect(paths.get(`${'0'.repeat(600)}:${'1'.repeat(600)}`)).toBe('p1');
+        });
+    });
+
     describe('page hierarchy', () => {
         it('keeps nested descendants under their promoted parent when flattening the root', () => {
             const grandGrandChild = nodeXml('5', 'Level 3', { parent: '4' });
@@ -2365,6 +2508,12 @@ ${node}
 
         it('resolves a link to a page whose stored title is percent-encoded', () => {
             expect(linksHtml(linkPage('My%20Page', 'exe-node:Home:My Page'))).toContain('href="exe-node:page-3"');
+        });
+
+        it('resolves a link through a main page that has a colon in its title', () => {
+            const xml = linkPage('Target', 'exe-node:Unit 1: Home:Target').replace('"Home"', '"Unit 1: Home"');
+
+            expect(linksHtml(xml)).toContain('href="exe-node:page-3"');
         });
 
         it('resolves a link whose path cannot be URI-decoded and drops the #auto_top anchor', () => {
@@ -2584,6 +2733,23 @@ ${textArea('31', '<p>teacher note</p>')}
             expect(dev.htmlView).toContain(
                 '<div class="feedback js-feedback js-hidden" style="display: none;"><p>Answer</p></div>',
             );
+        });
+
+        it('leaves the task HTML as it is when it is over the node limit', () => {
+            parser = new LegacyXmlParser({ log: () => {}, warn: () => {}, error: () => {} }, 100);
+            const html = `<div class="pbl-task-description">${'<br/>'.repeat(100)}</div>`;
+            const dev = firstIdevice(singlePage(freeText('30', html, 'Task')));
+
+            expect(dev.htmlView).toContain('<div class="pbl-task-description"><br');
+            expect(dev.properties).not.toHaveProperty('textFeedbackInput');
+        });
+
+        it('limits the parser of the task HTML', () => {
+            const nested = '<a xmlns:n="u">'.repeat(300) + '</a>'.repeat(300);
+            const html = `<div class="pbl-task-description">${nested}</div>`;
+            const dev = firstIdevice(singlePage(freeText('30', html, 'Task')));
+
+            expect(dev.properties).not.toHaveProperty('textFeedbackInput');
         });
 
         it('rebuilds only the description when there is no duration, participants or feedback', () => {
@@ -2908,6 +3074,75 @@ ${textArea('31', '<p>What do you think?</p>')}
             expect(dev.type).toBe('rubric');
             expect(dev.htmlView).toContain('exe-rubrics-strings');
             expect(dev.htmlView).not.toContain('exe-rubrics-DataGame');
+        });
+
+        it('keeps the legacy markup when it is over the node limit', () => {
+            parser = new LegacyXmlParser({ log: () => {}, warn: () => {}, error: () => {} }, 100);
+            const table = '<table class="exe-table"><tr><th>C1</th><td>D1</td></tr></table>';
+            const dev = rubric(table + strings + '<br/>'.repeat(100));
+
+            expect(dev.type).toBe('rubric');
+            expect(dev.htmlView).toContain('exe-rubrics-strings');
+            expect(dev.htmlView).not.toContain('exe-rubrics-DataGame');
+        });
+
+        it('keeps the legacy markup when the parser refuses it', () => {
+            const table = '<table class="exe-table"><tr><th>C1</th><td>D1</td></tr></table>';
+            const dev = rubric(table + strings + '<a xmlns:n="u">'.repeat(300) + '</a>'.repeat(300));
+
+            expect(dev.type).toBe('rubric');
+            expect(dev.htmlView).toContain('exe-rubrics-strings');
+            expect(dev.htmlView).not.toContain('exe-rubrics-DataGame');
+        });
+
+        it('keeps the legacy markup when a cell has more than 100 fields', () => {
+            const table = (count: number) =>
+                `<table class="exe-table"><tr><th>C1</th><td>D1${'<input/>'.repeat(count)}</td></tr></table>${strings}`;
+
+            expect(rubric(table(100)).htmlView).toContain('exe-rubrics-DataGame');
+            expect(rubric(table(101)).htmlView).not.toContain('exe-rubrics-DataGame');
+        });
+
+        it('keeps the legacy markup once all that the project has parsed is over the node limit', () => {
+            parser = new LegacyXmlParser({ log: () => {}, warn: () => {}, error: () => {} }, 1000);
+            const html = `<table class="exe-table"><tr><th>C1</th><td>D1</td></tr></table>${strings}${'<br/>'.repeat(300)}`;
+            const parsed = () =>
+                Array.from({ length: 5 }, () => (parser as any).normalizeLegacyRubricHtml(html)).filter(result =>
+                    result.includes('exe-rubrics-DataGame'),
+                ).length;
+
+            expect(parsed()).toBe(3);
+            parser.parse(pkg(''));
+            expect(parsed()).toBe(3);
+        });
+
+        it.each([
+            [200, 10],
+            [50, 20],
+        ])('keeps the legacy markup when a table of %i cells has more than %i columns', (rows, columns) => {
+            const table = (count: number) =>
+                `<table class="exe-table"><thead><tr><th></th>${'<th>L</th>'.repeat(count)}</tr></thead>` +
+                `<tbody>${'<tr><th>C</th><td>D</td></tr>'.repeat(rows)}</tbody></table>${strings}`;
+
+            expect(rubric(table(columns)).htmlView).toContain('exe-rubrics-DataGame');
+            expect(rubric(table(columns + 1)).htmlView).toContain('<table class="exe-table">');
+            expect(rubric(table(columns + 1)).htmlView).not.toContain('exe-rubrics-DataGame');
+        });
+
+        it('keeps the legacy markup when the table has a row inside another one', () => {
+            const row = '<tr><th>C1</th><td>D1<tr><th>C2</th><td>D2</td></tr></td></tr>';
+            const dev = rubric(`<table class="exe-table"><tbody>${row}</tbody></table>${strings}`);
+
+            expect(dev.htmlView).toContain(row);
+            expect(dev.htmlView).not.toContain('exe-rubrics-DataGame');
+        });
+
+        it('reads each text of the list once', () => {
+            const table = '<table class="exe-table"><tr><th>C1</th><td>D1</td></tr></table>';
+            const texts =
+                '<ul class="exe-rubric-strings"><li class="a">One<li class="b">Two</li></li><li class="c">Three</li></ul>';
+
+            expect(payload(rubric(table + texts).htmlView).i18n).toEqual({ a: 'OneTwo', c: 'Three' });
         });
 
         it('keeps the legacy markup when the rubric table has no usable rows', () => {

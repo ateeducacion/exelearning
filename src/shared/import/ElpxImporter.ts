@@ -58,8 +58,14 @@ import {
     entrySizeError,
     totalSizeError,
     entryCountError,
+    countNodes,
+    nodeCountError,
+    assertWithinNodeLimit,
+    firstTagName,
+    limitParser,
 } from './importPolicy';
 import type { ZipDecompressionLimits, ArchiveInspection, ArchiveEntryInfo } from './importPolicy';
+import { safeUnzipSync } from '../../utils/safe-unzip';
 
 import { LegacyXmlParser } from './LegacyXmlParser';
 import { generateId } from '../ids';
@@ -67,22 +73,8 @@ import type { LegacyParseResult, LegacyPage, LegacyBlock, LegacyIdevice, LegacyM
 import { generateOdeId } from '../export/utils/odeId';
 
 /**
- * Decompression safety limits (ZIP-bomb / DoS protection).
- *
- * DEFLATE achieves ratios near 1000:1 on repetitive data, so a tiny upload can
- * expand to tens of GB and OOM the shared server. `fflate.unzipSync` returns
- * every entry fully decompressed in memory, so we MUST refuse oversized entries
- * BEFORE they are inflated.
- *
- * fflate exposes each entry's `originalSize` (the uncompressed size recorded in
- * the ZIP central directory) to the `filter` callback, and that callback runs
- * *before* the entry is decompressed. We use it to enforce three independent
- * caps and abort by throwing — guaranteeing we never inflate beyond the cap.
- *
- * The limits, their default (conservative) values, the structured
- * {@link ZipLimitError}, and the runtime-specific policies live in
- * `./importPolicy` — the single source of truth shared with the browser import
- * adapter and the ELPX export warning. They are re-exported here for backwards
+ * The limits, {@link ZipLimitError} and the policy of each runtime live in `./importPolicy`, and
+ * {@link safeUnzipSync} enforces those of the ZIP. They are re-exported here for backwards
  * compatibility with existing importers of `./ElpxImporter`.
  */
 export {
@@ -94,7 +86,7 @@ export type { ZipDecompressionLimits, ArchiveInspection, ArchiveEntryInfo } from
 /**
  * Inspect a ZIP archive's central directory WITHOUT inflating any entry.
  *
- * fflate's `filter` callback receives each entry's declared `originalSize` and
+ * fflate's `filter` callback receives each entry's declared sizes and
  * runs before decompression; returning `false` for every entry visits all the
  * central-directory metadata while inflating nothing. This is the preflight
  * used to decide whether an import is within the applicable limits (and whether
@@ -111,8 +103,9 @@ export function inspectZipArchive(buffer: Uint8Array, _label = 'ELP/ELPX archive
     let largestEntry: ArchiveEntryInfo | null = null;
 
     fflate.unzipSync(buffer, {
-        filter: (file: { name: string; originalSize: number }) => {
-            const size = file.originalSize;
+        filter: file => {
+            // Same size as safeUnzipSync counts.
+            const size = file.compression ? file.originalSize : file.size;
             const entry: ArchiveEntryInfo = { name: file.name, size };
             entries.push(entry);
             totalBytes += size;
@@ -140,6 +133,8 @@ export class ElpxImporter {
     private zipLimits: ZipDecompressionLimits;
     /** Activities whose asset references the package could not satisfy (#2223). */
     private unresolvedAssets: UnresolvedAssetRef[] = [];
+    /** Tags and attributes of the HTML that this project has parsed. */
+    private htmlNodes = 0;
     /** Activities whose persisted jsonProperties could not be parsed (#2190). */
     private malformedProperties: MalformedPropertiesRef[] = [];
     /** Activities whose damaged jsonProperties were repaired on import (#2611). */
@@ -166,63 +161,9 @@ export class ElpxImporter {
         this.zipLimits = validateZipLimits({ ...DEFAULT_ZIP_LIMITS, ...zipLimits });
     }
 
-    /**
-     * Decompress a ZIP buffer with hard limits enforced BEFORE inflation.
-     *
-     * fflate's `filter` callback receives each entry's `originalSize` (read from
-     * the ZIP central directory) and runs before that entry is decompressed.
-     * We use it to reject the archive the moment a per-entry, cumulative, or
-     * entry-count cap would be exceeded, throwing {@link ZipLimitError}. This
-     * guarantees the offending bytes are never materialised in memory, so a
-     * zip bomb cannot OOM the process.
-     *
-     * KNOWN LIMITATION (intentional, documented): `originalSize` is the
-     * *declared* uncompressed size in the central directory, i.e. it is
-     * attacker-controlled metadata, not a measured value. A crafted archive can
-     * understate `originalSize` so an entry passes the pre-inflation filter and
-     * then inflates to more bytes than declared. fflate decompresses
-     * synchronously and does not stream/abort mid-inflation through this filter,
-     * so we cannot enforce the cap against the *actual* inflated length here. We
-     * accept this trade-off: the declared-size check stops the common
-     * over-declared zip bomb cheaply and without inflation, and a single
-     * entry's actual overrun is bounded in practice by available memory; full
-     * defence would require a streaming inflater that aborts on byte count.
-     * `maxEntryBytes` therefore caps *declared* per-entry size, not guaranteed
-     * inflated size.
-     *
-     * @param buffer - Raw ZIP bytes
-     * @param label - Human-readable archive label for error messages
-     * @returns Map of entry path -> decompressed bytes
-     */
+    /** Decompress a ZIP buffer with the limits of this importer enforced BEFORE inflation. */
     private safeUnzip(buffer: Uint8Array, label: string): Record<string, Uint8Array> {
-        const { maxTotalBytes, maxEntryBytes, maxEntries } = this.zipLimits;
-        let cumulativeBytes = 0;
-        let entryCount = 0;
-
-        return fflate.unzipSync(buffer, {
-            filter: (file: { name: string; originalSize: number }) => {
-                entryCount++;
-                if (entryCount > maxEntries) {
-                    throw entryCountError(label, entryCount, maxEntries);
-                }
-
-                // NOTE: `originalSize` is the attacker-declared uncompressed
-                // size from the central directory, not a measured value (see the
-                // KNOWN LIMITATION in this method's doc comment). It is checked
-                // before inflation as a cheap zip-bomb guard.
-                const entrySize = file.originalSize;
-                if (entrySize > maxEntryBytes) {
-                    throw entrySizeError(label, file.name, entrySize, maxEntryBytes);
-                }
-
-                cumulativeBytes += entrySize;
-                if (cumulativeBytes > maxTotalBytes) {
-                    throw totalSizeError(label, cumulativeBytes, maxTotalBytes);
-                }
-
-                return true;
-            },
-        });
+        return safeUnzipSync(buffer, { label, limits: this.zipLimits });
     }
 
     /**
@@ -263,19 +204,37 @@ export class ElpxImporter {
     // =========================================================================
 
     /**
-     * Get all elements by tag name (compatible with @xmldom/xmldom)
+     * Get the elements by tag name that are not inside another one of them, so that what each of
+     * them holds is read once. No known project has one inside another.
      */
     private getElements(parent: Document | Element, tagName: string): Element[] {
-        const elements = parent.getElementsByTagName(tagName);
-        return Array.from(elements) as Element[];
+        const elements: Element[] = [];
+        const pending: (Node | null)[] = [parent.firstChild];
+        while (pending.length > 0) {
+            const node = pending.pop();
+            if (!node) continue;
+            pending.push(node.nextSibling);
+            if ((node as Element).tagName === tagName) elements.push(node as Element);
+            else pending.push(node.firstChild);
+        }
+        return elements;
     }
 
     /**
      * Get first element by tag name (compatible with @xmldom/xmldom)
      */
     private getElement(parent: Document | Element, tagName: string): Element | null {
-        const elements = parent.getElementsByTagName(tagName);
-        return (elements[0] as Element) || null;
+        let node: Node | null = parent.firstChild;
+        while (node) {
+            if ((node as Element).tagName === tagName) return node as Element;
+            let next: Node | null = node.firstChild;
+            while (!next && node && node !== parent) {
+                next = node.nextSibling;
+                node = node.parentNode;
+            }
+            node = next;
+        }
+        return null;
     }
 
     /**
@@ -342,7 +301,7 @@ export class ElpxImporter {
      * @returns Import statistics
      */
     async importFromBuffer(buffer: Uint8Array, options: ElpxImportOptions = {}): Promise<ElpxImportResult> {
-        const { clearExisting = true, parentId = null, onProgress = null } = options;
+        const { onProgress = null } = options;
 
         if (onProgress) {
             this.onProgress = onProgress;
@@ -420,38 +379,7 @@ export class ElpxImporter {
             );
         }
 
-        const contentXml = new TextDecoder().decode(contentFile);
-
-        // Parse XML
-        const parser = new DOMParser();
-        const xmlDoc = parser.parseFromString(contentXml, 'text/xml');
-
-        // Check for parsing errors
-        const parseError = xmlDoc.getElementsByTagName('parsererror')[0];
-        if (parseError) {
-            throw new Error(`XML parsing error: ${parseError.textContent}`);
-        }
-
-        // Check if it's Python pickle format (legacy)
-        const rootElement = xmlDoc.documentElement?.tagName;
-        if (rootElement === 'instance' || rootElement === 'dictionary') {
-            this.logger.log('[ElpxImporter] Legacy Python pickle format detected');
-            // Use LegacyXmlParser to parse and import
-            const legacyParser = new LegacyXmlParser(this.logger);
-            const parsedData = legacyParser.parse(contentXml);
-            const stats = await this.importLegacyStructure(parsedData, workingZip, { clearExisting, parentId });
-            // Note: detailed stats already logged in importLegacyStructure
-            return stats;
-        }
-
-        // Extract and import structure (modern format)
-        const stats = await this.importStructure(xmlDoc as unknown as Document, workingZip, {
-            clearExisting,
-            parentId,
-        });
-
-        // Note: detailed stats already logged in importStructure
-        return stats;
+        return this.importContents(contentFile, workingZip, options);
     }
 
     /**
@@ -464,7 +392,7 @@ export class ElpxImporter {
         zipContents: Record<string, Uint8Array>,
         options: ElpxImportOptions = {},
     ): Promise<ElpxImportResult> {
-        const { clearExisting = true, parentId = null, onProgress = null } = options;
+        const { onProgress = null } = options;
 
         if (onProgress) {
             this.onProgress = onProgress;
@@ -519,10 +447,35 @@ export class ElpxImporter {
             );
         }
 
+        return this.importContents(contentFile, zipContents, options);
+    }
+
+    /**
+     * Import the document of a package whose files are already extracted
+     */
+    private async importContents(
+        contentFile: Uint8Array,
+        zip: Record<string, Uint8Array>,
+        options: ElpxImportOptions,
+    ): Promise<ElpxImportResult> {
         const contentXml = new TextDecoder().decode(contentFile);
+        this.htmlNodes = 0;
+
+        // Check if it's Python pickle format (legacy), whose parser counts and builds its own tree
+        const rootElement = firstTagName(contentXml);
+        if (rootElement === 'instance' || rootElement === 'dictionary') {
+            this.logger.log('[ElpxImporter] Legacy Python pickle format detected');
+            // Use LegacyXmlParser to parse and import
+            const legacyParser = new LegacyXmlParser(this.logger, this.zipLimits.maxNodes);
+            const parsedData = legacyParser.parse(contentXml);
+            await options.beforeImport?.();
+            // Note: detailed stats already logged in importLegacyStructure
+            return this.importLegacyStructure(parsedData, zip, options);
+        }
 
         // Parse XML
-        const parser = new DOMParser();
+        assertWithinNodeLimit('Project content', contentXml, 'text/xml', this.zipLimits.maxNodes);
+        const parser = limitParser(new DOMParser());
         const xmlDoc = parser.parseFromString(contentXml, 'text/xml');
 
         // Check for parsing errors
@@ -531,26 +484,18 @@ export class ElpxImporter {
             throw new Error(`XML parsing error: ${parseError.textContent}`);
         }
 
-        // Check if it's Python pickle format (legacy)
-        const rootElement = xmlDoc.documentElement?.tagName;
-        if (rootElement === 'instance' || rootElement === 'dictionary') {
-            this.logger.log('[ElpxImporter] Legacy Python pickle format detected');
-            // Use LegacyXmlParser to parse and import
-            const legacyParser = new LegacyXmlParser(this.logger);
-            const parsedData = legacyParser.parse(contentXml);
-            const stats = await this.importLegacyStructure(parsedData, zipContents, { clearExisting, parentId });
-            // Note: detailed stats already logged in importLegacyStructure
-            return stats;
+        // Each value in the settings of an activity takes memory too. Real projects have up to 20,000
+        let values = 0;
+        for (const settings of this.getElements(xmlDoc as unknown as Document, 'jsonProperties')) {
+            for (const char of settings.textContent ?? '') if (char === ',' || char === '[' || char === '{') values++;
         }
+        if (values > this.zipLimits.maxNodes) throw nodeCountError('Project content', this.zipLimits.maxNodes);
+
+        await options.beforeImport?.();
 
         // Extract and import structure (modern format)
-        const stats = await this.importStructure(xmlDoc as unknown as Document, zipContents, {
-            clearExisting,
-            parentId,
-        });
-
         // Note: detailed stats already logged in importStructure
-        return stats;
+        return this.importStructure(xmlDoc as unknown as Document, zip, options);
     }
 
     /**
@@ -608,21 +553,22 @@ export class ElpxImporter {
             }
         }
 
-        // Filter to only root-level pages
+        // Separate the root-level pages from those of each parent
         const rootNavStructures: Element[] = [];
+        const childNavStructures = new Map<string, Element[]>();
         for (const navNode of odeNavStructures) {
             const navParentId = this.getParentPageId(navNode);
             if (!navParentId || navParentId === '' || navParentId === 'null') {
                 rootNavStructures.push(navNode);
+            } else if (childNavStructures.has(navParentId)) {
+                childNavStructures.get(navParentId)?.push(navNode);
+            } else {
+                childNavStructures.set(navParentId, [navNode]);
             }
         }
 
         // Sort root pages by order
-        rootNavStructures.sort((a, b) => {
-            const orderA = this.getNavOrder(a);
-            const orderB = this.getNavOrder(b);
-            return orderA - orderB;
-        });
+        this.sortByOrder(rootNavStructures, node => this.getNavOrder(node));
 
         this.logger.log('[ElpxImporter] Root-level pages to import:', rootNavStructures.length);
 
@@ -668,7 +614,7 @@ export class ElpxImporter {
         this.buildFlatPageList(
             rootNavStructures,
             zip,
-            odeNavStructures,
+            childNavStructures,
             pageStructures,
             parentId,
             orderOffset,
@@ -720,6 +666,7 @@ export class ElpxImporter {
 
                 // Create Y types and add to document inside the transaction
                 this.logger.log('[ElpxImporter] Creating', pageStructures.length, 'page structures...');
+                const pageYMaps: Y.Map<unknown>[] = [];
                 for (let i = 0; i < pageStructures.length; i++) {
                     const pageData = pageStructures[i];
                     this.logger.log(
@@ -728,10 +675,12 @@ export class ElpxImporter {
 
                     const pageYMap = this.createPageYMap(pageData, stats);
                     if (pageYMap) {
-                        navigation.push([pageYMap]);
+                        pageYMaps.push(pageYMap);
                         stats.pages++;
                     }
                 }
+                // All at once: one by one, each goes through those before it
+                navigation.push(pageYMaps);
                 this.logger.log('[ElpxImporter] All pages created');
             }, this.ydoc.clientID);
             this.logger.log('[ElpxImporter] Transaction completed successfully');
@@ -838,6 +787,7 @@ export class ElpxImporter {
 
                 // Create Y types and add to document inside the transaction
                 this.logger.log('[ElpxImporter] Creating', pageStructures.length, 'page structures...');
+                const pageYMaps: Y.Map<unknown>[] = [];
                 for (let i = 0; i < pageStructures.length; i++) {
                     const pageData = pageStructures[i];
                     this.logger.log(
@@ -846,10 +796,12 @@ export class ElpxImporter {
 
                     const pageYMap = this.createPageYMap(pageData, stats);
                     if (pageYMap) {
-                        navigation.push([pageYMap]);
+                        pageYMaps.push(pageYMap);
                         stats.pages++;
                     }
                 }
+                // All at once: one by one, each goes through those before it
+                navigation.push(pageYMaps);
                 this.logger.log('[ElpxImporter] All legacy pages created');
             }, this.ydoc.clientID);
             this.logger.log('[ElpxImporter] Legacy transaction completed successfully');
@@ -1129,9 +1081,17 @@ export class ElpxImporter {
 
     private extractScrambledListProperties(htmlView: string): Record<string, unknown> | null {
         if (!htmlView?.includes('exe-sortableList')) return null;
+        this.htmlNodes += countNodes(htmlView, 'text/html', this.zipLimits.maxNodes - this.htmlNodes);
+        if (this.htmlNodes > this.zipLimits.maxNodes) return null;
 
-        const doc = new DOMParser().parseFromString(`<div>${htmlView}</div>`, 'text/html');
-        const activity = this.getFirstElementByClass(doc as unknown as Document, 'exe-sortableList');
+        let doc: Document;
+        try {
+            const parser = limitParser(new DOMParser());
+            doc = parser.parseFromString(`<div>${htmlView}</div>`, 'text/html') as unknown as Document;
+        } catch {
+            return null;
+        }
+        const activity = this.getFirstElementByClass(doc, 'exe-sortableList');
         if (!activity) return null;
 
         const optionsList =
@@ -1171,7 +1131,8 @@ export class ElpxImporter {
     }
 
     private getElementsByClass(parent: Document | Element, className: string): Element[] {
-        return this.getElements(parent, '*').filter(element => this.elementHasClass(element, className));
+        const elements = Array.from(parent.getElementsByTagName('*'));
+        return elements.filter(element => this.elementHasClass(element, className));
     }
 
     private elementHasClass(element: Element, className: string): boolean {
@@ -1351,7 +1312,7 @@ export class ElpxImporter {
     private buildFlatPageList(
         navNodes: Element[],
         zip: Record<string, Uint8Array>,
-        allNavStructures: Element[],
+        childNavStructures: Map<string, Element[]>,
         flatList: PageData[],
         parentId: string | null,
         orderOffset: number,
@@ -1383,22 +1344,17 @@ export class ElpxImporter {
                 flatList.push(pageData);
                 siblingOrder++;
 
-                // Find child pages using ORIGINAL XML ID
-                const childNavNodes: Element[] = [];
-                for (const childNav of allNavStructures) {
-                    const childXmlParentId = this.getParentPageId(childNav);
-                    if (childXmlParentId === originalPageId) {
-                        childNavNodes.push(childNav);
-                    }
-                }
+                // Find child pages using ORIGINAL XML ID, and take them out: another page can have the same one
+                const childNavNodes = childNavStructures.get(originalPageId ?? '') ?? [];
+                childNavStructures.delete(originalPageId ?? '');
 
                 // Sort children by order and recursively add them
-                childNavNodes.sort((a, b) => this.getNavOrder(a) - this.getNavOrder(b));
+                this.sortByOrder(childNavNodes, node => this.getNavOrder(node));
                 if (childNavNodes.length > 0) {
                     this.buildFlatPageList(
                         childNavNodes,
                         zip,
-                        allNavStructures,
+                        childNavStructures,
                         flatList,
                         newPageId,
                         0,
@@ -1441,9 +1397,7 @@ export class ElpxImporter {
 
         // Extract blocks (odePagStructures)
         const pagStructures = this.findPagStructures(navNode);
-        const sortedPagStructures = Array.from(pagStructures).sort((a, b) => {
-            return this.getPagOrder(a) - this.getPagOrder(b);
-        });
+        const sortedPagStructures = this.sortByOrder(pagStructures, node => this.getPagOrder(node));
 
         for (const pagNode of sortedPagStructures) {
             const blockData = this.buildBlockData(pagNode, zip, usedIds);
@@ -1484,9 +1438,7 @@ export class ElpxImporter {
 
         // Extract components (odeComponents)
         const odeComponents = this.findOdeComponents(pagNode);
-        const sortedComponents = Array.from(odeComponents).sort((a, b) => {
-            return this.getComponentOrder(a) - this.getComponentOrder(b);
-        });
+        const sortedComponents = this.sortByOrder(odeComponents, node => this.getComponentOrder(node));
 
         for (const compNode of sortedComponents) {
             const compData = this.buildComponentData(compNode, zip, usedIds);
@@ -2163,6 +2115,12 @@ export class ElpxImporter {
         if (orderEl) return parseInt(orderEl.textContent || '0', 10) || 0;
 
         return 0;
+    }
+
+    /** Sort elements by their order, which is read once for each because it can go through all that it holds. */
+    private sortByOrder(elements: Element[], getOrder: (element: Element) => number): Element[] {
+        const orders = new Map(elements.map(element => [element, getOrder(element)]));
+        return elements.sort((a, b) => orders.get(a)! - orders.get(b)!);
     }
 
     /**

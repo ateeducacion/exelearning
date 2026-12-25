@@ -18,6 +18,14 @@
  */
 
 import { DOMParser } from '@xmldom/xmldom';
+import {
+    DEFAULT_ZIP_LIMITS,
+    PART_WEIGHT,
+    assertWithinNodeLimit,
+    countNodes,
+    limitParser,
+    nodeCountError,
+} from './importPolicy';
 import type { Logger } from './interfaces';
 import { defaultLogger, FEEDBACK_TRANSLATIONS } from './interfaces';
 import { LegacyHandlerRegistry } from './legacy-handlers';
@@ -101,6 +109,9 @@ export interface LegacyParseResult {
     pages: LegacyPage[];
 }
 
+/** The longest path of a page in real projects has 919 characters. */
+const MAX_PATH_LENGTH = 2000;
+
 /**
  * LegacyXmlParser class
  * Parses legacy .elp files (contentv3.xml) and converts to modern format
@@ -116,7 +127,11 @@ export class LegacyXmlParser {
      */
     private instanceByReferenceMap: Map<string, Element> = new Map();
     private projectLanguage: string = '';
+    private activitiesLength = 0;
+    private nodesRead = 0;
+    private htmlNodes = 0;
     private logger: Logger;
+    private maxNodes: number;
 
     /**
      * LEGACY ICON TO THEME ICON MAPPING CONVENTION
@@ -319,8 +334,9 @@ export class LegacyXmlParser {
         },
     };
 
-    constructor(logger: Logger = defaultLogger) {
+    constructor(logger: Logger = defaultLogger, maxNodes: number = DEFAULT_ZIP_LIMITS.maxNodes) {
         this.logger = logger;
+        this.maxNodes = maxNodes;
     }
 
     /**
@@ -415,10 +431,14 @@ export class LegacyXmlParser {
 
         // Preprocess XML to fix encoding issues from eXe 2.x
         this.xmlContent = this.preprocessLegacyXml(xmlContent);
+        this.activitiesLength = 0;
+        this.nodesRead = 0;
+        this.htmlNodes = 0;
+        assertWithinNodeLimit('Project content', this.xmlContent, 'text/xml', this.maxNodes);
 
         // Parse XML using @xmldom/xmldom (works in both Node.js and browser)
         // @xmldom/xmldom >=0.9 throws ParseError directly for fatal errors (e.g. unclosed tags)
-        const parser = new DOMParser();
+        const parser = limitParser(new DOMParser());
         try {
             this.xmlDoc = parser.parseFromString(this.xmlContent, 'text/xml') as unknown as Document;
         } catch (e) {
@@ -448,6 +468,10 @@ export class LegacyXmlParser {
 
         // Build page hierarchy
         const pages = this.buildPageHierarchy(nodes);
+
+        // Real projects have at least 177 tags for each page or activity, but a reference is enough to repeat one
+        const parts = pages.reduce((total, page) => total + 1 + page.blocks.length, 0);
+        if (parts * PART_WEIGHT > this.maxNodes) throw nodeCountError('Project content', this.maxNodes);
 
         // Convert internal links (exe-node: path-based to ID-based)
         const fullPathMap = this.buildFullPathMap(pages);
@@ -521,13 +545,41 @@ export class LegacyXmlParser {
     /**
      * Resolve a `<reference key="..."/>` placeholder to its target `instance` element.
      *
-     * O(1) replacement for the former
-     * `getElementsByAttribute(this.xmlDoc, 'instance', 'reference', refKey)[0]` scans.
+     * It is looked up in {@link instanceByReferenceMap}, and counted (see {@link countContent}).
      * Returns `undefined` when no matching instance exists, mirroring the previous
      * `[0]`-on-empty-array behavior so callers' missing-reference handling is unchanged.
      */
     private getInstanceByReference(refKey: string): Element | undefined {
-        return this.instanceByReferenceMap.get(refKey);
+        const instance = this.instanceByReferenceMap.get(refKey);
+        if (instance) this.countContent(instance);
+        return instance;
+    }
+
+    /**
+     * Count what an activity or a field holds before reading it, because a project can refer to the same one many times.
+     * A page that is inside is not read with them. A text is read with all that it holds.
+     */
+    private countContent(instance: Element): void {
+        const pending: [Node | null, boolean][] = [[instance.firstChild, false]];
+        while (pending.length > 0) {
+            const [node, inText] = pending.pop()!;
+            if (!node) continue;
+            pending.push([node.nextSibling, inText]);
+            this.nodesRead += 1 + (node.nodeValue?.length ?? 0) / 100;
+            if (node.nodeType !== 1) continue;
+            const { tagName, attributes, firstChild } = node as Element;
+            for (let i = 0; i < attributes.length; i++) this.nodesRead += 1 + attributes[i].value.length / 100;
+            const isText = inText || tagName === 'string' || tagName === 'unicode';
+            const isPage = (node as Element).getAttribute('class') === 'exe.engine.node.Node';
+            if (isText || !isPage) pending.push([firstChild, isText]);
+        }
+        if (this.nodesRead > 5 * this.maxNodes) throw nodeCountError('Project content', this.maxNodes);
+    }
+
+    /** Whether this HTML can be parsed: the limit is for all that the project has parsed. */
+    private canParseHtml(html: string): boolean {
+        this.htmlNodes += countNodes(html, 'text/html', this.maxNodes - this.htmlNodes);
+        return this.htmlNodes <= this.maxNodes;
     }
 
     /**
@@ -977,15 +1029,18 @@ export class LegacyXmlParser {
         // Second pass: build full paths
         for (const page of pages) {
             const pathParts = [page.title];
+            let length = page.title.length;
             let currentParentId = page.parent_id;
 
-            while (currentParentId && pageIdMap.has(currentParentId)) {
+            while (currentParentId && pageIdMap.has(currentParentId) && length <= MAX_PATH_LENGTH) {
                 const parent = pageIdMap.get(currentParentId)!;
-                pathParts.unshift(parent.name);
+                pathParts.push(parent.name);
+                length += parent.name.length + 1;
                 currentParentId = parent.parent_id;
             }
+            if (length > MAX_PATH_LENGTH) continue;
 
-            const fullPath = pathParts.join(':');
+            const fullPath = pathParts.reverse().join(':');
             fullPathMap.set(fullPath, page.id);
 
             try {
@@ -1006,7 +1061,7 @@ export class LegacyXmlParser {
 
             for (const promoted of promotedChildren) {
                 const pathWithRoot = `${rootTitle}:${promoted.title}`;
-                if (!fullPathMap.has(pathWithRoot)) {
+                if (pathWithRoot.length <= MAX_PATH_LENGTH && !fullPathMap.has(pathWithRoot)) {
                     fullPathMap.set(pathWithRoot, promoted.id);
                     this.logger.log(`[LegacyXmlParser] Added root-prefixed path: ${pathWithRoot}`);
                 }
@@ -1274,6 +1329,7 @@ export class LegacyXmlParser {
 
         for (const child of directChildren) {
             if (child.tagName === 'instance') {
+                this.countContent(child);
                 instancesToProcess.push(child);
             } else if (child.tagName === 'reference') {
                 const refKey = child.getAttribute('key');
@@ -1478,6 +1534,7 @@ export class LegacyXmlParser {
                 if (!idevice.htmlView && className.includes('FreeTextIdevice')) {
                     const parentTextArea = this.findParentTextAreaField(inst);
                     if (parentTextArea) {
+                        this.countContent(parentTextArea);
                         idevice.htmlView = this.extractTextFieldContent(parentTextArea);
                         if (idevice.htmlView) {
                             this.logger.log(`[LegacyXmlParser] FreeTextIdevice content from parent TextAreaField`);
@@ -1608,6 +1665,13 @@ export class LegacyXmlParser {
             }
 
             idevices.push(idevice);
+
+            // References can repeat an activity or a field. In real projects, all the activities
+            // together take less than the document.
+            this.activitiesLength += JSON.stringify(idevice).length;
+            if (this.activitiesLength > 10 * this.xmlContent.length + 1_000_000) {
+                throw nodeCountError('Project content', this.maxNodes);
+            }
         }
 
         this.logger.log(`[LegacyXmlParser] Extracted ${idevices.length} iDevices with titles`);
@@ -1622,12 +1686,18 @@ export class LegacyXmlParser {
         if (!htmlView) return '';
 
         const normalizedLegacyClasses = htmlView.replace(/exe-rubric([^s])/g, 'exe-rubrics$1');
+        if (!this.canParseHtml(normalizedLegacyClasses)) return normalizedLegacyClasses;
 
-        const parser = new DOMParser();
-        const htmlDoc = parser.parseFromString(
-            `<div>${normalizedLegacyClasses}</div>`,
-            'text/html',
-        ) as unknown as Document;
+        let htmlDoc: Document;
+        try {
+            const parser = limitParser(new DOMParser());
+            htmlDoc = parser.parseFromString(
+                `<div>${normalizedLegacyClasses}</div>`,
+                'text/html',
+            ) as unknown as Document;
+        } catch {
+            return normalizedLegacyClasses;
+        }
         const root = htmlDoc.documentElement;
         if (!root) return normalizedLegacyClasses;
 
@@ -1696,7 +1766,7 @@ export class LegacyXmlParser {
         const stringsMap: Record<string, string> = {};
         if (!stringsEl) return stringsMap;
 
-        const items = this.getElementsByTagName(stringsEl, 'li');
+        const items = Array.from(stringsEl.childNodes).filter(node => node.nodeName === 'li') as Element[];
         for (const item of items) {
             const key = (item.getAttribute('class') || '').trim();
             const value = (item.textContent || '').trim();
@@ -1751,6 +1821,9 @@ export class LegacyXmlParser {
             bodyRows = firstHeaderRow ? allRows.filter(row => row !== firstHeaderRow) : allRows;
         }
 
+        // The text of a row that is inside another one would be written for both
+        if (bodyRows.some(row => this.getElementsByTagName(row, 'tr').length > 0)) return null;
+
         for (const row of bodyRows) {
             const cells = Array.from(row.childNodes).filter(n => n.nodeType === 1) as Element[];
             if (cells.length < 2) continue;
@@ -1762,6 +1835,8 @@ export class LegacyXmlParser {
                 const clonedCell = cells[i].cloneNode(true) as Element;
 
                 const inputs = this.getElementsByTagName(clonedCell, 'input');
+                // Taking each one out numbers the others again
+                if (inputs.length > 100) return null;
                 for (const input of inputs) {
                     input.parentNode?.removeChild(input);
                 }
@@ -1797,6 +1872,10 @@ export class LegacyXmlParser {
             }
             for (let i = 0; i < maxCols; i++) scores.push('');
         }
+
+        // Each row is written with all the columns. Real tables have a cell in almost all of them.
+        const cells = descriptions.reduce((total, row) => total + row.length, 0);
+        if (scores.length * descriptions.length > Math.max(1000, 10 * cells)) return null;
 
         const rubricData: Record<string, unknown> = {
             title,
@@ -1996,11 +2075,11 @@ export class LegacyXmlParser {
      * Extract PBL Task metadata from HTML content
      */
     private extractPblTaskMetadata(htmlView: string): Record<string, unknown> | null {
-        if (!htmlView) return null;
+        if (!htmlView || !this.canParseHtml(htmlView)) return null;
 
         try {
             // Parse HTML using @xmldom/xmldom (environment agnostic)
-            const parser = new DOMParser();
+            const parser = limitParser(new DOMParser());
             const htmlDoc = parser.parseFromString(`<div>${htmlView}</div>`, 'text/html') as unknown as Document;
             const tempDiv = htmlDoc.documentElement;
 
@@ -2318,10 +2397,10 @@ export class LegacyXmlParser {
      * Try to extract content from any TextField-like instance
      */
     private extractAnyTextFieldContent(dict: Element): string {
-        const instances = this.getElementsByTagName(dict, 'instance');
+        const children = Array.from(dict.childNodes).filter(n => n.nodeType === 1) as Element[];
 
-        for (const inst of instances) {
-            if (inst.parentNode !== dict) continue;
+        for (const inst of children) {
+            if (inst.tagName !== 'instance') continue;
 
             const className = inst.getAttribute('class') || '';
             if (className.toLowerCase().includes('field') || className.toLowerCase().includes('text')) {

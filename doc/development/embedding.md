@@ -203,8 +203,8 @@ automatically. Older bridges without `CONFIRM_SAVE` only report dirty events.
 
 ### Local ELPX reader
 
-A host that already has the complete ELPX in memory can import
-`app/embedding/package-reader.min.js`. It exports `readPackage(buffer)`,
+A host that has the complete ELPX in the browser can import
+`app/embedding/package-reader.min.js`. It exports `readPackage(archive)`,
 `PREVIEW_SANDBOX` and `renderPackage(frame, input, options)`. Give the frame
 the sandbox before mounting it. Pass the decoded `entries`, the validated
 `indexEntry`, original `bytes` and `filename` as input. The host supplies
@@ -260,6 +260,14 @@ packaged file. The host can still download the original
 ELPX or pass it to the editor. Budget for both the original and expanded
 data. Published content can continue using HTTP and range requests
 without this module.
+
+`readPackage` takes a `Blob` or an `ArrayBuffer`. Prefer the `Blob`, for
+example `await response.blob()`: audio and video stored without
+compression, as the editor exports them, are then parts of it and take no
+memory of their own. Compressed media is still expanded when the package
+opens, so a damaged file is reported at once. A `File` picked by the user can
+change or be on a drive that is removed. The reader copies its stored media,
+one file at a time, and the course does not depend on it after opening.
 Rebuild the distributed file with `bun scripts/build-package-reader.ts`
 after changing its source, preview helpers or fflate.
 

@@ -65,7 +65,10 @@ Omeka to update its save code.
 
 ### Negative
 
-The local reader retains the compressed input and decoded entries.
+The local reader retains the compressed input and decoded entries. Audio
+and video stored without compression are parts of the input `Blob`, not
+copies. The reader finds them with its own reading of the ZIP directory,
+because fflate does not report where an entry is.
 Use existing HTTP routes for published media.
 
 ### Neutral

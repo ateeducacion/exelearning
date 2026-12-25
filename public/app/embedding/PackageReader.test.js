@@ -1,4 +1,4 @@
-import { zipSync } from 'fflate';
+import { Zip, ZipDeflate, ZipPassThrough, zipSync } from 'fflate';
 import { DEFAULT_LIMITS, PREVIEW_SANDBOX, readPackage, renderPackage, ZipReadError } from './PackageReader.js';
 
 const encode = value => new TextEncoder().encode(value);
@@ -42,6 +42,131 @@ it('reuses decoded media as typed blobs and preserves the original download', as
     }
     expect(entries.get('captions.vtt')).toEqual(encode('text'));
     expect(new Uint8Array(bytes)).toEqual(new Uint8Array(original));
+});
+
+describe('an archive read from its File', () => {
+    const noise = size => Uint8Array.from({ length: size }, (_, i) => (i * 7919) >> 3);
+    /** Bytes taken out of the archive while `action` runs. */
+    async function bytesRead(action) {
+        const read = vi.spyOn(Blob.prototype, 'arrayBuffer');
+        try {
+            await action();
+            return read.mock.contexts.reduce((sum, blob) => sum + blob.size, 0);
+        } finally {
+            read.mockRestore();
+        }
+    }
+    const contents = async entries => Promise.all(Array.from(entries, async ([path, value]) =>
+        [path, value.type, value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value]));
+
+    it('leaves stored audio and video in it, wherever they are', async () => {
+        const clip = noise(200_000);
+        const bytes = zipSync({
+            'a.mp4': [clip, { level: 0 }], 'index.html': encode('<p>One</p>'), 'b.mp3': [clip, { level: 0 }],
+            'c.webm': [clip, { level: 0 }], 'theme/logo.png': [encode('image'), { level: 0 }],
+        });
+        let entries;
+        const read = await bytesRead(async () => ({ entries } = await readPackage(new Blob([bytes]))));
+        // The last 64 KiB, where the directory is, and the two small files. Not the 600 kB of media.
+        expect(read).toBeLessThan(70_000);
+        expect(await contents(entries)).toEqual([
+            ['a.mp4', 'video/mp4', clip], ['index.html', undefined, encode('<p>One</p>')], ['b.mp3', 'audio/mpeg', clip],
+            ['c.webm', 'video/webm', clip], ['theme/logo.png', undefined, encode('image')],
+        ]);
+    });
+
+    it('copies stored media out of a File, which can change after opening it', async () => {
+        const clip = noise(200_000);
+        const file = new File([zipSync({ 'a.mp4': [clip, { level: 0 }], 'b.mp4': clip, 'c.txt': clip })], 'course.elpx');
+        const copy = vi.spyOn(Blob.prototype, 'stream');
+        try {
+            const { entries } = await readPackage(file);
+            expect(copy.mock.contexts.map(blob => blob.size)).toEqual([clip.length]);
+            expect(await contents(entries)).toEqual([['a.mp4', 'video/mp4', clip], ['b.mp4', 'video/mp4', clip], ['c.txt', undefined, clip]]);
+        } finally {
+            copy.mockRestore();
+        }
+    });
+
+    it('gives the same entries as the whole archive, also with data descriptors, a comment and other alphabets', async () => {
+        const chunks = [];
+        const archive = new Zip((error, chunk) => chunks.push(chunk));
+        const files = [
+            [ZipDeflate, 'html/lección 1.html', '<p>Uno</p>'], [ZipPassThrough, "content/resources/it's ñandú 日本.mp4", 'movie'],
+            [ZipDeflate, 'content/resources/tone.mp3', 'sound'], [ZipPassThrough, 'empty.txt', ''], [ZipPassThrough, 'empty.ogg', ''],
+        ];
+        for (const [Kind, name, text] of files) {
+            const file = new Kind(name);
+            archive.add(file);
+            file.push(encode(text), true);
+        }
+        archive.end();
+        const comment = 'A comment';
+        const bytes = new Uint8Array(await new Blob([...chunks, comment]).arrayBuffer());
+        new DataView(bytes.buffer).setUint16(bytes.length - comment.length - 2, comment.length, true);
+        const [whole, parts] = [await readPackage(bytes.buffer), await readPackage(new Blob([bytes]))];
+        expect(await contents(parts.entries)).toEqual(await contents(whole.entries));
+        expect(parts.totalUncompressedBytes).toBe(whole.totalUncompressedBytes);
+        expect(Array.from(parts.entries.keys())).toEqual(files.map(([, name]) => name));
+    });
+
+    it('finds the sizes and the position of a ZIP64 entry', async () => {
+        const plain = zipSync({ 'clip.mp4': [encode('movie'), { level: 0 }] });
+        const directory = plain.length - 22 - 46 - 'clip.mp4'.length;
+        const header = plain.slice(directory, plain.length - 22);
+        const extra = new DataView(new ArrayBuffer(28));
+        extra.setUint16(0, 1, true);
+        extra.setUint16(2, 24, true);
+        [5, 5, 0].forEach((value, i) => extra.setBigUint64(4 + i * 8, BigInt(value), true));
+        const entry = new DataView(header.buffer);
+        [20, 24, 42].forEach(at => entry.setUint32(at, 0xffffffff, true));
+        entry.setUint16(30, 28, true);
+        const record = new DataView(new ArrayBuffer(56));
+        record.setUint32(0, 0x06064b50, true);
+        record.setUint32(32, 1, true);
+        record.setBigUint64(48, BigInt(directory), true);
+        const locator = new DataView(new ArrayBuffer(20));
+        locator.setUint32(0, 0x07064b50, true);
+        locator.setBigUint64(8, BigInt(directory + header.length + 28), true);
+        const end = new DataView(plain.slice(-22).buffer);
+        end.setUint16(8, 0xffff, true);
+        end.setUint32(16, 0xffffffff, true);
+        const archive = new Blob([plain.slice(0, directory), header, extra, record, locator, end]);
+        for (const input of [archive, await archive.arrayBuffer()]) {
+            const { entries } = await readPackage(input);
+            expect(await entries.get('clip.mp4').text()).toBe('movie');
+        }
+    });
+
+    it('applies the same limits, before reading any entry', async () => {
+        const bytes = zipSync({ 'a.mp4': [noise(9), { level: 0 }], 'b.html': encode('x'.repeat(5000)) });
+        const limits = { maxCompressedBytes: bytes.length, maxUncompressedBytes: 5009, maxEntries: 2 };
+        expect((await readPackage(new Blob([bytes]), limits)).totalUncompressedBytes).toBe(5009);
+        for (const [limit, key] of [
+            ['maxEntries', 'error.tooManyEntries'],
+            ['maxUncompressedBytes', 'error.decompressedTooLarge'],
+            ['maxCompressedBytes', 'error.packageTooLarge'],
+        ]) {
+            await expect(readPackage(new Blob([bytes]), { ...limits, [limit]: limits[limit] - 1 })).rejects.toMatchObject({ key });
+        }
+    });
+
+    it('refuses what is not a whole archive', async () => {
+        const bytes = zipSync({ 'a.mp4': [encode('movie'), { level: 0 }], 'b.html': encode('text') });
+        const directory = new TextDecoder('latin1').decode(bytes).indexOf('PK\x01\x02');
+        const patched = (at, value) => {
+            const copy = bytes.slice();
+            new DataView(copy.buffer).setUint16(directory + at, value, true);
+            return copy;
+        };
+        // No directory, an unknown method, and a video longer than the archive.
+        for (const broken of [bytes.slice(0, -1), patched(10, 99), patched(20, 60000)]) {
+            for (const input of [new Blob([broken]), broken.slice().buffer]) {
+                await expect(readPackage(input)).rejects.toMatchObject({ code: 'CORRUPT' });
+            }
+        }
+        await expect(readPackage(new Blob(['not a zip']))).rejects.toMatchObject({ code: 'NOT_A_ZIP' });
+    });
 });
 
 it('rejects invalid archives, paths and collisions with typed errors', async () => {

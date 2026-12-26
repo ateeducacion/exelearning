@@ -163,6 +163,12 @@ test.describe('Workspace page title rename', () => {
         }, firstId);
         await expect(title).toBeHidden();
 
+        // The property change rebuilds the tree after the canvas title is already hidden.
+        await page.waitForFunction(
+            id =>
+                (window as any).eXeLearning.app.project.structure.getNode(id)?.properties.hidePageTitle?.value === true,
+            firstId,
+        );
         const navNode = page.locator(`.nav-element[nav-id="${firstId}"]`);
         const navLabel = navNode.locator(':scope > .nav-element-text');
         const navText = navLabel.locator('.node-text-span');

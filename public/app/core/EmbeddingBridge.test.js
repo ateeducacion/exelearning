@@ -15,7 +15,9 @@ function installSaveStatus(documentManager) {
     documentManager.off = vi.fn((event, callback) => {
         if (event === 'saveStatus') listeners.delete(callback);
     });
+    documentManager.changeRevision = 0;
     documentManager.markDirty = () => {
+        documentManager.changeRevision++;
         if (documentManager.isDirty) return;
         documentManager.isDirty = true;
         for (const callback of listeners) callback({ status: 'dirty', isDirty: true });
@@ -45,7 +47,7 @@ describe('EmbeddingBridge', () => {
         messageHandler = null;
         window.addEventListener = vi.fn((event, handler) => {
             if (event === 'message') {
-                messageHandler = handler;
+                messageHandler = event => handler({ source: window.parent, ...event });
             }
         });
         window.removeEventListener = vi.fn();
@@ -213,6 +215,7 @@ describe('EmbeddingBridge', () => {
 
             expect(capabilities).toContain('OPEN_FILE');
             expect(capabilities).toContain('REQUEST_SAVE');
+            expect(capabilities).toContain('CONFIRM_SAVE');
             expect(capabilities).toContain('GET_PROJECT_INFO');
             expect(capabilities).toContain('REQUEST_EXPORT');
             expect(capabilities).toContain('GET_STATE');
@@ -223,6 +226,17 @@ describe('EmbeddingBridge', () => {
     describe('handleMessage', () => {
         beforeEach(() => {
             bridge.init();
+        });
+
+        it('ignores a nested frame even without an origin allowlist', async () => {
+            window.parent.postMessage.mockClear();
+            await messageHandler({
+                source: window,
+                origin: 'null',
+                data: { type: 'GET_PROJECT_INFO', requestId: 'child' },
+            });
+            expect(bridge.parentOrigin).toBeNull();
+            expect(window.parent.postMessage).not.toHaveBeenCalled();
         });
 
         it('should reject messages from untrusted origins when trusted origins are set', async () => {
@@ -373,6 +387,29 @@ describe('EmbeddingBridge', () => {
             bridge.parentOrigin = 'https://parent.com';
         });
 
+        it('keeps the previous document when the importer rejects the file, then accepts a retry', async () => {
+            window.eXeLearning.projectId = 'previous';
+            mockApp.project.importElpDirectly.mockResolvedValueOnce({ cancelled: true, error: 'zip-limit' });
+            const open = requestId => messageHandler({
+                origin: 'https://parent.com',
+                data: { type: 'OPEN_FILE', requestId, data: { bytes: new ArrayBuffer(4) } },
+            });
+            await open('rejected');
+            expect(window.eXeLearning.projectId).toBe('previous');
+            expect(mockApp.project.refreshAfterDirectImport).not.toHaveBeenCalled();
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                { type: 'OPEN_FILE_ERROR', requestId: 'rejected', error: 'zip-limit' },
+                'https://parent.com'
+            );
+
+            await open('accepted');
+            expect(mockApp.project.refreshAfterDirectImport).toHaveBeenCalledOnce();
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'OPEN_FILE_SUCCESS', requestId: 'accepted' }),
+                'https://parent.com'
+            );
+        });
+
         it('should throw error if bytes not provided', async () => {
             await messageHandler({
                 origin: 'https://parent.com',
@@ -467,6 +504,20 @@ describe('EmbeddingBridge', () => {
             );
         });
 
+        it('honors cancellation from the legacy importer too', async () => {
+            const project = mockApp.project;
+            project.importElpDirectly = project.importFromElpxViaYjs = project.importElpxFile = undefined;
+            project._yjsBridge.importer.importFromFile.mockResolvedValue({ cancelled: true });
+            await messageHandler({
+                origin: 'https://parent.com',
+                data: { type: 'OPEN_FILE', requestId: 'legacy', data: { bytes: new ArrayBuffer(4) } },
+            });
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                { type: 'OPEN_FILE_ERROR', requestId: 'legacy', error: 'Import cancelled' }, 'https://parent.com'
+            );
+            expect(project.refreshAfterDirectImport).not.toHaveBeenCalled();
+        });
+
         it('should fallback to importFromElpxViaYjs if importElpDirectly not available', async () => {
             mockApp.project.importElpDirectly = undefined;
             const bytes = new ArrayBuffer(8);
@@ -530,6 +581,75 @@ describe('EmbeddingBridge', () => {
         beforeEach(() => {
             bridge.init();
             bridge.parentOrigin = 'https://parent.com';
+        });
+
+        const send = (type, requestId, data) =>
+            messageHandler({ origin: 'https://parent.com', data: { type, requestId, data } });
+
+        it('keeps unsaved changes until storage confirms the latest delivery exactly once', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            bridge._watchDirtyState(manager);
+            manager.markDirty();
+            await send('REQUEST_SAVE', 'failed', { confirmSave: true });
+            expect(manager.isDirty).toBe(true);
+            await send('REQUEST_SAVE', 'retry', { confirmSave: true });
+            await send('CONFIRM_SAVE', 'failed');
+            expect(manager.isDirty).toBe(true);
+            await send('CONFIRM_SAVE', 'retry');
+            expect(manager.isDirty).toBe(false);
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'STATE', requestId: 'retry', isDirty: false }), 'https://parent.com'
+            );
+            manager.markDirty();
+            await send('CONFIRM_SAVE', 'retry');
+            expect(manager.isDirty).toBe(true);
+            expect(window.parent.postMessage.mock.calls.filter(([m]) => m.event === 'PROJECT_SAVED')).toHaveLength(1);
+        });
+
+        it('keeps changes made while exporting or while the host writes the package', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            manager.markDirty();
+            mockApp.project.exportToElpxBlob.mockImplementationOnce(async () => {
+                manager.markDirty();
+                return new Blob(['snapshot']);
+            });
+            await send('REQUEST_SAVE', 'first', { confirmSave: true });
+            await send('CONFIRM_SAVE', 'first');
+            expect(manager.isDirty).toBe(true);
+            await send('REQUEST_SAVE', 'second', { confirmSave: true });
+            manager.markDirty();
+            await send('CONFIRM_SAVE', 'second');
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'STATE', requestId: 'second', isDirty: true }), 'https://parent.com'
+            );
+        });
+
+        it('never confirms missing IDs, empty exports or a different document', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            manager.markDirty();
+            await send('REQUEST_SAVE', undefined, { confirmSave: true });
+            mockApp.project.exportToElpxBlob.mockResolvedValueOnce(new Blob([]));
+            await send('REQUEST_SAVE', 'empty', { confirmSave: true });
+            expect(window.parent.postMessage.mock.calls.filter(([m]) => m.type === 'REQUEST_SAVE_ERROR')).toHaveLength(2);
+            await send('CONFIRM_SAVE', 'empty');
+            await send('REQUEST_SAVE', 'old', { confirmSave: true });
+            await send('OPEN_FILE', 'open', { bytes: new Uint8Array([1]) });
+            await send('CONFIRM_SAVE', 'old');
+            expect(manager.isDirty).toBe(true);
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'CONFIRM_SAVE_ERROR', requestId: 'old' }), 'https://parent.com'
+            );
+        });
+
+        it('does not deliver an obsolete export after replacement or destruction', async () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            manager.markDirty();
+            const sending = send('REQUEST_SAVE', 'old', { confirmSave: true });
+            await send('CONFIRM_SAVE', 'old');
+            bridge.destroy();
+            await sending;
+            expect(manager.isDirty).toBe(true);
+            expect(window.parent.postMessage.mock.calls.some(([m]) => m.type === 'SAVE_FILE')).toBe(false);
         });
 
         it('should export project using exportToElpxBlob', async () => {
@@ -601,10 +721,11 @@ describe('EmbeddingBridge', () => {
         it('should fall back to the shared ELPX exporter when the project has no export method', async () => {
             mockApp.project.exportToElpxBlob = undefined;
             mockApp.project._yjsBridge.exporter = undefined;
+            const zip = new Uint8Array([1, 2, 3]);
             window.SharedExporters = {
                 quickExport: vi.fn().mockResolvedValue({
                     success: true,
-                    data: new Uint8Array([1, 2, 3]),
+                    data: zip,
                     filename: 'shared.elpx',
                 }),
             };
@@ -631,7 +752,28 @@ describe('EmbeddingBridge', () => {
                 }),
                 'https://parent.com'
             );
+            expect(window.parent.postMessage.mock.calls.at(-1)[0].bytes).toBe(zip.buffer);
             delete window.SharedExporters;
+        });
+
+        it('leaves the document dirty if the shared exporter fails', async () => {
+            mockApp.project.exportToElpxBlob = undefined;
+            mockApp.project._yjsBridge.exporter = undefined;
+            const manager = mockApp.project._yjsBridge.documentManager;
+            manager.markClean = vi.fn();
+            window.SharedExporters = { quickExport: vi.fn().mockResolvedValue({ success: false, error: 'Export failed' }) };
+            try {
+                await messageHandler({
+                    origin: 'https://parent.com',
+                    data: { type: 'REQUEST_SAVE', requestId: 'retry' },
+                });
+                expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                    { type: 'REQUEST_SAVE_ERROR', requestId: 'retry', error: 'Export failed' }, 'https://parent.com'
+                );
+                expect(manager.markClean).not.toHaveBeenCalled();
+            } finally {
+                delete window.SharedExporters;
+            }
         });
 
         it('should throw error if no export method available', async () => {
@@ -1020,6 +1162,12 @@ describe('EmbeddingBridge', () => {
             expect(result.mimeType).toBe('application/octet-stream');
         });
 
+        it('only sends the selected bytes of a view into a larger buffer', async () => {
+            const view = new Uint8Array([0, 1, 2, 3]).subarray(1, 3);
+            const { bytes } = await bridge.normalizeExportData(view);
+            expect(Array.from(new Uint8Array(bytes))).toEqual([1, 2]);
+        });
+
         it('normalizeExportData should handle Blob payloads', async () => {
             const blob = new Blob(['abc'], { type: 'text/plain' });
             const result = await bridge.normalizeExportData(blob);
@@ -1251,6 +1399,16 @@ describe('EmbeddingBridge', () => {
     });
 
     describe('dirty state notifications', () => {
+        it('reports the first edit to a configured parent before its first request', () => {
+            const manager = installSaveStatus(mockApp.project._yjsBridge.documentManager);
+            mockApp.runtimeConfig = { parentOrigin: 'https://portal.example' };
+            bridge._announceDocumentLoaded();
+            manager.markDirty();
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ event: 'PROJECT_DIRTY' }), 'https://portal.example'
+            );
+        });
+
         it('relays saveStatus transitions as PROJECT_DIRTY / PROJECT_SAVED events', async () => {
             const listeners = {};
             mockApp.project._yjsBridge.documentManager.on = vi.fn((event, callback) => {
@@ -1294,6 +1452,46 @@ describe('EmbeddingBridge', () => {
     });
 
     describe('DOCUMENT_LOADED notification', () => {
+        it('reports a rejected initial URL once and refuses save and export until an import succeeds', async () => {
+            mockApp.runtimeConfig = {
+                parentOrigin: 'https://parent.com',
+                embeddingConfig: { initialProjectUrl: '/project.elpx' },
+            };
+            window.eXeLearning.documentReady = Promise.resolve();
+            bridge.init();
+            window.parent.postMessage.mockClear();
+            bridge._documentReadyHandler();
+            await Promise.resolve();
+            expect(window.parent.postMessage).toHaveBeenCalledOnce();
+            expect(window.parent.postMessage).toHaveBeenCalledWith(
+                expect.objectContaining({ type: 'DOCUMENT_LOAD_ERROR' }), 'https://parent.com'
+            );
+            for (const type of ['REQUEST_SAVE', 'REQUEST_EXPORT']) {
+                await messageHandler({ origin: 'https://parent.com', data: { type, requestId: 'pending' } });
+                expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                    expect.objectContaining({ type: type + '_ERROR', requestId: 'pending' }), 'https://parent.com'
+                );
+            }
+            expect(mockApp.project.exportToElpxBlob).not.toHaveBeenCalled();
+            await messageHandler({
+                origin: 'https://parent.com',
+                data: { type: 'OPEN_FILE', requestId: 'retry', data: { bytes: new ArrayBuffer(4) } },
+            });
+            bridge._documentReadyHandler();
+            expect(window.parent.postMessage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ type: 'DOCUMENT_LOADED', projectImported: true }), 'https://parent.com'
+            );
+        });
+
+        it('does not announce a document after the bridge was destroyed', async () => {
+            window.eXeLearning.documentReady = Promise.resolve();
+            bridge.init();
+            bridge.destroy();
+            window.parent.postMessage.mockClear();
+            await Promise.resolve();
+            expect(window.parent.postMessage).not.toHaveBeenCalled();
+        });
+
         it('should send DOCUMENT_LOADED when documentReady resolves', async () => {
             // Create a resolvable documentReady promise
             let resolveDocReady;

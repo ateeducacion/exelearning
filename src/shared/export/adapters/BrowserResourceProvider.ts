@@ -21,6 +21,7 @@ import { normalizeIdeviceType as normalizeIdeviceTypeFromConstants } from '../co
  * Interface for ResourceFetcher (browser class)
  */
 interface ResourceFetcherInterface {
+    fetchBuiltinTheme(themeName: string): Promise<Map<string, Blob>>;
     fetchTheme(themeName: string): Promise<Map<string, Blob>>;
     fetchIdevice(ideviceType: string): Promise<Map<string, Blob>>;
     fetchBaseLibraries(): Promise<Map<string, Blob>>;
@@ -45,7 +46,10 @@ export class BrowserResourceProvider implements ResourceProvider {
      * Create provider with ResourceFetcher instance
      * @param fetcher - ResourceFetcher instance
      */
-    constructor(fetcher: ResourceFetcherInterface) {
+    constructor(
+        fetcher: ResourceFetcherInterface,
+        private readonly builtinOnly = false,
+    ) {
         this.fetcher = fetcher;
     }
 
@@ -55,7 +59,9 @@ export class BrowserResourceProvider implements ResourceProvider {
      * @returns Map of path -> content
      */
     async fetchTheme(themeName: string): Promise<Map<string, Uint8Array>> {
-        const blobMap = await this.fetcher.fetchTheme(themeName);
+        const blobMap = this.builtinOnly
+            ? await this.fetcher.fetchBuiltinTheme(themeName)
+            : await this.fetcher.fetchTheme(themeName);
         return this.convertBlobMapToUint8ArrayMap(blobMap);
     }
 

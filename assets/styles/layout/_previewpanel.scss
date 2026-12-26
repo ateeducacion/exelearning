@@ -258,6 +258,24 @@ $preview-transition: 0.3s ease;
     font-family: var(--icons-ff);
 }
 
+// Information about scripts supplied by the author.
+.preview-active-content-button:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid #e0a94a;
+    background-color: #fdf7e8;
+    color: #6f531c;
+    transition: background-color 0.5s ease;
+
+    &:hover,
+    &:focus-visible {
+        background-color: #fbeecb !important;
+        border-color: #d49b3a;
+        color: #6f531c;
+    }
+}
+
 // Estado activo (modo móvil): el botón se queda claramente "pulsado".
 // Especificidad doble (id + clase + atributo) para superar a `.button-tertiary`.
 #preview-mobile-button.is-active,
@@ -276,6 +294,47 @@ $preview-transition: 0.3s ease;
     height: 100%;
 }
 
+// External video in the isolated preview. The shared external-media host mounts its
+// player panel in this container (previewPanel.js puts it first in the preview body,
+// above the device frame) and marks it `data-exe-media-open` while something is shown;
+// until then it takes no room. The player's 16:9 box is the host's own; its width is
+// capped here so that the preview keeps most of the height.
+.preview-media-panel {
+    flex: 0 0 auto;
+    align-self: center;
+    width: min(100%, calc(40vh * 16 / 9));
+    background-color: #000;
+
+    &:not([data-exe-media-open]) {
+        display: none;
+    }
+
+    .exe-media-panel__bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 12px;
+        background-color: var(--gray-50, #f9fafb);
+        font-size: 13px;
+    }
+
+    .exe-media-panel__status {
+        flex: 1 1 auto;
+    }
+}
+
+// With a video open, the body stacks it over the frame, which takes the rest.
+.preview-panel-body:has(> .preview-media-panel[data-exe-media-open]),
+.preview-pinned-body:has(> .preview-media-panel[data-exe-media-open]) {
+    display: flex;
+    flex-direction: column;
+
+    .preview-device-frame {
+        flex: 1 1 0;
+        min-height: 0;
+    }
+}
+
 // Vista móvil. Los selectores se anclan a los contenedores con id para superar
 // la especificidad de la regla `.preview-iframe { width: 100% }` existente.
 #previewsidenav-content .preview-sidenav .preview-panel-body.preview-mobile-viewport,
@@ -286,6 +345,13 @@ $preview-transition: 0.3s ease;
     overflow: auto;
     padding: 16px;
     background-color: var(--gray-100, #f0f1f3);
+
+    // A video above the phone: from the top, because overflow centred on the column
+    // axis cannot be scrolled back to.
+    &:has(> .preview-media-panel[data-exe-media-open]) {
+        justify-content: flex-start;
+        gap: 12px;
+    }
 
     .preview-device-frame {
         position: relative;

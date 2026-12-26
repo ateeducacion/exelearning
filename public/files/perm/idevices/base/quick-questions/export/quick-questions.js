@@ -1411,19 +1411,10 @@ var $quickquestions = {
                 }
             }
 
-            if (mQuestion.soundVideo === 0) {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    true,
-                    instance,
-                    type
-                );
-            } else {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    false,
-                    instance,
-                    type
-                );
-            }
+            $exeDevices.iDevice.gamification.media.muteVideo(
+                mQuestion.soundVideo === 0,
+                mOptions
+            );
         }
 
         if (q.audio.length > 4 && q.type !== 2) {

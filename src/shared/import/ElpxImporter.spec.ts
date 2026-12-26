@@ -87,6 +87,24 @@ describe('ElpxImporter', () => {
     };
 
     describe('importFromBuffer', () => {
+        // The transaction keeps the document's client id as origin, for undo, like any edit
+        // made in the editor. The mark is what tells the two apart: content from a file.
+        it.each([
+            ['a current package', 'test/fixtures/basic-example.elp'],
+            ['a legacy package', 'test/fixtures/old_el_cid.elp'],
+        ])('marks its transaction as an import for %s', async (_label, fixture) => {
+            const buffer = await fs.readFile(path.join(process.cwd(), fixture));
+            const ydoc = new Y.Doc();
+            const marked: Array<{ origin: unknown; mark: unknown }> = [];
+            ydoc.on('afterTransaction', (transaction: Y.Transaction) => {
+                marked.push({ origin: transaction.origin, mark: transaction.meta.get('exe-import') });
+            });
+
+            await new ElpxImporter(ydoc, null, silentLogger).importFromBuffer(new Uint8Array(buffer));
+
+            expect(marked).toContainEqual({ origin: ydoc.clientID, mark: true });
+        });
+
         it('should import a basic ELP file', async () => {
             const elpPath = path.join(process.cwd(), 'test/fixtures/basic-example.elp');
             const elpBuffer = await fs.readFile(elpPath);

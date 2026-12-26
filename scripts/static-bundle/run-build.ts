@@ -32,6 +32,7 @@ import {
     compressJsonInDir,
     copyBundleManifest,
     copyDirRecursive,
+    generateEmbeddingManifest,
     generatePwaManifest,
     generateServiceWorker,
     generateStaticHtml,
@@ -129,6 +130,10 @@ export async function buildStaticBundle() {
 
     // Copy app folder
     copyDirRecursive(path.join(projectRoot, 'public/app'), path.join(outputDir, 'app'), ['test', 'spec']);
+    fs.writeFileSync(
+        path.join(outputDir, 'app/embedding/manifest.json'),
+        generateEmbeddingManifest(buildVersion, buildHash),
+    );
     console.log('  Copied app/');
 
     // Copy libs folder, without the mind map editor's TS source (only its built bundle is loaded)
@@ -215,13 +220,6 @@ export async function buildStaticBundle() {
     if (fs.existsSync(changelogMd)) {
         fs.copyFileSync(changelogMd, path.join(outputDir, 'CHANGELOG.md'));
         console.log('  Copied CHANGELOG.md');
-    }
-
-    // Copy preview-sw.js (Service Worker for preview panel)
-    const previewSwJs = path.join(projectRoot, 'public/preview-sw.js');
-    if (fs.existsSync(previewSwJs)) {
-        fs.copyFileSync(previewSwJs, path.join(outputDir, 'preview-sw.js'));
-        console.log('  Copied preview-sw.js');
     }
 
     // 5. Prune static-only dead weight (see prune-dist.ts for justifications)

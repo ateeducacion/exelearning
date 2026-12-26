@@ -21,6 +21,7 @@ import { BrowserResourceProvider } from '../adapters/BrowserResourceProvider';
 import type { ResourceProvider } from '../interfaces';
 import { BrowserAssetProvider } from '../adapters/BrowserAssetProvider';
 import { ExportAssetResolver } from '../adapters/ExportAssetResolver';
+import { PreviewDocumentAdapter } from '../adapters/PreviewDocumentAdapter';
 
 // Import providers
 import { FflateZipProvider } from '../providers/FflateZipProvider';
@@ -61,9 +62,24 @@ import type { MoleculeRenderer, MoleculeView } from '../worksheet/moleculeCaptur
 import '../../../../public/app/common/LatexPreRenderer.js';
 
 // Import types
-import type { ExportOptions } from '../interfaces';
+import type { ExportDocument, ExportOptions, PreviewContentPolicy, PreviewContentReport } from '../interfaces';
 import { blobFromBytes } from '../../utils/blob';
 
+/**
+ * Wrap a document in the preview policy, when there is one to apply.
+ *
+ * Every preview entry point below needs the same pair of decisions — wrap or not, then read
+ * the report back off whatever came out — and each had its own copy. That is three places to
+ * keep in step whenever the adapter's construction changes, with nothing to flag one missed.
+ */
+function withPreviewPolicy(sourceDocument: ExportDocument, policy: PreviewContentPolicy | undefined): ExportDocument {
+    return policy ? new PreviewDocumentAdapter(sourceDocument, policy) : sourceDocument;
+}
+
+/** The active-content report, if this document was the kind that produces one. */
+function activeContentReportOf(document: ExportDocument): PreviewContentReport | undefined {
+    return document instanceof PreviewDocumentAdapter ? document.getReport() : undefined;
+}
 /**
  * Yjs Document Manager interface (browser class)
  */
@@ -87,6 +103,7 @@ interface AssetCacheManagerLike {
  * Contains actual imported assets in IndexedDB 'exelearning-assets-v2' database
  */
 interface AssetManagerLike {
+    getBlobForExport?(id: string): Promise<Blob | null>;
     getProjectAssets(): Promise<unknown[]>;
     getAsset?(assetId: string): Promise<unknown>;
     resolveAssetURL?(assetUrl: string): Promise<string | null>;
@@ -96,6 +113,7 @@ interface AssetManagerLike {
  * Resource Fetcher interface (browser class)
  */
 interface ResourceFetcherLike {
+    builtinThemeName?(name: string): string;
     fetchTheme(themeName: string): Promise<Map<string, Blob>>;
     fetchIdevice(ideviceType: string): Promise<Map<string, Blob>>;
     fetchBaseLibraries(): Promise<Map<string, Blob>>;
@@ -679,37 +697,8 @@ export async function generatePrintPreview(
     options?: PrintPreviewOptions,
     assetManager?: AssetManagerLike | AssetCacheManagerLike | null,
 ): Promise<PrintPreviewResult> {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    // biome-ignore lint/suspicious/noExplicitAny: legacy Yjs document manager compatibility
-    const document = new YjsDocumentAdapter(documentManager as any);
-
-    let resources: ResourceProvider;
-    if (resourceFetcher) {
-        // biome-ignore lint/suspicious/noExplicitAny: legacy resource fetcher compatibility
-        resources = new BrowserResourceProvider(resourceFetcher as any);
-    } else {
-        resources = createNullResourceProvider();
-    }
-
-    // Construct AssetProvider
-    let assets: BrowserAssetProvider | null = null;
-    if (assetManager) {
-        // Determine if it's the new Manager or old Cache based on property check
-        const isNewManager = 'getProjectAssets' in assetManager;
-        // biome-ignore lint/suspicious/noExplicitAny: legacy asset cache compatibility
-        const cache = isNewManager ? null : (assetManager as any);
-        // biome-ignore lint/suspicious/noExplicitAny: legacy asset manager compatibility
-        const manager = isNewManager ? (assetManager as any) : null;
-
-        assets = new BrowserAssetProvider(cache, manager);
-    }
-
-    const exporter = new PrintPreviewExporter(
-        document,
-        // biome-ignore lint/suspicious/noExplicitAny: legacy resource provider compatibility
-        resources as any,
-        assets,
-    );
+    // The exporter applies the policy after deciding which activities the worksheet rebuilds.
+    const exporter = createPrintPreviewExporter(documentManager, resourceFetcher, assetManager);
 
     // Wire up LaTeX pre-renderer hooks if available in browser context
     const latexHooks = await getLatexPreRendererHooks();
@@ -778,15 +767,17 @@ export function createPrintPreviewExporter(
     documentManager: YjsDocumentManagerLike,
     resourceFetcher: ResourceFetcherLike | null,
     assetManager?: AssetManagerLike | AssetCacheManagerLike | null,
+    previewContentPolicy?: PreviewContentPolicy,
 ): PrintPreviewExporter {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     // biome-ignore lint/suspicious/noExplicitAny: legacy Yjs document manager compatibility
-    const document = new YjsDocumentAdapter(documentManager as any);
+    const sourceDocument = new YjsDocumentAdapter(documentManager as any);
+    const document = withPreviewPolicy(sourceDocument, previewContentPolicy);
 
     let resources: ResourceProvider;
     if (resourceFetcher) {
         // biome-ignore lint/suspicious/noExplicitAny: legacy resource fetcher compatibility
-        resources = new BrowserResourceProvider(resourceFetcher as any);
+        resources = new BrowserResourceProvider(resourceFetcher as any, true);
     } else {
         resources = createNullResourceProvider();
     }
@@ -808,20 +799,23 @@ export function createPrintPreviewExporter(
         // biome-ignore lint/suspicious/noExplicitAny: resource provider compatibility
         resources as any,
         assets,
+        name => resourceFetcher?.builtinThemeName?.(name) ?? 'base',
     );
 }
 
 /**
- * Preview files result for Service Worker-based preview
+ * Preview files result
  */
 export interface PreviewFilesResult {
     success: boolean;
-    files?: Record<string, ArrayBuffer>;
+    files?: Record<string, ArrayBuffer | Blob>;
+    pagePaths?: Map<string, string>;
     error?: string;
+    activeContentReport?: PreviewContentReport;
 }
 
 /**
- * Generate preview files for Service Worker-based preview
+ * Generate preview files
  *
  * Uses Html5Exporter to generate the same files as HTML export,
  * enabling unified preview/export rendering via the eXeViewer approach.
@@ -833,12 +827,12 @@ export interface PreviewFilesResult {
  * @param options - Export options (theme override, etc.)
  * @returns Preview files result with file map
  */
-export async function generatePreviewForSW(
+export async function generatePreviewFiles(
     documentManager: YjsDocumentManagerLike,
     assetCache: AssetCacheManagerLike | null,
     resourceFetcher: ResourceFetcherLike | null,
     assetManager?: AssetManagerLike | null,
-    options?: ExportOptions,
+    options?: ExportOptions & { nativeMedia?: boolean; nativeImages?: boolean },
 ): Promise<PreviewFilesResult> {
     try {
         // Validate required dependencies
@@ -848,19 +842,21 @@ export async function generatePreviewForSW(
 
         // Create adapters with null-safe wrappers
         // biome-ignore lint/suspicious/noExplicitAny: legacy Yjs document manager compatibility
-        const document = new YjsDocumentAdapter(documentManager as any);
+        const sourceDocument = new YjsDocumentAdapter(documentManager as any);
+        const document = withPreviewPolicy(sourceDocument, options?.previewContentPolicy);
 
-        // Create resource provider with null-safe fallback
         // Create resource provider with null-safe fallback
         let resources: ResourceProvider;
         if (resourceFetcher) {
             // biome-ignore lint/suspicious/noExplicitAny: legacy resource fetcher compatibility
-            resources = new BrowserResourceProvider(resourceFetcher as any);
+            resources = new BrowserResourceProvider(
+                resourceFetcher as any,
+                !options?.previewContentPolicy?.allowCustomTheme,
+            );
         } else {
             resources = createNullResourceProvider();
         }
 
-        // Create asset provider with null-safe fallback
         // Create asset provider with null-safe fallback
         let assets;
         if (assetCache || assetManager) {
@@ -874,7 +870,6 @@ export async function generatePreviewForSW(
             assets = createNullAssetProvider();
         }
 
-        // Create a null zip provider (not needed for preview files)
         const zip = new FflateZipProvider();
 
         // Create Html5Exporter
@@ -886,20 +881,40 @@ export async function generatePreviewForSW(
         const mermaidHooks = getMermaidPreRendererHooks();
         const exportOptions = { ...options, ...latexHooks, ...mermaidHooks };
 
-        // Generate preview files (Map<string, ArrayBuffer>)
-        const filesMap = await exporter.generateForPreview(exportOptions);
+        const media: Record<string, Blob> = {};
+        const getBlob =
+            (options?.nativeMedia || options?.nativeImages) && assetManager?.getBlobForExport?.bind(assetManager);
+        const pagePaths = new Map<string, string>();
+        const filesMap = await exporter.generateForPreview(
+            exportOptions,
+            getBlob
+                ? async (id, path) => {
+                      // Thumbnails still need image bytes for their data URIs.
+                      const image = options?.nativeImages && /\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp)$/i.test(path);
+                      const av =
+                          options?.nativeMedia &&
+                          /\.(?:mp4|m4v|mov|ogv|webm|m4a|mp3|wav|oga|ogg|aac|flac|opus)$/i.test(path);
+                      if (!image && !av) return false;
+                      const blob = await getBlob(id);
+                      if (!blob) return false;
+                      media[path] = blob;
+                      return true;
+                  }
+                : undefined,
+            pagePaths,
+        );
+        const files = Object.assign(Object.fromEntries(filesMap), media);
 
-        // Preserve exporter-owned ArrayBuffers to avoid a second full copy before SW transfer.
-        const files = Object.fromEntries(filesMap) as Record<string, ArrayBuffer>;
-
-        console.log(`[SharedExporters] Generated ${Object.keys(files).length} preview files for SW`);
+        console.log(`[SharedExporters] Generated ${Object.keys(files).length} preview files`);
 
         return {
             success: true,
             files,
+            pagePaths,
+            activeContentReport: activeContentReportOf(document),
         };
     } catch (error) {
-        console.error('[SharedExporters] generatePreviewForSW failed:', error);
+        console.error('[SharedExporters] generatePreviewFiles failed:', error);
         return {
             success: false,
             error: error instanceof Error ? error.message : String(error),
@@ -949,8 +964,8 @@ if (typeof window !== 'undefined') {
         createExporter,
         quickExport,
         exportAndDownload,
-        // SW-based preview functions
-        generatePreviewForSW,
+        // Preview functions
+        generatePreviewFiles,
         // Print preview functions
         generatePrintPreview,
         listProjectInteractiveActivities,

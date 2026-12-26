@@ -187,6 +187,7 @@ describe('Shortcuts', () => {
 
   afterEach(() => {
     shortcuts.destroy();
+    document.body.removeAttribute('data-exe-hide-save');
     vi.restoreAllMocks();
   });
 
@@ -298,6 +299,21 @@ describe('Shortcuts', () => {
 
       expect(mockBtn.click).toHaveBeenCalled();
       expect(preventDefaultSpy).toHaveBeenCalled();
+    });
+
+    it.each([false, true])('leaves hidden Save to the host (macOS: %s)', isMac => {
+      shortcuts.isMac = isMac;
+      document.body.setAttribute('data-exe-hide-save', 'true');
+      for (const shiftKey of [false, true]) {
+        const event = new KeyboardEvent('keydown', {
+          key: 's', ctrlKey: !isMac, metaKey: isMac, shiftKey, cancelable: true,
+        });
+        const stop = vi.spyOn(event, 'stopPropagation');
+        shortcuts.onKeyDown(event);
+        expect(event.defaultPrevented).toBe(true);
+        expect(stop).not.toHaveBeenCalled();
+        expect(mockBtn.click).not.toHaveBeenCalled();
+      }
     });
 
     it('should use static remapping when installation-type is static', () => {

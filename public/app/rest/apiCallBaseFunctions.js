@@ -322,23 +322,12 @@ export default class ApiCallBaseFunctions {
      */
     async getText(url, waiting = true) {
         if (waiting) this.addWaitingPetition();
-        let response = {};
-        response = await $.ajax({
-            url: url,
-            dataType: 'text',
-            mimeType: 'text/plain',
-            async: false,
-            success: (response) => {
-                return response;
-            },
-            error: function (XMLHttpRequest, textStatus, errorThrown) {
-                return { error: errorThrown };
-            },
-        });
-        setTimeout(() => {
-            this.removeWaitingPetition();
-        }, 100);
-        return response;
+        try {
+            // Synchronous requests bypass the installed editor's offline cache in Chromium.
+            return await $.ajax({ url, dataType: 'text', mimeType: 'text/plain', async: true });
+        } finally {
+            if (waiting) setTimeout(() => this.removeWaitingPetition(), 100);
+        }
     }
 
     /**

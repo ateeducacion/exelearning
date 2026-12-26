@@ -18,6 +18,17 @@
  */
 
 import { applyHideUI } from './ui-visibility.js';
+import { isImportCancelled } from '../workarea/interface/importResult.js';
+
+export const EMBEDDING_CAPABILITIES = Object.freeze([
+    'OPEN_FILE',         // Open .elpx file from bytes
+    'REQUEST_SAVE',      // Get current project as bytes
+    'CONFIRM_SAVE',      // Acknowledge persistence and return STATE
+    'GET_PROJECT_INFO',  // Get project metadata
+    'REQUEST_EXPORT',    // Export project in any format
+    'GET_STATE',         // Get editor state (dirty, page count)
+    'CONFIGURE',         // Runtime UI configuration
+]);
 
 // Use global AppLogger for debug-controlled logging
 const getLogger = () => window.AppLogger || console;
@@ -26,7 +37,7 @@ export default class EmbeddingBridge {
     /**
      * @param {App} app - The main eXeLearning App instance
      * @param {Object} options - Configuration options
-     * @param {string[]} [options.trustedOrigins=[]] - List of trusted origins (empty = trust all)
+     * @param {string[]} [options.trustedOrigins=[]] - Allowed origins for the parent window (empty = any parent origin)
      */
     constructor(app, options = {}) {
         this.app = app;
@@ -35,6 +46,7 @@ export default class EmbeddingBridge {
         this.version = window.eXeLearning?.version || 'unknown';
         this.messageHandler = null;
 
+        this._pendingSave = null;
         this._documentReadyHandler = null;
         this._watchedDocumentManager = null;
         this._saveStatusHandler = null;
@@ -73,16 +85,21 @@ export default class EmbeddingBridge {
      * @private
      */
     _listenForDocumentReady() {
-        this._documentReadyHandler = this._announceDocumentLoaded.bind(this);
+        // The first load fires the event and resolves the promise. Announce it once.
+        let announced = false;
+        const onReady = () => {
+            announced = true;
+            this._announceDocumentLoaded();
+        };
+        this._documentReadyHandler = onReady;
+        window.addEventListener('EXE_DOCUMENT_READY', onReady);
+        window.eXeLearning?.documentReady?.then?.(() => {
+            if (!announced && this._documentReadyHandler === onReady) onReady();
+        });
+    }
 
-        const documentReady = window.eXeLearning?.documentReady;
-        if (!documentReady || typeof documentReady.then !== 'function') {
-            window.addEventListener('EXE_DOCUMENT_READY', this._documentReadyHandler);
-            return;
-        }
-
-        documentReady.then(() => this._announceDocumentLoaded());
-        window.addEventListener('EXE_DOCUMENT_READY', this._documentReadyHandler);
+    get _awaitingInitialProject() {
+        return this.app.runtimeConfig?.embeddingConfig?.initialProjectUrl && !this.app.project?.embeddedProjectLoaded;
     }
 
     /**
@@ -90,6 +107,12 @@ export default class EmbeddingBridge {
      * @private
      */
     _announceDocumentLoaded() {
+        this.parentOrigin ||= this.app.runtimeConfig?.parentOrigin || null;
+        const origin = this.parentOrigin || '*';
+        if (this._awaitingInitialProject) {
+            window.parent.postMessage({ type: 'DOCUMENT_LOAD_ERROR', error: 'Initial project was not imported' }, origin);
+            return;
+        }
         const bridge = this.app.project?._yjsBridge;
         const documentManager = bridge?.documentManager;
         const navigation = documentManager?.getNavigation?.();
@@ -97,10 +120,11 @@ export default class EmbeddingBridge {
 
         window.parent.postMessage({
             type: 'DOCUMENT_LOADED',
+            projectImported: this.app.project?.embeddedProjectLoaded === true,
             projectId: bridge?.projectId || null,
             isDirty: documentManager?.isDirty || false,
             pageCount: navigation?.length || 0,
-        }, this.parentOrigin || '*');
+        }, origin);
 
         getLogger().log('[EmbeddingBridge] Announced DOCUMENT_LOADED to parent');
     }
@@ -137,6 +161,7 @@ export default class EmbeddingBridge {
      * Cleanup resources
      */
     destroy() {
+        this._pendingSave = null;
         this._unwatchDirtyState();
         if (this.messageHandler) {
             window.removeEventListener('message', this.messageHandler);
@@ -153,14 +178,7 @@ export default class EmbeddingBridge {
      * @returns {string[]}
      */
     getCapabilities() {
-        return [
-            'OPEN_FILE',         // Open .elpx file from bytes
-            'REQUEST_SAVE',      // Get current project as bytes
-            'GET_PROJECT_INFO',  // Get project metadata
-            'REQUEST_EXPORT',    // Export project in any format
-            'GET_STATE',         // Get editor state (dirty, page count)
-            'CONFIGURE',         // Runtime UI configuration
-        ];
+        return [...EMBEDDING_CAPABILITIES];
     }
 
     /**
@@ -168,6 +186,9 @@ export default class EmbeddingBridge {
      * @param {MessageEvent} event
      */
     async handleMessage(event) {
+        // A preview or another nested frame is never the embedding host.
+        if (event.source !== window.parent) return;
+
         // Security: Check origin if trusted origins are configured
         if (this.trustedOrigins.length > 0) {
             if (!this.trustedOrigins.includes(event.origin)) {
@@ -188,6 +209,9 @@ export default class EmbeddingBridge {
         getLogger().log(`[EmbeddingBridge] Received message: ${type}`);
 
         try {
+            if ((type === 'REQUEST_SAVE' || type === 'REQUEST_EXPORT') && this._awaitingInitialProject) {
+                throw new Error('Initial project was not imported');
+            }
             switch (type) {
                 case 'SET_TRUSTED_ORIGINS':
                     this.handleSetTrustedOrigins(data, requestId);
@@ -198,7 +222,12 @@ export default class EmbeddingBridge {
                     break;
 
                 case 'REQUEST_SAVE':
-                    await this.handleSaveRequest(requestId);
+                    await this.handleSaveRequest(requestId, data?.confirmSave === true);
+                    break;
+
+                case 'CONFIRM_SAVE':
+                    this.confirmSave(requestId);
+                    this.handleGetState(requestId);
                     break;
 
                 case 'GET_PROJECT_INFO':
@@ -255,6 +284,7 @@ export default class EmbeddingBridge {
      * @param {string} requestId
      */
     async handleOpenFile(data, requestId) {
+        this._pendingSave = null;
         if (!data?.bytes) {
             throw new Error('Missing file bytes');
         }
@@ -262,23 +292,24 @@ export default class EmbeddingBridge {
         const filename = data.filename || 'project.elpx';
         const file = new File([data.bytes], filename, { type: 'application/zip' });
 
-        // Generate project UUID
-        const uuid = crypto.randomUUID();
-        window.eXeLearning.projectId = uuid;
-
-        // Import the file using the current ProjectManager API, with legacy fallbacks.
         const project = this.app.project;
-        if (project && typeof project.importElpDirectly === 'function') {
-            await project.importElpDirectly(file, { clearExisting: true });
-        } else if (project && typeof project.importFromElpxViaYjs === 'function') {
-            await project.importFromElpxViaYjs(file, { clearExisting: true });
-        } else if (project && typeof project.importElpxFile === 'function') {
-            await project.importElpxFile(file);
+        let result;
+        if (typeof project?.importElpDirectly === 'function') {
+            result = await project.importElpDirectly(file, { clearExisting: true });
+        } else if (typeof project?.importFromElpxViaYjs === 'function') {
+            result = await project.importFromElpxViaYjs(file, { clearExisting: true });
+        } else if (typeof project?.importElpxFile === 'function') {
+            result = await project.importElpxFile(file);
         } else if (project?._yjsBridge?.importer) {
-            await project._yjsBridge.importer.importFromFile(file, { clearExisting: true });
+            result = await project._yjsBridge.importer.importFromFile(file, { clearExisting: true });
         } else {
             throw new Error('Project import not available');
         }
+        if (isImportCancelled(result)) throw new Error(result.error || 'Import cancelled');
+
+        const uuid = crypto.randomUUID();
+        window.eXeLearning.projectId = uuid;
+        project.embeddedProjectLoaded = true;
 
         // OPEN_FILE runs outside the standard "open file" modal flow, so refresh UI explicitly.
         if (project && typeof project.refreshAfterDirectImport === 'function') {
@@ -296,19 +327,24 @@ export default class EmbeddingBridge {
      * Handle REQUEST_SAVE message
      * Exports current project and sends bytes to parent
      * @param {string} requestId
+     * @param {boolean} confirmSave Wait for a matching CONFIRM_SAVE after storage succeeds.
      */
-    async handleSaveRequest(requestId) {
+    async handleSaveRequest(requestId, confirmSave = false) {
+        if (confirmSave && !requestId) throw new Error('Missing save request ID');
         const project = this.app.project;
+        const manager = project?._yjsBridge?.documentManager;
+        const save = { requestId, manager, revision: manager?.changeRevision, origin: this.parentOrigin };
+        this._pendingSave = save;
 
         // Try to export using available methods
-        let blob;
+        let data;
         let filename;
 
         if (project && typeof project.exportToElpxBlob === 'function') {
-            blob = await project.exportToElpxBlob();
+            data = await project.exportToElpxBlob();
             filename = project.getExportFilename?.() || 'project.elpx';
         } else if (project?._yjsBridge?.exporter) {
-            blob = await project._yjsBridge.exporter.exportToBlob();
+            data = await project._yjsBridge.exporter.exportToBlob();
             filename = project._yjsBridge.exporter.buildFilename?.() || 'project.elpx';
         } else if (project?._yjsBridge && window.SharedExporters?.quickExport) {
             // The ELPX export every build ships (same path as REQUEST_EXPORT with format "elpx").
@@ -324,30 +360,36 @@ export default class EmbeddingBridge {
             if (!result?.success || !result.data) {
                 throw new Error(result?.error || 'Export failed');
             }
-            blob = new Blob([result.data]);
+            data = result.data;
             filename = result.filename || 'project.elpx';
         } else {
             throw new Error('Export not available');
         }
 
-        // Convert blob to ArrayBuffer
-        const bytes = await blob.arrayBuffer();
+        // WebKit can fail to read a large Blob rebuilt from already available ZIP bytes.
+        const { bytes } = await this.normalizeExportData(data);
 
-        // Handing the package to the host is the embedded save. Clear the dirty
-        // flag only after SAVE_FILE is delivered, so this transition emits
-        // PROJECT_SAVED and the next edit emits PROJECT_DIRTY. A failed export
-        // throws before this point and leaves the document dirty.
-        const delivered = this.postToParent({
+        if (!bytes.byteLength) throw new Error('Empty project export');
+        if (save !== this._pendingSave || save.origin !== this.parentOrigin) return;
+        save.delivered = this.postToParent({
             type: 'SAVE_FILE',
             requestId,
             bytes,
             filename,
             size: bytes.byteLength,
         });
-        const documentManager = project?._yjsBridge?.documentManager;
-        if (delivered && typeof documentManager?.markClean === 'function') {
-            documentManager.markClean();
+        // Existing hosts acknowledge delivery. Opt-in hosts acknowledge a successful write.
+        if (save.delivered && !confirmSave) this.confirmSave(requestId);
+    }
+
+    confirmSave(requestId) {
+        const save = this._pendingSave;
+        const manager = this.app.project?._yjsBridge?.documentManager;
+        if (!save?.delivered || save.requestId !== requestId || save.origin !== this.parentOrigin || save.manager !== manager) {
+            throw new Error('No matching save');
         }
+        this._pendingSave = null;
+        if (save.revision === manager?.changeRevision) manager?.markClean?.();
     }
 
     /**
@@ -448,7 +490,9 @@ export default class EmbeddingBridge {
         }
         if (ArrayBuffer.isView(data)) {
             return {
-                bytes: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+                bytes: data.buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
+                    ? data.buffer
+                    : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
                 mimeType: 'application/octet-stream',
             };
         }

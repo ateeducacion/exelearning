@@ -9,6 +9,8 @@
 
  
 
+import { isThemeImportBlocked } from '../workarea/themes/themeList.js';
+
 const YjsProjectBridge = require('./YjsProjectBridge');
 const { JSDOM } = require('jsdom');
 
@@ -167,10 +169,11 @@ describe('YjsProjectBridge', () => {
       ResourceFetcher: MockResourceFetcher,
       ResourceCache: MockResourceCache,
       eXeLearning: {
-        config: { basePath: '' },
+        config: { basePath: '', userStyles: 1 },
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               loadUserThemesFromIndexedDB: mock(async () => {}),
             },
           },
@@ -1169,6 +1172,35 @@ describe('YjsProjectBridge', () => {
       await bridge.initialize(123, 'test-token');
     });
 
+    it('uses the package style in a background export without installing it', async () => {
+      const setUserThemeFiles = mock(async () => {});
+      const setUserTheme = mock(async () => {});
+      bridge.resourceFetcher = { setUserThemeFiles };
+      bridge.resourceCache = { setUserTheme };
+      bridge._showThemeImportModal = mock(() => {});
+      global.eXeLearning = {
+        app: {
+          runtimeConfig: { embeddingConfig: { usePackageTheme: true } },
+          themes: { list: { isImportBlocked: isThemeImportBlocked, installed: {} }, selectTheme: mock(() => {}) },
+        },
+        config: { userStyles: 1 },
+      };
+      const config = new TextEncoder().encode('<theme/>');
+      const script = new Uint8Array([1, 2]);
+      const zip = { 'theme/config.xml': config, 'theme/style.js': script, 'content.xml': new Uint8Array() };
+
+      await bridge._checkAndImportTheme('custom-theme', null, zip);
+      expect(setUserThemeFiles).toHaveBeenCalledWith('custom-theme', { 'config.xml': config, 'style.js': script });
+      expect(bridge._showThemeImportModal).not.toHaveBeenCalled();
+      expect(setUserTheme).not.toHaveBeenCalled();
+      expect(global.eXeLearning.app.themes.selectTheme).not.toHaveBeenCalled();
+
+      global.eXeLearning.config.userStyles = 0;
+      await bridge._checkAndImportTheme('blocked', null, zip);
+      expect(setUserThemeFiles).toHaveBeenCalledTimes(1);
+      expect(global.eXeLearning.app.themes.selectTheme).toHaveBeenCalledWith('blocked', true);
+    });
+
     it('should select installed theme when available', async () => {
       // Setup mock for installed themes
       const mockSelectTheme = mock(() => Promise.resolve());
@@ -1177,6 +1209,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: { 'test-theme': { id: 'test-theme', name: 'test-theme' } },
             },
             selectTheme: mockSelectTheme,
@@ -1203,6 +1236,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // No themes installed
             },
             selectTheme: mockSelectTheme,
@@ -1242,7 +1276,7 @@ describe('YjsProjectBridge', () => {
       global.eXeLearning = {
         app: {
           themes: {
-            list: { installed: {} }, // No themes installed
+            list: { isImportBlocked: isThemeImportBlocked, installed: {} }, // No themes installed
             selectTheme: mockSelectTheme,
           },
         },
@@ -1270,6 +1304,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // No themes installed
             },
             selectTheme: mockSelectTheme,
@@ -1316,6 +1351,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // Theme not installed
             },
             selectTheme: mockSelectTheme,
@@ -1353,7 +1389,7 @@ describe('YjsProjectBridge', () => {
       global.eXeLearning = {
         app: {
           themes: {
-            list: { installed: {} },
+            list: { isImportBlocked: isThemeImportBlocked, installed: {} },
             selectTheme: mockSelectTheme,
           },
         },
@@ -1372,6 +1408,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: {}, // Theme not installed
             },
             selectTheme: mockSelectTheme,
@@ -1398,6 +1435,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: { 'custom-theme': { id: 'custom-theme' } },
             },
             selectTheme: mockSelectTheme,
@@ -1423,6 +1461,7 @@ describe('YjsProjectBridge', () => {
         app: {
           themes: {
             list: {
+              isImportBlocked: isThemeImportBlocked,
               installed: { 'custom-theme': { id: 'custom-theme' } },
             },
             selectTheme: mockSelectTheme,
@@ -6250,7 +6289,7 @@ describe('YjsProjectBridge', () => {
           },
         });
 
-        expect(bridge._loadUserThemeFromYjs).toHaveBeenCalledWith('new-theme', 'base64themedata');
+        expect(bridge._loadUserThemeFromYjs).toHaveBeenCalledWith('new-theme', 'base64themedata', false);
       });
 
       it('handles observer callback for deleted themes', async () => {
@@ -6404,6 +6443,40 @@ describe('YjsProjectBridge', () => {
     });
 
     describe('_loadUserThemeFromYjs - extended', () => {
+      it.each([{}, { userStyles: 0 }, { userStyles: true, themeRegistryOverride: { blockImportInstall: true } }])(
+        'blocks both package and collaborative theme installation for %j', async config => {
+          global.eXeLearning.config = config;
+          const themes = global.eXeLearning.app.themes;
+          themes.selectTheme = mock();
+          bridge._decompressThemeFromYjs = mock();
+          bridge._showThemeImportModal = mock();
+          await bridge._checkAndImportTheme('custom', new Blob(), { 'theme/config.xml': new Uint8Array() });
+          await bridge._loadUserThemeFromYjs('custom', 'theme', true);
+          expect(themes.selectTheme).toHaveBeenCalledWith('custom', true);
+          expect(bridge._showThemeImportModal).not.toHaveBeenCalled();
+          expect(bridge._decompressThemeFromYjs).not.toHaveBeenCalled();
+        },
+      );
+
+      it('does not install a synchronized theme when the host blocks it', async () => {
+        global.eXeLearning = { app: { themes: { list: { isImportBlocked: () => true } } } };
+        bridge._decompressThemeFromYjs = mock();
+        await bridge._loadUserThemeFromYjs('custom', 'data', true);
+        expect(bridge._decompressThemeFromYjs).not.toHaveBeenCalled();
+      });
+
+
+      it('keeps the local installation when a collaborator replaces a theme', async () => {
+        const files = { 'style.css': new Uint8Array([5]) };
+        global.eXeLearning.app.themes.list.installed = { custom: { isUserTheme: true } };
+        bridge.resourceFetcher.hasUserTheme = mock(() => true);
+        bridge._decompressThemeFromYjs = mock(() => ({ files }));
+        bridge._parseThemeConfigFromFiles = mock(() => ({ name: 'custom', isUserTheme: true }));
+        await bridge._loadUserThemeFromYjs('custom', 'replacement', true);
+        expect(bridge.resourceFetcher.setUserThemeFiles).toHaveBeenCalledWith('custom', files);
+        expect(bridge.resourceCache.setUserTheme).not.toHaveBeenCalled();
+      });
+
       it('returns early if theme already loaded in ResourceFetcher', async () => {
         bridge.resourceFetcher.hasUserTheme = mock(() => true);
         bridge._decompressThemeFromYjs = mock(() => {});
@@ -6594,6 +6667,14 @@ describe('YjsProjectBridge', () => {
         expect(mockConfirmShow).toHaveBeenCalledTimes(1);
         const args = mockConfirmShow.mock.calls[0][0];
         expect(args.title).toBe('Import style');
+      });
+
+      it('rechecks the host policy before installing a theme from a pending prompt', async () => {
+        bridge._showThemeImportModal('test-theme');
+        global.eXeLearning.app.themes.list.isImportBlocked = () => true;
+        await capturedConfirmExec();
+        expect(bridge._extractThemeFilesFromZip).not.toHaveBeenCalled();
+        expect(bridge._copyThemeToYjs).not.toHaveBeenCalled();
       });
 
       it('shows success toast after successful installation', async () => {
@@ -7987,6 +8068,7 @@ describe('YjsProjectBridge', () => {
 
     beforeEach(() => {
       mockMetadata = {
+        doc: { transact: fn => fn() },
         get: mock(() => undefined),
         set: mock(() => undefined),
         observe: mock(() => undefined),
@@ -8011,14 +8093,14 @@ describe('YjsProjectBridge', () => {
       bridge.documentManager = {
         getMetadata: getMetadataMock,
       };
-      window.SharedExporters = { generatePreviewForSW: mock(async () => ({ success: true, files: {} })) };
+      window.SharedExporters = { generatePreviewFiles: mock(async () => ({ success: true, files: {} })) };
 
       await bridge.generateScreenshotFromFirstPage();
 
-      expect(window.SharedExporters.generatePreviewForSW).not.toHaveBeenCalled();
+      expect(window.SharedExporters.generatePreviewFiles).not.toHaveBeenCalled();
     });
 
-    it('returns early when SharedExporters.generatePreviewForSW is not available', async () => {
+    it('returns early when SharedExporters.generatePreviewFiles is not available', async () => {
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
@@ -8042,12 +8124,12 @@ describe('YjsProjectBridge', () => {
       expect(mockMetadata.set).not.toHaveBeenCalled();
     });
 
-    it('returns early when generatePreviewForSW returns success false', async () => {
+    it('returns early when generatePreviewFiles returns success false', async () => {
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({ success: false, error: 'preview failed' })),
+        generatePreviewFiles: mock(async () => ({ success: false, error: 'preview failed' })),
       };
 
       await bridge.generateScreenshotFromFirstPage();
@@ -8056,11 +8138,11 @@ describe('YjsProjectBridge', () => {
     });
 
     it('concurrency guard prevents double execution', async () => {
-      const generatePreviewForSW = mock(async () => ({ success: false }));
+      const generatePreviewFiles = mock(async () => ({ success: false }));
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
-      window.SharedExporters = { generatePreviewForSW };
+      window.SharedExporters = { generatePreviewFiles };
 
       // Start two concurrent calls; the guard should make the second a no-op
       const [, second] = await Promise.all([
@@ -8068,8 +8150,8 @@ describe('YjsProjectBridge', () => {
         bridge.generateScreenshotFromFirstPage(),
       ]);
 
-      // generatePreviewForSW should have been called at most once
-      expect(generatePreviewForSW).toHaveBeenCalledTimes(1);
+      // generatePreviewFiles should have been called at most once
+      expect(generatePreviewFiles).toHaveBeenCalledTimes(1);
     });
 
     it('returns early when index.html is missing from preview files', async () => {
@@ -8078,7 +8160,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: { 'other.html': encoder.encode('<html></html>').buffer },
         })),
@@ -8095,7 +8177,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: { 'index.html': encoder.encode('<html><body></body></html>').buffer },
         })),
@@ -8113,7 +8195,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: { 'index.html': encoder.encode('<html><body>content</body></html>').buffer },
         })),
@@ -8125,6 +8207,51 @@ describe('YjsProjectBridge', () => {
       expect(mockMetadata.set).toHaveBeenCalledWith('screenshot', 'data:image/png;base64,fakeScreenshot');
     });
 
+    it('stores the thumbnail as a system update without clearing edits made during capture', async () => {
+      const doc = new window.Y.Doc();
+      const metadata = doc.getMap('metadata');
+      const origins = [];
+      doc.on('update', (_update, origin) => origins.push(origin));
+      bridge.documentManager = { getMetadata: () => metadata, markClean: vi.fn() };
+      window.SharedExporters = {
+        generatePreviewFiles: async () => ({
+          success: true,
+          files: { 'index.html': new TextEncoder().encode('<html><body>sample</body></html>') },
+        }),
+      };
+      bridge._captureHtmlAsScreenshot = async () => {
+        metadata.set('title', 'Still unsaved');
+        return 'data:image/png;base64,thumbnail';
+      };
+
+      try {
+        await bridge.generateScreenshotFromFirstPage();
+        expect(metadata.get('screenshot')).toBe('data:image/png;base64,thumbnail');
+        expect(origins).toEqual([null, 'system']);
+        expect(bridge.documentManager.markClean).not.toHaveBeenCalled();
+      } finally {
+        doc.destroy();
+      }
+    });
+
+    it('keeps a custom screenshot selected during automatic capture', async () => {
+      bridge.documentManager = { getMetadata: () => mockMetadata };
+      window.SharedExporters = {
+        generatePreviewFiles: async () => ({
+          success: true,
+          files: { 'index.html': new TextEncoder().encode('<html><body>sample</body></html>') },
+        }),
+      };
+      bridge._captureHtmlAsScreenshot = async () => {
+        mockMetadata.get = () => 'data:image/png;base64,custom';
+        return 'data:image/png;base64,thumbnail';
+      };
+
+      await bridge.generateScreenshotFromFirstPage();
+
+      expect(mockMetadata.set).not.toHaveBeenCalled();
+    });
+
     it('inlines CSS link tags as style tags in the HTML passed to capture', async () => {
       const encoder = new TextEncoder();
       let capturedHtml = '';
@@ -8132,7 +8259,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><head><link rel="stylesheet" href="theme/style.css"></head><body></body></html>').buffer,
@@ -8158,7 +8285,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><head></head><body><script>alert(1)<\/script></body></html>').buffer,
@@ -8182,7 +8309,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><head></head><body></body></html>').buffer,
@@ -8200,6 +8327,31 @@ describe('YjsProjectBridge', () => {
       expect(capturedHtml).toContain('#siteNav');
     });
 
+    it('uses the packaged poster without fetching video or audio for a thumbnail', async () => {
+      global.document = originalDocument;
+      const media = '<video controls poster="content/still.svg" width="426" height="240" src="clip.mp4"></video>' +
+        '<audio controls><source src="tone.wav"></audio><video src="second.webm"></video>';
+      bridge.documentManager = { getMetadata: () => mockMetadata };
+      const generatePreviewFiles = vi.fn(async () => ({
+        success: true,
+        files: {
+          'index.html': new TextEncoder().encode('<html><body>' + media + '</body></html>'),
+          'content/still.svg': new TextEncoder().encode('<svg/>'),
+        },
+      }));
+      window.SharedExporters = { generatePreviewFiles };
+      bridge._captureHtmlAsScreenshot = vi.fn();
+
+      await bridge.generateScreenshotFromFirstPage();
+
+      const [html] = bridge._captureHtmlAsScreenshot.mock.calls[0];
+      expect(html).toContain('data:image/svg+xml;base64,PHN2Zy8+');
+      expect(html).toContain('width="426"');
+      expect(html).toContain('height="240"');
+      expect(html).not.toMatch(/still\.svg|clip\.mp4|tone\.wav|second\.webm/);
+      expect(generatePreviewFiles.mock.calls[0][4]).toMatchObject({ nativeMedia: true });
+    });
+
     it('converts img src attributes to data URIs', async () => {
       const encoder = new TextEncoder();
       let capturedHtml = '';
@@ -8207,7 +8359,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => ({
+        generatePreviewFiles: mock(async () => ({
           success: true,
           files: {
             'index.html': encoder.encode('<html><body><img src="img/test.png"></body></html>').buffer,
@@ -8228,12 +8380,12 @@ describe('YjsProjectBridge', () => {
       expect(capturedHtml).not.toContain('src="img/test.png"');
     });
 
-    it('catches and suppresses errors thrown by generatePreviewForSW', async () => {
+    it('catches and suppresses errors thrown by generatePreviewFiles', async () => {
       bridge.documentManager = {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => { throw new Error('boom'); }),
+        generatePreviewFiles: mock(async () => { throw new Error('boom'); }),
       };
 
       // Should not throw
@@ -8246,7 +8398,7 @@ describe('YjsProjectBridge', () => {
         getMetadata: mock(() => mockMetadata),
       };
       window.SharedExporters = {
-        generatePreviewForSW: mock(async () => { throw new Error('failure'); }),
+        generatePreviewFiles: mock(async () => { throw new Error('failure'); }),
       };
 
       await bridge.generateScreenshotFromFirstPage();

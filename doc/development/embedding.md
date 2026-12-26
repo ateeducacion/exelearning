@@ -27,14 +27,15 @@ The embedded static editor communicates with its parent window via a `postMessag
 │  │   eXeLearning Static Editor        │  │
 │  │   ├── Reads __EXE_EMBEDDING_CONFIG │  │
 │  │   ├── EmbeddingBridge (postMessage)│  │
-│  │   └── Blob URL preview fallback    │  │
+│  │   └── Local opaque preview         │  │
 │  └────────────────────────────────────┘  │
 └──────────────────────────────────────────┘
 ```
 
 ## Quick Start
 
-Minimal HTML to embed the editor:
+For a same-origin installation, inject this configuration into the editor's
+HTML before the editor starts.
 
 ```html
 <script>
@@ -49,7 +50,11 @@ window.__EXE_EMBEDDING_CONFIG__ = {
     },
 };
 </script>
+```
 
+In the host page, check the sending frame and origin before acting on a message.
+
+```html
 <iframe
     id="exe-editor"
     src="/path/to/exelearning/static/index.html"
@@ -57,7 +62,9 @@ window.__EXE_EMBEDDING_CONFIG__ = {
 ></iframe>
 
 <script>
+const editor = document.getElementById('exe-editor');
 window.addEventListener('message', (event) => {
+    if (event.source !== editor.contentWindow || event.origin !== location.origin) return;
     if (event.data?.type === 'EXELEARNING_READY') {
         console.log('Editor ready!', event.data.version);
     }
@@ -72,6 +79,8 @@ Set `window.__EXE_EMBEDDING_CONFIG__` on the **iframe's** `contentWindow` before
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `basePath` | `string` | `'.'` | Base URL for static files. Overrides auto-detection. |
+| `initialProjectUrl` | `string` | unset | Load an existing package at startup. Wait for explicit import confirmation before replacing it. |
+| `usePackageTheme` | `boolean` | `false` | In a disposable export iframe, use the bundled style without asking to install it. The site's theme policy still applies. |
 | `parentOrigin` | `string` | `null` | Origin of the parent window (used for initial response). |
 | `trustedOrigins` | `string[]` | `[]` | Allowed message origins. Empty = accept all. |
 | `locale` | `string` | auto | Override locale (e.g., `'es'`, `'en'`). Takes precedence over the user's saved language preference on every load, so a language change made in the editor is not kept across reloads while the host keeps passing `locale`. |
@@ -82,7 +91,7 @@ Set `window.__EXE_EMBEDDING_CONFIG__` on the **iframe's** `contentWindow` before
 | Key | Type | Effect |
 |-----|------|--------|
 | `fileMenu` | `boolean` | Hides the File dropdown menu |
-| `saveButton` | `boolean` | Hides the Save button |
+| `saveButton` | `boolean` | Hides Save and leaves Ctrl/Cmd+S and Ctrl/Cmd+Shift+S to the host. Register a keydown listener in the trusted editor document to handle them. |
 | `shareButton` | `boolean` | Hides the Share button |
 | `userMenu` | `boolean` | Hides the user menu |
 | `downloadButton` | `boolean` | Hides the Download button |
@@ -114,22 +123,33 @@ window.addEventListener('message', (event) => {
 
 ### Stage 2: `DOCUMENT_LOADED`
 
-Fires when the project document is fully loaded and ready for interaction. After this event, the parent can safely call `REQUEST_SAVE`, `REQUEST_EXPORT`, `GET_STATE`, and `GET_PROJECT_INFO`.
+If the host supplies `initialProjectUrl`, enable save and export only when
+`projectImported === true`. An older editor may omit this field even when
+the requested file failed to load. Keep the original file in that case.
+
+Without a startup file the editor announces `DOCUMENT_LOADED` with
+`projectImported: false`. A host can start a new project or send `OPEN_FILE`
+and await its matching `OPEN_FILE_SUCCESS` before editing an existing file.
 
 ```javascript
-// From within the iframe (editor code):
-window.eXeLearning.documentReady.then(() => {
-    // Project document is fully loaded, all operations available
-});
-
-// From the parent window (LMS plugin):
+// Same-origin host opening an existing project through initialProjectUrl.
 window.addEventListener('message', (event) => {
-    if (event.data?.type === 'DOCUMENT_LOADED') {
-        const { projectId, isDirty, pageCount } = event.data;
-        // Document is ready — enable save/export buttons, query state, etc.
+    if (event.source !== editor.contentWindow || event.origin !== location.origin) return;
+    const message = event.data;
+    if (message?.type === 'DOCUMENT_LOAD_ERROR') {
+        showImportError();
+    } else if (message?.type === 'DOCUMENT_LOADED') {
+        if (message.projectImported === true) enableSaveAndExport();
+        else showImportError();
     }
 });
 ```
+
+For a background export, create a fresh iframe with `initialProjectUrl` and
+`usePackageTheme: true`. The editor reads the style from the imported package
+into the frame's resource cache without installing it in the user's library.
+Remove the iframe after the export or a load error. Leave this option off
+during interactive editing so the author can choose whether to install the style.
 
 ### Typical Lifecycle
 
@@ -137,8 +157,122 @@ window.addEventListener('message', (event) => {
 1. Editor loads in iframe
 2. EXELEARNING_READY fires → parent can send OPEN_FILE, CONFIGURE
 3. Project document loads (Yjs, IndexedDB, structure)
-4. DOCUMENT_LOADED fires → parent can use REQUEST_SAVE, GET_STATE, etc.
+4. DOCUMENT_LOADED reports the import result, or DOCUMENT_LOAD_ERROR reports failure
 ```
+
+## Optional host modules
+
+The static ZIP includes `app/embedding/manifest.json`. Its `version` and
+`build` identify the editor. Its `capabilities` come from the same list as
+`EXELEARNING_READY`. Verify the downloaded ZIP's checksum separately. Older
+ZIPs can lack this file. Check the actual frame's messages before saving.
+
+### Same-origin editor client
+
+The parent can import `app/embedding/EmbeddingClient.js` without a framework.
+Use it with a trusted editor that has the embedding configuration above.
+Subscribe before navigating the iframe. In this example the host owns
+`frame`, `editorUrl`, `bytes`, `filename` and the storage operation.
+
+```js
+import { EmbeddingClient } from './app/embedding/EmbeddingClient.js';
+
+const editor = new EmbeddingClient(frame);
+const ready = editor.ready();
+frame.src = editorUrl;
+await ready;
+await editor.openFile({ bytes, filename }); // transfers the ArrayBuffer
+
+async function save() {
+    const project = await editor.requestSave();
+    await storeProject(project.bytes); // resolve only on a confirmed write
+    return project.confirm(); // false means keep editing
+}
+```
+
+For a configured `initialProjectUrl`, call `editor.ready('DOCUMENT_LOADED')`
+before navigating instead. Require `projectImported === true` for that
+file. A blank editor can still receive `openFile`. Use `editor.onMessage`
+for shortcuts or dirty events and `editor.destroy()` when closing the frame.
+
+Keep a single write in flight. A timed-out export produced no bytes for
+the host to store. If a write loses its response, check the stored revision
+before retrying. If confirmation times out after a successful write, keep
+the editor open and report that the file was stored. Never retry a write
+automatically. Older bridges without `CONFIRM_SAVE` only report dirty events.
+
+### Local ELPX reader
+
+A host that has the complete ELPX in the browser can import
+`app/embedding/package-reader.min.js`. It exports `readPackage(archive)`,
+`PREVIEW_SANDBOX` and `renderPackage(frame, input, options)`. Give the frame
+the sandbox before mounting it. Pass the decoded `entries`, the validated
+`indexEntry`, original `bytes` and `filename` as input. The host supplies
+the external-media host and child, plus optional `teacher` and `retryLabel`
+settings. Pass an installed editor asset `root` ending in a slash to reuse
+its iDevices and MathJax. A standalone host uses `root: ''` (the default)
+to load packaged icons, MathJax extensions and fonts, with case-insensitive
+lookup for older web exports. It needs no editor or content service worker.
+An incomplete export must be fixed at its source.
+
+The loader writes the frame's `allow` on every page: no camera, microphone,
+geolocation or payment, and `fullscreen *`, so that a game's fullscreen button
+works in every engine. A bare `fullscreen` names the origin of the frame's
+address. A `data:` document has none, and Firefox and Safari then refuse.
+A host that writes the course frame itself, as for published content, gives
+the same permission: `fullscreen *` in `allow`, or `allowfullscreen` with no
+`fullscreen` entry in `allow`.
+
+The editor calls `preparePreviewPage` with its in-memory export. The reader
+calls it with decoded entries, then uses the same opaque document loader.
+Only the reader imports the ZIP decoder. Neither host reads the course DOM.
+
+The optional `initial` position is `{ path, search, hash }`. The loader
+forwards `q`, `nav`, `exe-presentation` and the fragment. Only the host can
+enable teacher mode. By default the reader handles course links. Supply
+`onNavigate(position)` to own navigation, call `dispose.navigate(position)`
+to show a page or replay history, and store positions only after success.
+Set `openExternal: false` to retain native web links in the sandbox. Use
+`onMissing` to report unavailable links or a missing original archive for
+a legacy restored course. Call the returned `dispose()` and detach the
+media host before replacing the frame.
+
+The reader follows a link to a page of the package even when a script
+cancelled the click, provided the click fell on the link itself. Themes
+exported by earlier versions close their menu on a narrow screen this way:
+they cancel the click and assign the location, which a document without an
+address cannot resolve. The reader follows the link's own address, and for a
+link of the course menu (`#siteNav`) adds `nav=false`, as those themes do, so
+the next page opens with its menu closed. A cancelled click on something
+inside a link, such as the button that unfolds a submenu, is left alone. The sandbox
+opens no window, so a link that asks for one (`target="_blank"`) on a
+packaged image downloads the file, like other attachments. A link with a
+`download` attribute is left to the browser.
+
+The reader checks paths, entry count and byte limits before returning
+binary entries. Audio and video use a reusable `Blob` per entry. Other
+entries are `Uint8Array` values. In the course page the address of an audio
+or video file, or of a subtitle track, ends in the file name as a fragment
+(`blob:…#/clip.mp4`): page scripts and the media player read the kind of
+file from it. An image that a script names at run time, in a `src` or in a
+`url(...)` of a style it sets on an element of the page, resolves to the
+packaged file. The host can still download the original
+ELPX or pass it to the editor. Budget for both the original and expanded
+data. Published content can continue using HTTP and range requests
+without this module.
+
+`readPackage` takes a `Blob` or an `ArrayBuffer`. Prefer the `Blob`, for
+example `await response.blob()`: audio and video stored without
+compression, as the editor exports them, are then parts of it and not copies.
+Compressed media is still expanded when the package opens, so data that cannot
+be expanded is reported at once. The checksums of the entries are not checked.
+A `File` picked by the user can change or be on a drive that is removed. The
+reader copies its stored media, one file at a time, and the course does not
+depend on it after opening. The browser may keep that copy on disk instead of
+in memory. Pass the `File` itself: a `Blob` made from it, with `slice()` or
+`new Blob([file])`, still depends on the file on disk and is not copied.
+Rebuild the distributed file with `bun scripts/build-package-reader.ts`
+after changing its source, preview helpers or fflate.
 
 ## postMessage Protocol
 
@@ -163,27 +297,36 @@ Sent when the editor infrastructure is initialized (Stage 1). The project docume
 {
     type: 'EXELEARNING_READY',
     version: '4.0.0',
-    capabilities: ['OPEN_FILE', 'REQUEST_SAVE', 'GET_PROJECT_INFO', 'REQUEST_EXPORT', 'GET_STATE', 'CONFIGURE']
+    capabilities: ['OPEN_FILE', 'REQUEST_SAVE', 'CONFIRM_SAVE', 'GET_PROJECT_INFO', 'REQUEST_EXPORT', 'GET_STATE', 'CONFIGURE']
 }
 ```
 
 #### `DOCUMENT_LOADED` (editor -> parent)
 
-Sent when the project document is fully loaded and ready for interaction (Stage 2). After receiving this, the parent can safely call `REQUEST_SAVE`, `REQUEST_EXPORT`, `GET_STATE`, etc.
+Sent when the document is ready (Stage 2). Check the import result before replacing a stored project.
 
 ```javascript
 // Received by parent:
 {
     type: 'DOCUMENT_LOADED',
+    projectImported: true,
     projectId: 'uuid-...',
     isDirty: false,
     pageCount: 5
 }
 ```
 
+#### `DOCUMENT_LOAD_ERROR` (editor -> parent)
+
+A configured project could not be downloaded or imported, or the user cancelled
+the import. The message carries a generic error without the project URL.
+The editor rejects `REQUEST_SAVE` and `REQUEST_EXPORT` until an import succeeds.
+A host can reload the editor to retry or send `OPEN_FILE` with the intended file.
+
 #### `OPEN_FILE` (parent -> editor)
 
-Open a `.elpx` file from bytes.
+Open a `.elpx` file from bytes. Cancellation and ZIP limit rejections return
+`OPEN_FILE_ERROR` with the same `requestId`. Keep the previous project identity.
 
 ```javascript
 // Send to editor:
@@ -225,9 +368,34 @@ iframe.contentWindow.postMessage({
 }
 ```
 
-Sending `SAVE_FILE` completes the embedded save. The editor marks the open
-document clean and emits `PROJECT_SAVED`. The next edit emits `PROJECT_DIRTY`
-again. `REQUEST_SAVE_ERROR` leaves the document dirty.
+`SAVE_FILE` delivers bytes. A host should enable saving only after the
+intended document has loaded, allow one save at a time and use a fresh
+`requestId` for each attempt. Check the editor origin, frame, reply type,
+request ID and non-empty bytes before writing. Keep the editor open on error.
+
+#### `CONFIRM_SAVE` (parent -> editor)
+
+If `EXELEARNING_READY.capabilities` includes `CONFIRM_SAVE`, send
+`data: { confirmSave: true }` with `REQUEST_SAVE`. The editor keeps the
+document dirty while the host writes the file. On success, send the original
+ID back to the same editor.
+
+```javascript
+iframe.contentWindow.postMessage({ type: 'CONFIRM_SAVE', requestId: 'save-1' }, editorOrigin);
+```
+
+The matching `STATE` reply includes `isDirty`. Close only when it is
+`false` and the host has seen no later edit. A new edit during export or
+storage stays dirty. The editor accepts a confirmation only once for the
+latest delivered save of the same document. Treat `CONFIRM_SAVE_ERROR` or
+a missing reply conservatively. Check the stored version before repeating a
+write that already succeeded.
+
+On failure or cancellation, omit confirmation and offer a retry with a new
+ID. `REQUEST_EXPORT` never acknowledges a save. Without opt-in, delivery
+retains the legacy clean transition for an unchanged document. Older editors
+can emit `PROJECT_SAVED` before storage finishes. In that case the host
+must track pending writes, subsequent edits and failures itself.
 
 #### `REQUEST_EXPORT` (parent -> editor)
 
@@ -371,12 +539,23 @@ The editor sends `EXELEARNING_EVENT` messages for state changes:
 
 ## Preview
 
-The editor preview works in two modes:
+An embedded editor runs [the same isolated viewer](preview-architecture.md)
+as the standalone editor. It sends a generated page and local resources to
+a sandboxed frame over a dedicated channel. It needs no preview endpoints,
+worker registration or additional upload. Keep the editor's parent protocol
+separate. Accept save messages only from the actual editor, with its expected
+origin, and authorize the save on the server.
 
-1. **Service Worker** (default): When the editor can register a Service Worker, preview files are served via the SW for accurate rendering.
-2. **Blob URL fallback** (embedded): When SW registration fails (cross-origin iframes), the preview generates a self-contained HTML file with inlined CSS/JS/images and loads it via a blob URL.
+Ship the complete editor including `app/preview.html` at its configured
+base path. If the trusted editor loads through `srcdoc`, set `<base href>`
+to the editor directory. Serve the detached shell on the editor's origin.
+The editor checks the reply's origin and the window it opened.
+The lesson still runs in a separate sandboxed frame.
 
-The fallback is automatic and requires no configuration.
+Allow the local data-document bootstrap under the editor's frame
+policy. The editor uses `same-origin` as its default referrer policy and the
+preview frame specifies `no-referrer`. The external player has an explicit
+provider policy. See [viewer distribution](external-media-vendoring.md).
 
 ## YouTube "Error 153" and `referrerpolicy`
 

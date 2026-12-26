@@ -139,6 +139,12 @@ export function getBuildHash(): string {
     return buildHash;
 }
 
+/** Report the same protocol as EXELEARNING_READY without booting the browser. */
+export function generateEmbeddingManifest(version: string, build: string): string {
+    const { EMBEDDING_CAPABILITIES: capabilities } = require('../public/app/core/EmbeddingBridge.js');
+    return JSON.stringify({ version, build, capabilities }, null, 2);
+}
+
 /**
  * Appends version query string to local asset URLs in HTML content.
  * Skips external URLs, data URLs, template placeholders, and already versioned URLs.
@@ -998,6 +1004,7 @@ const STATIC_ASSETS = [
     './',
     './index.html',
     './app/app.bundle.js',
+    './app/preview.html',
     './app/yjs/exporters.bundle.js',
     './libs/yjs/yjs.min.js',
     './libs/yjs/y-indexeddb.min.js',

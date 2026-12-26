@@ -16,6 +16,7 @@ const {
 const { checkLink } = require('./link-check');
 const { extractZipEntries } = require('./zip-extract');
 const { createFileReadGrants } = require('./file-read-grants');
+const { guardIpcMain, isEditorUrl } = require('./ipc-sender-guard');
 const { savePrintPreviewAsPdf } = require('./print-to-pdf');
 const { printPreview } = require('./print-preview');
 const {
@@ -27,17 +28,19 @@ const contextMenu = require('electron-context-menu').default;
 // Register custom protocol BEFORE app.whenReady()
 // CRITICAL: This must be called before any window is created
 // Enables Service Workers with custom protocols (supported in Electron 10.x+)
-protocol.registerSchemesAsPrivileged([{
-    scheme: 'app',
-    privileges: {
-        standard: true,           // URLs follow RFC 3986
-        secure: true,             // Treated as HTTPS (required for SW)
-        allowServiceWorkers: true, // CRITICAL: Enables Service Workers
-        supportFetchAPI: true,    // Allows fetch() requests
-        corsEnabled: true,        // Allows CORS
-        stream: true,             // Enables streaming for media
-    }
-}]);
+protocol.registerSchemesAsPrivileged([
+    {
+        scheme: 'app',
+        privileges: {
+            standard: true,           // URLs follow RFC 3986
+            secure: true,             // Treated as HTTPS (required for SW)
+            allowServiceWorkers: true, // CRITICAL: Enables Service Workers
+            supportFetchAPI: true,    // Allows fetch() requests
+            corsEnabled: true,        // Allows CORS
+            stream: true,             // Enables streaming for media
+        },
+    },
+]);
 
 // Determine the base path depending on whether the app is packaged when we enable "asar" packaging
 const basePath = app.isPackaged ? process.resourcesPath : app.getAppPath();
@@ -101,6 +104,9 @@ const MIME_TYPES = {
     '.dtd': 'application/xml-dtd',
 };
 
+// The detached shell is also an app: window. Only the editor main frame may call IPC.
+const ipc = guardIpcMain(ipcMain);
+
 /**
  * Register the app:// protocol handler
  * Serves static files from the static directory
@@ -162,12 +168,6 @@ function registerProtocolHandler() {
             // Build headers
             const headers = { 'Content-Type': mimeType };
 
-            // Special headers for Service Worker
-            if (pathname === '/preview-sw.js') {
-                headers['Service-Worker-Allowed'] = '/';
-                headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
-            }
-
             return new Response(await response.arrayBuffer(), {
                 status: 200,
                 headers,
@@ -179,7 +179,7 @@ function registerProtocolHandler() {
     });
 
     protocolHandlerRegistered = true;
-    console.log('[Electron] Protocol handler registered for app://');
+    console.log('[Electron] Registered app:// protocol handler');
 }
 
 // Optional: force a predictable path/name
@@ -524,73 +524,47 @@ function applyCombinedEnvToProcess() {
 // Detecta si una URL es externa (debe abrirse en navegador del sistema)
 function isExternalUrl(url) {
     try {
-        const parsed = new URL(url);
-        // URLs blob: y about: son internas (usadas por preview)
-        if (parsed.protocol === 'blob:' || parsed.protocol === 'about:') {
-            return false;
-        }
-        // app:// protocol is internal (our custom protocol)
-        if (parsed.protocol === 'app:') {
-            return false;
-        }
-        // URLs http/https que no sean localhost son externas
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-            const host = parsed.hostname.toLowerCase();
-            if (host === 'localhost' || host === '127.0.0.1') {
-                return false;
-            }
-            return true;
-        }
-        return false;
+        const { protocol, hostname, username, password } = new URL(url);
+        return (protocol === 'https:' || protocol === 'http:') &&
+            !username && !password && hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '[::1]';
     } catch {
         return false;
     }
 }
 
-// Handler factory: creates an identical handler for any window
-function attachOpenHandler(win) {
-    // Get parent size & position
-    const { width, height } = win.getBounds();
-    const [mainX, mainY] = win.getPosition();
-
-    win.webContents.setWindowOpenHandler(({ url }) => {
-        // URLs externas → abrir en navegador del sistema
+function attachOpenHandler(win, childUrl = null) {
+    const editor = childUrl === null || isEditorUrl(childUrl);
+    const contents = win.webContents;
+    contents.setWindowOpenHandler(({ url }) => {
         if (isExternalUrl(url)) {
             shell.openExternal(url);
             return { action: 'deny' };
         }
+        // Only File > New needs an editor. The detached shell, PDF viewer and print tabs have no IPC bridge.
+        const newEditor = isEditorUrl(url);
+        if (!editor || !(newEditor || url === 'app://localhost/app/preview.html' ||
+            url === 'about:blank' || url.startsWith('blob:app://localhost/'))) return { action: 'deny' };
 
-        // For internal URLs (blob:, about:blank, localhost), let Electron handle automatically
-        // This ensures window.open() returns a proper reference so fallback code doesn't run
+        const { x, y, width, height } = win.getBounds();
         return {
             action: 'allow',
             overrideBrowserWindowOptions: {
-                x: mainX + 10,
-                y: mainY + 10,
-                width,
-                height,
-                modal: false,
+                x: x + 10, y: y + 10, width, height,
                 webPreferences: {
                     nodeIntegration: false,
                     contextIsolation: true,
-                    preload: path.join(__dirname, 'preload.js'),
+                    sandbox: true,
+                    ...(newEditor ? { preload: path.join(__dirname, 'preload.js') } : {}),
                 },
                 tabbingIdentifier: 'mainGroup',
             },
         };
     });
-
-    // Attach open handler to child windows when they're created
-    win.webContents.on('did-create-window', (childWindow) => {
-        attachOpenHandler(childWindow);
-    });
-
-    // Interceptar navegación a URLs externas (enlaces sin target="_blank")
-    win.webContents.on('will-navigate', (event, url) => {
-        if (isExternalUrl(url)) {
-            event.preventDefault();
-            shell.openExternal(url);
-        }
+    contents.on('did-create-window', (child, { url }) => attachOpenHandler(child, url));
+    contents.on('will-navigate', (event, url) => {
+        if (editor ? isEditorUrl(url) : url === childUrl) return;
+        event.preventDefault();
+        if (isExternalUrl(url)) shell.openExternal(url);
     });
 }
 
@@ -704,7 +678,7 @@ async function getCloseCopyFromRenderer(win) {
             resolve(null);
         }, 3000);
 
-        ipcMain.once('app:close-copy-response', (_event, copy) => {
+        ipc.once('app:close-copy-response', (_event, copy) => {
             clearTimeout(timeout);
             resolve(copy || null);
         });
@@ -753,6 +727,7 @@ async function createWindow() {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             preload: path.join(__dirname, 'preload.js'),
         },
         tabbingIdentifier: 'mainGroup',
@@ -761,6 +736,7 @@ async function createWindow() {
 
     // Show the menu bar in development mode, hide it in production
     mainWindow.setMenuBarVisibility(isDev);
+    attachOpenHandler(mainWindow);
     attachEditorWindowCloseGuard(mainWindow);
 
     // Maximize the window and open it
@@ -1121,7 +1097,7 @@ function streamToFile(downloadUrl, targetPath, wc, redirects = 0) {
 }
 
 // Export a ZIP URL to a chosen folder by downloading and unzipping
-ipcMain.handle('app:exportToFolder', async (e, { downloadUrl, projectKey, suggestedDirName }) => {
+ipc.handle('app:exportToFolder', async (e, { downloadUrl, projectKey, suggestedDirName }) => {
     const senderWindow = BrowserWindow.fromWebContents(e.sender);
     try {
         const lastUsedDir = getLastUsedDir();
@@ -1173,7 +1149,7 @@ ipcMain.handle('app:exportToFolder', async (e, { downloadUrl, projectKey, sugges
 });
 
 // Export base64 ZIP data to a chosen folder by unzipping (for client-side exports)
-ipcMain.handle('app:exportBufferToFolder', async (e, { base64Data, suggestedDirName }) => {
+ipc.handle('app:exportBufferToFolder', async (e, { base64Data, suggestedDirName }) => {
     const senderWindow = BrowserWindow.fromWebContents(e.sender);
     try {
         const lastUsedDir = getLastUsedDir();
@@ -1211,7 +1187,7 @@ ipcMain.handle('app:exportBufferToFolder', async (e, { base64Data, suggestedDirN
 // base64-encoded zip the renderer can feed into importFromElpxViaYjs.
 // The folder layout is the same one that lives inside an .elpx — this
 // handler is the inverse of app:exportBufferToFolder.
-ipcMain.handle('app:openProjectFolder', async (e) => {
+ipc.handle('app:openProjectFolder', async (e) => {
     const senderWindow = BrowserWindow.fromWebContents(e.sender);
     const lastUsedDir = getLastUsedDir();
     const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow, {
@@ -1268,11 +1244,6 @@ ipcMain.handle('app:openProjectFolder', async (e) => {
     } catch (err) {
         return { ok: false, error: err?.message || 'unknown' };
     }
-});
-
-// Every time any window is created, we apply the handler to it
-app.on('browser-window-created', (_event, window) => {
-    attachOpenHandler(window);
 });
 
 bootstrapFileOpenHandlers();
@@ -1348,6 +1319,7 @@ app.on('new-window-for-tab', () => {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             preload: path.join(__dirname, 'preload.js'),
         },
         tabbingIdentifier: 'mainGroup',
@@ -1375,7 +1347,7 @@ app.whenReady().then(() => {
         writeSettings,
         onError: error => console.warn('[SpellChecker] Settings operation failed:', error),
     });
-    registerSpellCheckerIpc(ipcMain, spellCheckerController);
+    registerSpellCheckerIpc(ipc, spellCheckerController);
     spellCheckerController.applyPersisted();
     // A fresh process has no file "currently associated" with the window
     // yet — clear the on-disk slot so a leftover filename from a previous
@@ -1456,13 +1428,13 @@ async function saveUrlWithDialog(e, { downloadUrl, projectKey, suggestedName }) 
         return false;
     }
 }
-ipcMain.handle('app:save', saveUrlWithDialog);
-ipcMain.handle('app:saveAs', saveUrlWithDialog);
+ipc.handle('app:save', saveUrlWithDialog);
+ipc.handle('app:saveAs', saveUrlWithDialog);
 
 // Persist the file currently associated with the window so the next Save
 // dialog pre-fills with its name. Called by the renderer when the user picks
 // a file from disk (File > Open or Electron file association).
-ipcMain.handle('app:setSavedPath', async (_e, payload = {}) => {
+ipc.handle('app:setSavedPath', async (_e, payload = {}) => {
     try {
         const filePath = typeof payload === 'string' ? payload : payload?.filePath;
         const split = splitSavePath(filePath);
@@ -1476,7 +1448,7 @@ ipcMain.handle('app:setSavedPath', async (_e, payload = {}) => {
 
 // Forget the previously-associated file. Called by the renderer when the user
 // starts a fresh project so the Save dialog falls back to the project title.
-ipcMain.handle('app:clearSavedPath', async () => {
+ipc.handle('app:clearSavedPath', async () => {
     try {
         clearCurrentFileSaveInfo();
         return true;
@@ -1486,7 +1458,7 @@ ipcMain.handle('app:clearSavedPath', async () => {
 });
 
 // Open system file picker for .elpx files (offline open)
-ipcMain.handle('app:openElp', async e => {
+ipc.handle('app:openElp', async e => {
     const senderWindow = BrowserWindow.fromWebContents(e.sender);
     const lastUsedDir = getLastUsedDir();
     const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow, {
@@ -1501,17 +1473,17 @@ ipcMain.handle('app:openElp', async e => {
 });
 
 // Read file contents as base64 for upload (renderer builds a File), only for granted paths
-ipcMain.handle('app:readFile', async (_e, { filePath } = {}) => fileReadGrants.read(filePath));
+ipc.handle('app:readFile', async (_e, { filePath } = {}) => fileReadGrants.read(filePath));
 
 // Check an external link from the main process, where CORS does not apply,
 // and report the real HTTP status — same outcome as server-side validation.
 // Policy, network-stack rationale (undici primary, net.fetch as proxy
 // fallback) and the private-address guard live in link-check.js.
-ipcMain.handle('app:checkLink', async (_e, { url } = {}) => {
+ipc.handle('app:checkLink', async (_e, { url } = {}) => {
     return checkLink(url, { fetchImpl: fetch, fallbackFetchImpl: net.fetch.bind(net) });
 });
 
-ipcMain.handle('app:getMemoryUsage', async (e) => {
+ipc.handle('app:getMemoryUsage', async (e) => {
     let renderer = null;
     try {
         if (e?.sender?.getProcessMemoryInfo) {
@@ -1530,7 +1502,7 @@ ipcMain.handle('app:getMemoryUsage', async (e) => {
 // Close the window that initiated the request (File > Close). The unsaved
 // changes confirmation is handled by the close guard attached in
 // attachEditorWindowCloseGuard(), so we only trigger the close here.
-ipcMain.handle('app:closeCurrentWindow', async (e) => {
+ipc.handle('app:closeCurrentWindow', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (win && !win.isDestroyed()) {
         win.close();
@@ -1664,10 +1636,10 @@ async function saveBufferWithDialog(e, { bufferData, base64Data, projectKey, sug
         });
     }
 }
-ipcMain.handle('app:saveBuffer', saveBufferWithDialog);
-ipcMain.handle('app:saveBufferAs', saveBufferWithDialog);
+ipc.handle('app:saveBuffer', saveBufferWithDialog);
+ipc.handle('app:saveBufferAs', saveBufferWithDialog);
 
-ipcMain.handle('app:printPreview', (e, { url } = {}) =>
+ipc.handle('app:printPreview', (e, { url } = {}) =>
     printPreview(url, {
         owner: e.sender.id,
         createWindow: () => {
@@ -1682,6 +1654,7 @@ ipcMain.handle('app:printPreview', (e, { url } = {}) =>
                 },
             });
             win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+            win.webContents.on('will-navigate', event => event.preventDefault());
             return win;
         },
     }),
@@ -1689,7 +1662,7 @@ ipcMain.handle('app:printPreview', (e, { url } = {}) =>
 
 // Save the print preview as a PDF: printing needs a print service and a printer, a PDF does not
 // (issue #1398). The PDF is made from the preview's own frame; see print-to-pdf.js.
-ipcMain.handle('app:savePrintPreviewAsPdf', async (e, { frameName, title } = {}) => {
+ipc.handle('app:savePrintPreviewAsPdf', async (e, { frameName, title } = {}) => {
     const owner = BrowserWindow.fromWebContents(e.sender) || mainWindow;
     const result = await savePrintPreviewAsPdf(
         { webContents: e.sender, frameName, title },
@@ -1739,6 +1712,7 @@ function createNewProjectWindow(filePath) {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            sandbox: true,
             preload: path.join(__dirname, 'preload.js'),
         },
         tabbingIdentifier: 'mainGroup', // macOS native tabs support
@@ -1767,7 +1741,7 @@ function createNewProjectWindow(filePath) {
     return newWindow;
 }
 
-ipcMain.on('app:renderer-ready-for-open-file', (event) => {
+ipc.on('app:renderer-ready-for-open-file', (event) => {
     const wcId = event.sender.id;
     const filePath = pendingOpenFileByWebContentsId.get(wcId);
     if (!filePath) return;

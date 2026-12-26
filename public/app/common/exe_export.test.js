@@ -636,13 +636,12 @@ describe('exe_export.js', () => {
     expect(window.$exeExport.searchBar.normalizeText('Árbol')).toBe('arbol');
   });
 
-  it('builds links based on preview/index state', () => {
+  it('builds links for the index and its subpages', () => {
     const searchBar = window.$exeExport.searchBar;
 
-    searchBar.isPreview = true;
+    searchBar.isIndex = true;
     expect(searchBar.getLink('html/index.html')).toBe('html/index.html');
 
-    searchBar.isPreview = false;
     searchBar.isIndex = false;
     expect(searchBar.getLink('html/index.html')).toBe('../index.html');
   });
@@ -652,7 +651,6 @@ describe('exe_export.js', () => {
 
     searchBar.deepLinking = true;
     searchBar.results = [];
-    searchBar.isPreview = false;
     searchBar.isIndex = false;
     searchBar.data = {
       page1: {
@@ -1641,6 +1639,15 @@ describe('exe_export.js', () => {
       expect(exportIdevice.renderBehaviour).toHaveBeenCalled();
     });
 
+    it('passes an inline template with named slots directly to the renderer', () => {
+      const render = vi.spyOn(window.$exeExport, 'renderWithTemplate').mockImplementation(() => {});
+      const node = document.createElement('article');
+      const template = '  <ul>{optionsText}</ul>';
+      window.$exeExport.loadTemplateAndRender(node, {}, {}, null, template, 'idevices/scrambled-list/');
+      expect(render).toHaveBeenCalledWith(node, {}, {}, null, template);
+      render.mockRestore();
+    });
+
     it('renders adaptative-quiz through renderView even when htmlView exists', () => {
       const exportIdevice = {
         renderView: vi.fn(() => '<p>Rendered quiz</p>'),
@@ -1842,7 +1849,7 @@ describe('exe_export.js', () => {
       const main = document.createElement('main');
       document.body.appendChild(main);
 
-      window.$exeExport.searchBar.isPreview = true;
+      window.$exeExport.searchBar.isIndex = true;
       window.$exeExport.searchBar.data = {
         page1: {
           name: 'Unrelated Title',
@@ -1896,7 +1903,7 @@ describe('exe_export.js', () => {
       reset.id = 'exe-client-search-reset';
       wrapper.appendChild(reset);
 
-      window.$exeExport.searchBar.isPreview = true;
+      window.$exeExport.searchBar.isIndex = true;
       window.$exeExport.searchBar.data = {
         page1: { name: 'Test Page', fileUrl: 'test.html', blocks: {} },
       };
@@ -1909,75 +1916,25 @@ describe('exe_export.js', () => {
   });
 
   describe('searchBar.getLink', () => {
-    it('returns link as-is for preview on index page', () => {
-      window.$exeExport.searchBar.isPreview = true;
-      // Mock being on the index page (/viewer/index.html)
-      Object.defineProperty(window, 'location', {
-        value: { pathname: '/viewer/index.html' },
-        writable: true,
-      });
-      expect(window.$exeExport.searchBar.getLink('html/page.html')).toBe('html/page.html');
-    });
-
-    it('adjusts html/ links when preview is on subpage', () => {
-      window.$exeExport.searchBar.isPreview = true;
-      // Mock being on a subpage
-      Object.defineProperty(window, 'location', {
-        value: { pathname: '/viewer/html/current-page.html' },
-        writable: true,
-      });
-
-      expect(window.$exeExport.searchBar.getLink('html/other-page.html')).toBe(
-        '../html/other-page.html'
-      );
-    });
-
-    it('adjusts index.html link when preview is on subpage', () => {
-      window.$exeExport.searchBar.isPreview = true;
-      Object.defineProperty(window, 'location', {
-        value: { pathname: '/viewer/html/current-page.html' },
-        writable: true,
-      });
-
-      expect(window.$exeExport.searchBar.getLink('index.html')).toBe('../index.html');
-    });
-
-    it('does not double-adjust already relative links', () => {
-      window.$exeExport.searchBar.isPreview = true;
-      Object.defineProperty(window, 'location', {
-        value: { pathname: '/viewer/html/current-page.html' },
-        writable: true,
-      });
-
-      expect(window.$exeExport.searchBar.getLink('../html/page.html')).toBe('../html/page.html');
-    });
-
-    it('keeps absolute links unchanged when on subpage', () => {
-      window.$exeExport.searchBar.isPreview = true;
-      Object.defineProperty(window, 'location', {
-        value: { pathname: '/viewer/html/current-page.html' },
-        writable: true,
-      });
-
-      expect(window.$exeExport.searchBar.getLink('/viewer/html/page.html')).toBe(
-        '/viewer/html/page.html'
-      );
+    it('preserves links that are already relative or absolute on a subpage', () => {
+      const searchBar = window.$exeExport.searchBar;
+      searchBar.isIndex = false;
+      for (const link of ['../html/page.html', '/course/html/page.html', 'https://example.org/html/page.html']) {
+        expect(searchBar.getLink(link)).toBe(link);
+      }
     });
 
     it('removes html/ prefix for non-index pages', () => {
-      window.$exeExport.searchBar.isPreview = false;
       window.$exeExport.searchBar.isIndex = false;
       expect(window.$exeExport.searchBar.getLink('html/page.html')).toBe('page.html');
     });
 
     it('handles index.html for non-index pages', () => {
-      window.$exeExport.searchBar.isPreview = false;
       window.$exeExport.searchBar.isIndex = false;
       expect(window.$exeExport.searchBar.getLink('index.html')).toBe('../index.html');
     });
 
     it('returns link as-is for index pages', () => {
-      window.$exeExport.searchBar.isPreview = false;
       window.$exeExport.searchBar.isIndex = true;
       expect(window.$exeExport.searchBar.getLink('html/page.html')).toBe('html/page.html');
     });
@@ -1988,7 +1945,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = false;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',
@@ -2016,7 +1973,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = true;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',
@@ -2038,7 +1995,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = true;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',
@@ -2505,7 +2462,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = false;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',
@@ -2527,7 +2484,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = true;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',
@@ -2611,7 +2568,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = true;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',
@@ -2636,7 +2593,7 @@ describe('exe_export.js', () => {
       const searchBar = window.$exeExport.searchBar;
       searchBar.deepLinking = true;
       searchBar.results = [];
-      searchBar.isPreview = true;
+      searchBar.isIndex = true;
       searchBar.data = {
         page1: {
           name: 'Page One',

@@ -12,6 +12,7 @@ import {
     parseIdeviceConfig,
     processNjkTemplateContent,
     buildApiParameters,
+    generateEmbeddingManifest,
     generatePwaManifestContent,
     generateServiceWorkerContent,
     appendVersionToUrls,
@@ -28,9 +29,19 @@ import {
 } from './build-static-bundle';
 import { buildConfigParams } from '../src/routes/config-params';
 import fs from 'fs';
+import { runInNewContext } from 'node:vm';
 import os from 'os';
 import path from 'path';
 import * as zlib from 'zlib';
+
+it('identifies the editor build and the capabilities used by embedding hosts', () => {
+    const manifest = JSON.parse(generateEmbeddingManifest('v4.1.0', 'abc1234'));
+    expect(manifest).toEqual({
+        version: 'v4.1.0',
+        build: 'abc1234',
+        capabilities: expect.arrayContaining(['OPEN_FILE', 'REQUEST_SAVE', 'CONFIRM_SAVE']),
+    });
+});
 
 // =============================================================================
 // appendVersionToUrls tests
@@ -758,6 +769,7 @@ describe('generateServiceWorkerContent', () => {
 
         expect(result).toContain('./index.html');
         expect(result).toContain('./app/app.bundle.js');
+        expect(result).toContain('./app/preview.html');
         expect(result).toContain('./libs/yjs/yjs.min.js');
         expect(result).toContain('./libs/fzstd/fzstd.umd.js');
         expect(result).toContain('./data/bundle.json.zst');
@@ -861,12 +873,39 @@ describe('Configuration exports', () => {
 // Static HTML i18n coverage tests
 // =============================================================================
 
-describe('Static HTML i18n coverage', () => {
+describe('Static HTML', () => {
     let html: string;
 
     beforeAll(() => {
         const templatePath = path.join(import.meta.dir, 'static-bundle/static-index.html');
         html = fs.readFileSync(templatePath, 'utf-8');
+    });
+
+    it('registers the offline worker only for the installed editor and leaves host workers alone', () => {
+        const script = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), m => m[1]).find(s =>
+            s.includes('serviceWorker.register'),
+        );
+        expect(script).toBeDefined();
+        for (const mode of ['standalone', 'ios', 'tab', 'embedded', 'iframe']) {
+            const calls: string[] = [];
+            const navigator = {
+                standalone: mode === 'ios',
+                serviceWorker: {
+                    register: async (url: string) => calls.push(url),
+                    getRegistrations: async () => calls.push('enumerated'),
+                },
+            };
+            const window = {
+                __EXE_EMBEDDING_CONFIG__: mode === 'embedded' ? {} : null,
+                matchMedia: () => ({ matches: !['tab', 'ios'].includes(mode) }),
+                addEventListener: (_: string, callback: () => void) => callback(),
+            };
+            runInNewContext(script ?? '', {
+                window: Object.assign(window, { top: mode === 'iframe' ? {} : window }),
+                navigator,
+            });
+            expect(calls).toEqual(['standalone', 'ios'].includes(mode) ? ['./service-worker.js'] : []);
+        }
     });
 
     it('should have data-i18n on styles title', () => {

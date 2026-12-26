@@ -133,6 +133,10 @@ var $padlock = {
         $(window)
             .off('pagehide.eXeCandado')
             .on('pagehide.eXeCandado', () => $padlock.saveStartedPadlocks());
+        // In the isolated viewer, pagehide is too late to pass progress to the next page.
+        $(document.body)
+            .off('click.eXeCandado', 'a[href]')
+            .on('click.eXeCandado', 'a[href]', () => $padlock.saveStartedPadlocks());
         const candadoHtml = $('.candado-IDevice').html();
         if ($exeDevices.iDevice.gamification.math.hasLatex(candadoHtml)) {
             $exeDevices.iDevice.gamification.math.updateLatex(

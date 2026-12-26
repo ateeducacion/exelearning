@@ -20,6 +20,30 @@ test.describe('Static ?url= import', () => {
     // Only the `static` project (playwright.config.ts) uses the dist/static server.
     // Dynamic projects skip files matching /-static\.spec\.ts/ via testIgnore.
 
+    test('hands a downloaded file to the running app only once', async ({ page }) => {
+        await page.goto('/');
+        await page.waitForFunction(() => typeof (window as any).eXeLearning?.app?.openStaticFile === 'function');
+        const result = await page.evaluate(() => {
+            const host = window as unknown as {
+                eXeLearning: { app: { openStaticFile: (file: File) => void } };
+                routeIncomingStaticFile: (file: File) => void;
+                __pendingImportFile?: File;
+            };
+            const app = host.eXeLearning.app;
+            const original = app.openStaticFile;
+            const file = new File(['project'], 'one.elpx');
+            const opened: string[] = [];
+            try {
+                app.openStaticFile = input => opened.push(input.name);
+                host.routeIncomingStaticFile(file);
+                return { opened, queued: host.__pendingImportFile === file };
+            } finally {
+                app.openStaticFile = original;
+            }
+        });
+        expect(result).toEqual({ opened: ['one.elpx'], queued: false });
+    });
+
     test('accepts codeload-style URL (no extension in path, Content-Disposition provides name)', async ({ page }) => {
         const zipBody = fs.readFileSync(FIXTURE_PATH);
         const remoteUrl = 'https://codeload.test.invalid/owner/repo/zip/refs/heads/main';
@@ -43,6 +67,11 @@ test.describe('Static ?url= import', () => {
         // No error message on the load screen or stored for deferred alert.
         const deferredError = await page.evaluate(() => (window as any).__exeStaticUrlError ?? null);
         expect(deferredError).toBeNull();
+        const firstPage = page.getByRole('button', { name: 'Page 1', exact: true });
+        await expect(firstPage).toHaveCount(1, { timeout: 30000 });
+        await firstPage.click();
+        await expect(page.locator('#node-content')).toContainText('Lorem ipsum dolor');
+        await expect(page.locator('#modalAlert')).toBeHidden();
     });
 
     test('accepts URL without extension and no Content-Disposition when payload is a ZIP (magic-byte fallback)', async ({

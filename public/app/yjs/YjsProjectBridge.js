@@ -3284,18 +3284,19 @@ class YjsProjectBridge {
         return;
       }
 
-      if (!window.SharedExporters?.generatePreviewForSW) {
-        console.warn('[YjsProjectBridge] Screenshot: SharedExporters.generatePreviewForSW not available');
+      if (!window.SharedExporters?.generatePreviewFiles) {
+        console.warn('[YjsProjectBridge] Screenshot: SharedExporters.generatePreviewFiles not available');
         return;
       }
 
       Logger.log('[YjsProjectBridge] Screenshot: generating preview files...');
       // Generate all preview files (HTML + CSS + theme + libs)
-      const result = await window.SharedExporters.generatePreviewForSW(
+      const result = await window.SharedExporters.generatePreviewFiles(
         this.documentManager,
         this.assetCache || null,
         this.resourceFetcher || null,
         this.assetManager || null,
+        { nativeMedia: true },
       );
       if (!result?.success || !result.files) {
         console.warn('[YjsProjectBridge] Screenshot: preview generation failed', result?.error);
@@ -3384,15 +3385,27 @@ class YjsProjectBridge {
       // and would cause 404 errors since paths are relative to the main page
       htmlString = htmlString.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
 
+      // A thumbnail needs the local poster, never a request for the movie on the editor's origin.
+      htmlString = htmlString.replace(/<(video|audio)\b[\s\S]*?<\/\1\s*>/gi, markup => {
+        const template = document.createElement('template');
+        template.innerHTML = markup;
+        const player = template.content.firstElementChild;
+        const poster = player?.getAttribute('poster');
+        const src = poster && toDataUri(poster);
+        if (!src) return '';
+        const image = player.ownerDocument.createElement('img');
+        image.src = src;
+        for (const attr of ['class', 'width', 'height']) {
+          if (player.hasAttribute(attr)) image.setAttribute(attr, player.getAttribute(attr));
+        }
+        return image.outerHTML;
+      });
+
       // Capture screenshot using html2canvas in a hidden iframe
       const dataUrl = await this._captureHtmlAsScreenshot(htmlString);
-      if (dataUrl) {
-        metadata.set('screenshot', dataUrl);
-        // Re-mark as clean: screenshot is auto-generated metadata, not a user edit,
-        // so it should not trigger "unsaved changes" guards on navigation
-        if (this.documentManager?.markClean) {
-          this.documentManager.markClean();
-        }
+      if (dataUrl && this.documentManager?.getMetadata() === metadata && !metadata.get('screenshot')) {
+        // Completing a thumbnail must not reload the preview or clear intervening edits.
+        metadata.doc.transact(() => metadata.set('screenshot', dataUrl), 'system');
         Logger.log('[YjsProjectBridge] Auto-generated screenshot from first page');
       }
     } catch (error) {
@@ -4040,17 +4053,20 @@ class YjsProjectBridge {
 
     Logger.log(`[YjsProjectBridge] Checking theme: ${themeName}`);
 
-    // Check if theme import is allowed (ONLINE_THEMES_INSTALL setting)
-    // In offline installations (Electron/desktop), always allow theme import
-    const isOfflineInstallation = eXeLearning.config?.isOfflineInstallation || false;
-    const userStylesEnabled = eXeLearning.config?.userStyles === 1 || eXeLearning.config?.userStyles === true;
-
-    if (!isOfflineInstallation && !userStylesEnabled) {
-      Logger.log('[YjsProjectBridge] Theme import disabled (ONLINE_THEMES_INSTALL=0), using fallback theme');
+    if (eXeLearning.app.themes?.list?.isImportBlocked?.() !== false) {
+      Logger.log('[YjsProjectBridge] Theme import disabled, using fallback theme');
       // Pass the requested (uninstalled) theme so selectTheme runs its fallback chain
       // (user defaultTheme preference -> admin default -> base). Save=true persists the
       // resolved theme to Yjs metadata, replacing the imported theme.
       eXeLearning.app.themes.selectTheme(themeName, true);
+      return;
+    }
+
+    // A background export has no one to answer the install prompt. Keep the
+    // package files in this frame's resource cache, outside the installed themes.
+    if (eXeLearning.app.runtimeConfig?.embeddingConfig?.usePackageTheme === true && cachedZip?.['theme/config.xml']) {
+      const theme = this._extractThemeFilesFromZip(cachedZip);
+      await this.resourceFetcher.setUserThemeFiles(themeName, theme.files);
       return;
     }
 
@@ -4143,6 +4159,11 @@ class YjsProjectBridge {
       title: _('Import style'),
       body: text,
       confirmExec: async () => {
+        if (eXeLearning.app.themes.list.isImportBlocked?.() !== false) {
+          this._pendingThemeFile = null;
+          this._pendingThemeZip = null;
+          return;
+        }
         try {
           // Extract theme files from the stored ZIP
           const themeFilesData = this._extractThemeFilesFromZip();
@@ -4223,13 +4244,13 @@ class YjsProjectBridge {
   }
 
   /**
-   * Extract theme files from stored ZIP
+   * Extract theme files from a package or a pending installation.
+   * @param {Record<string, Uint8Array>} [zip] - Already extracted entries
    * @returns {{files: Object<string, Uint8Array>, configXml: string|null}|null}
    * @private
    */
-  _extractThemeFilesFromZip() {
+  _extractThemeFilesFromZip(zip = this._pendingThemeZip) {
     try {
-      const zip = this._pendingThemeZip;
       if (!zip) {
         console.error('[YjsProjectBridge] No pending theme ZIP available');
         return null;
@@ -4509,18 +4530,22 @@ class YjsProjectBridge {
    *
    * @param {string} themeName - Theme name
    * @param {string|Y.Map} themeData - Either base64 compressed ZIP (new) or Y.Map (legacy)
+   * @param {boolean} replace - Apply a live replacement to this project only.
    * @private
    */
-  async _loadUserThemeFromYjs(themeName, themeData) {
+  async _loadUserThemeFromYjs(themeName, themeData, replace = false) {
+    const list = globalThis.eXeLearning?.app?.themes?.list;
+    const installed = list?.installed?.[themeName];
+    if (list?.isImportBlocked?.() !== false || (installed && !installed.isUserTheme)) return;
     try {
       // 1. Check if theme is already loaded in ResourceFetcher (memory)
-      if (this.resourceFetcher?.hasUserTheme(themeName)) {
+      if (!replace && this.resourceFetcher?.hasUserTheme(themeName)) {
         Logger.log(`[YjsProjectBridge] User theme '${themeName}' already loaded in memory`);
         return;
       }
 
       // 2. Check if theme exists in IndexedDB - load from there if available
-      if (this.resourceCache) {
+      if (!replace && this.resourceCache) {
         try {
           const hasInIndexedDB = await this.resourceCache.hasUserTheme(themeName);
           if (hasInIndexedDB) {
@@ -4571,8 +4596,8 @@ class YjsProjectBridge {
         return;
       }
 
-      // 4. Save to IndexedDB for persistence (so we don't need to extract from Yjs again)
-      if (this.resourceCache) {
+      // A collaborator's replacement must not overwrite an installed style in other projects.
+      if (!replace && this.resourceCache) {
         try {
           const compressedFiles = this._compressThemeFiles(files);
           await this.resourceCache.setUserTheme(themeName, compressedFiles, themeConfig);
@@ -4637,13 +4662,12 @@ class YjsProjectBridge {
       const themeFilesMap = this.documentManager.getThemeFiles();
 
       themeFilesMap.observe(async (event) => {
-        // Process added themes
         for (const [themeName, change] of event.changes.keys) {
-          if (change.action === 'add') {
+          if (change.action === 'add' || change.action === 'update') {
             const themeData = themeFilesMap.get(themeName);
             if (themeData) {
-              Logger.log(`[YjsProjectBridge] Collaborator added theme '${themeName}', loading...`);
-              await this._loadUserThemeFromYjs(themeName, themeData);
+              Logger.log(`[YjsProjectBridge] Collaborator changed theme '${themeName}', loading...`);
+              await this._loadUserThemeFromYjs(themeName, themeData, change.action === 'update');
 
               // Refresh NavbarStyles UI so the new theme appears in the "Imported" tab
               if (eXeLearning.app?.menus?.navbar?.styles) {

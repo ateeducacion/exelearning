@@ -1331,7 +1331,18 @@ describe('ProjectManager', () => {
 
             expect(global.fetch).toHaveBeenCalledTimes(1);
             expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledTimes(1);
+            expect(projectManager.embeddedProjectLoaded).toBe(true);
             expect(window.__exeInitialProjectImported).toBe('https://cdn.example.com/course.elpx');
+        });
+
+        it('a rejected initial import leaves the embedded editor without a loaded project', async () => {
+            projectManager.app.runtimeConfig = { embeddingConfig: { initialProjectUrl: '/course.elpx' } };
+            global.fetch = vi.fn().mockResolvedValue(new Response('sample'));
+            projectManager.importFromElpxViaYjs.mockResolvedValue({ cancelled: true, error: 'zip-limit' });
+            await projectManager.checkAndImportElp();
+            expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledOnce();
+            expect(projectManager.embeddedProjectLoaded).not.toBe(true);
+            expect(projectManager._yjsBridge.documentManager.saveToServer).not.toHaveBeenCalled();
         });
 
         it('imports from URL param, prefixes basePath and executes cleanup', async () => {
@@ -1396,6 +1407,7 @@ describe('ProjectManager', () => {
 
             await projectManager.checkAndImportElp();
 
+            expect(projectManager.embeddedProjectLoaded).not.toBe(true);
             expect(projectManager.app.modals.loader.hide).toHaveBeenCalled();
             expect(projectManager.app.modals.alert.show).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -3283,6 +3295,30 @@ describe('ProjectManager', () => {
                 expect.objectContaining({ name: 'test.elp', bytes: expect.any(ArrayBuffer) }),
                 'pending-import',
             );
+        });
+
+        it('keeps large ELPX files out of a single serialized buffer', async () => {
+            makeFakeIndexedDB();
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: vi.fn() };
+            await storePendingImport(file);
+            expect(fakeStore.put).toHaveBeenCalledWith({ name: file.name, bytes: file }, 'pending-import');
+            expect(file.arrayBuffer).not.toHaveBeenCalled();
+        });
+
+        it('falls back to bytes only when the file record is unsupported', async () => {
+            makeFakeIndexedDB();
+            fakeStore.put.mockImplementationOnce(() => { throw new DOMException('unsupported', 'DataCloneError'); });
+            const bytes = new ArrayBuffer(4);
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: async () => bytes };
+            await storePendingImport(file);
+            expect(fakeStore.put).toHaveBeenLastCalledWith({ name: file.name, bytes }, 'pending-import');
+        });
+
+        it('preserves quota errors without reading the whole file again', async () => {
+            makeFakeIndexedDB({ txError: new DOMException('storage full', 'QuotaExceededError') });
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: vi.fn() };
+            await expect(storePendingImport(file)).rejects.toThrow('storage full');
+            expect(file.arrayBuffer).not.toHaveBeenCalled();
         });
 
         it('storePendingImport rejects on IDB open error', async () => {

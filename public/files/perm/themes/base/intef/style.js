@@ -134,11 +134,15 @@ var eXeIntefStyle = {
         // Always close the menu in low resolution
         $('#siteNav a').on('click', function (event) {
             if (event.target.nodeName == 'A' && eXeIntefStyle.isLowRes()) {
-                event.preventDefault();
-                window.location = $exeExport.setUrlParam(
-                    this.getAttribute('href'),
-                    'nav',
-                    'false'
+                // The link itself carries the closed menu to the next page: a page
+                // without an address (an isolated viewer) cannot assign its location.
+                this.setAttribute(
+                    'href',
+                    $exeExport.setUrlParam(
+                        this.getAttribute('href'),
+                        'nav',
+                        'false'
+                    )
                 );
             }
         });

@@ -167,7 +167,27 @@ The static ZIP includes `app/embedding/manifest.json`. Its `version` and
 `EXELEARNING_READY`. Verify the downloaded ZIP's checksum separately. Older
 ZIPs can lack this file. Check the actual frame's messages before saving.
 
+Look for `OPAQUE_PREVIEW` when installing the isolated editor. A host that
+uses an initial URL also needs `PROJECT_IMPORTED`. A host with managed
+themes can supply `themeRegistryOverride` in `__EXE_EMBEDDING_CONFIG__`
+when the manifest lists `THEME_REGISTRY_OVERRIDE`. The static editor applies
+the registry after parsing its configuration. Setting `blockImportInstall`
+disables installing project themes. It cannot enable a disabled setting.
+An unavailable editor should leave the independent course viewer usable.
+
+Run `node path/to/verify.mjs --editor dist/static` on the extracted ZIP
+before packaging. Use the reviewed verifier from the shared media distribution.
+It checks the editor files, build identity fields, required capabilities and both
+media scripts. Add `--build-hash <media-build-hash>` to pin the media runtime.
+The static build runs this check too. Hosts need only a quick availability
+check at request time.
+
 ### Same-origin editor client
+
+When creating a **new** resource without a source URL, a host can explicitly
+use `ready('DOCUMENT_LOADED', { allowBlank: true })`. Only an explicit
+`projectImported: false` identifies a blank document. Keep the default for
+existing resources. A missing import flag never authorizes saving.
 
 The parent can import `app/embedding/EmbeddingClient.js` without a framework.
 Use it with a trusted editor that has the embedding configuration above.
@@ -195,6 +215,18 @@ before navigating instead. Require `projectImported === true` for that
 file. A blank editor can still receive `openFile`. Use `editor.onMessage`
 for shortcuts or dirty events and `editor.destroy()` when closing the frame.
 
+For a same-origin static installation with host-owned Save controls,
+`new StaticEditorFrame(container)` creates a trusted editor iframe.
+Call `await editor.load('/editor/index.html', locale)` with the installed
+index before `openFile`. Never derive this URL from the uploaded course.
+The host can use the same client events for keyboard shortcuts and resets.
+
+Use `await editor.requestExport(format, filename)` for a download. It returns
+validated bytes, the filename and optional MIME type. An empty export, an
+unconfirmed import or a reload rejects the operation. Hosts that need a
+longer deadline can pass `{ timeoutMs: 120000 }` to the constructor. Close
+the client before removing its iframe.
+
 Keep a single write in flight. A timed-out export produced no bytes for
 the host to store. If a write loses its response, check the stored revision
 before retrying. If confirmation times out after a successful write, keep
@@ -202,6 +234,27 @@ the editor open and report that the file was stored. Never retry a write
 automatically. Older bridges without `CONFIRM_SAVE` only report dirty events.
 
 ### Local ELPX reader
+
+For a complete remote ZIP, call `readPackageResponse(response, onProgress)`
+after the host checks the HTTP status. It counts decoded bytes as they arrive,
+including responses without a reliable content length. The optional callback
+receives the current byte count and a total of zero when the length is unknown.
+The package size limit only applies to this reader. The editor and HTTP range
+requests keep their own policies.
+
+Use `inspectPackage(entries, filename)` for root-level `index.html` or
+`index.htm` and legacy ELP detection. To extract only a thumbnail, pass
+`readPackage(bytes, DEFAULT_LIMITS, 'screenshot.png')`. All directory names
+and sizes are checked before the selected file is read.
+
+`mountPackage(frame, input, options)` sets the sandbox on a dedicated frame,
+attaches the media host and returns a cleanup function with `.navigate`.
+Cleanup detaches the player and removes the frame. A failed mount leaves
+the empty frame in place so the host can replace it with an error. Use `renderPackage` for
+a host that already observes its own frames. An optional `onPage()` returns
+a receiver for messages sent with `window.__exePostMessage(value)` in that
+document. Validate all values from the course. Its private port closes at
+navigation or disposal.
 
 A host that has the complete ELPX in the browser can import
 `app/embedding/package-reader.min.js`. It exports `readPackage(archive)`,

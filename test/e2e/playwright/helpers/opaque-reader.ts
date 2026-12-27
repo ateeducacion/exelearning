@@ -223,16 +223,14 @@ function viewerPage({ start, reference }: OpenOptions, width: number, height: nu
     return `${head}${title}<iframe ${frame}></iframe>
 <script src="./host.js"></script>
 <script type="module">
-import { readPackage, renderPackage, PREVIEW_SANDBOX } from './reader.js';
+import { readPackage, readPackageResponse, mountPackage } from './reader.js';
 const frame = document.getElementById('course');
-frame.setAttribute('sandbox', PREVIEW_SANDBOX);
-window.media = window.exeExternalMediaHost.attach(frame, { inline: true, policy: { strict: true } });
 const [child, zip] = await Promise.all([
     fetch('./child.js').then(answer => answer.text()),
-    fetch('./package.zip').then(answer => answer.blob()),
+    fetch('./package.zip').then(answer => readPackageResponse(answer)),
 ]);
 const input = await readPackage(zip);
-window.reader = renderPackage(frame, { ...input, indexEntry: 'index.html' }, {
+window.reader = mountPackage(frame, { ...input, indexEntry: 'index.html' }, {
     child, root: '', initial: ${JSON.stringify(start ? { path: start } : undefined)},
 });
 </script>`;

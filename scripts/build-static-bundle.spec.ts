@@ -39,7 +39,10 @@ it('identifies the editor build and the capabilities used by embedding hosts', (
     expect(manifest).toEqual({
         version: 'v4.1.0',
         build: 'abc1234',
-        capabilities: expect.arrayContaining(['OPEN_FILE', 'REQUEST_SAVE', 'CONFIRM_SAVE']),
+        capabilities: expect.arrayContaining([
+            'OPEN_FILE', 'REQUEST_SAVE', 'CONFIRM_SAVE', 'REQUEST_EXPORT', 'PROJECT_IMPORTED',
+            'THEME_REGISTRY_OVERRIDE', 'OPAQUE_PREVIEW',
+        ]),
     });
 });
 

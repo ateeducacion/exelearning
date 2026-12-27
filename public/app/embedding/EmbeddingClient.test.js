@@ -1,4 +1,4 @@
-import { EmbeddingClient, isEditorMessage, normalizeBytes } from './EmbeddingClient.js';
+import { EmbeddingClient, StaticEditorFrame, isEditorMessage, normalizeBytes } from './EmbeddingClient.js';
 
 const origin = window.location.origin;
 let editor;
@@ -57,6 +57,39 @@ it('only delivers messages from the active editor at this origin', () => {
     expect(isEditorMessage('REQUEST_SAVE')).toBe(false);
 });
 
+it('boots the installed static editor with its own base and exact trusted origin before its scripts', async () => {
+    const host = document.createElement('div');
+    const origin = 'https://school.test';
+    vi.stubGlobal('location', new URL(origin));
+    vi.spyOn(document, 'baseURI', 'get').mockReturnValue(origin + '/app/');
+    const frame = new StaticEditorFrame(host);
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('', { status: 404 })).mockResolvedValueOnce(
+        new Response('<head><base href="/old/"><script>window.version = 1;</script></head><body></body>'),
+    );
+    vi.stubGlobal('fetch', fetch);
+    try {
+        await expect(frame.load('https://other.invalid/editor/')).rejects.toThrow('local editor');
+        expect(fetch).not.toHaveBeenCalled();
+        await expect(frame.load('/missing/')).rejects.toThrow('not installed');
+        vi.spyOn(frame, 'ready').mockResolvedValue({});
+        const configure = vi.spyOn(frame, 'configure').mockImplementation(() => {});
+        await frame.load('/site/editor/index.html', 'es</script>');
+        const html = frame.iframe.srcdoc;
+        expect(html).toContain(`<base href="${origin}/site/editor/">`);
+        expect(html).toContain('"basePath":"/site/editor"');
+        expect(html).toContain(`"trustedOrigins":["${origin}"]`);
+        expect(html).not.toContain('es</script>');
+        expect(html.indexOf('__EXE_EMBEDDING_CONFIG__')).toBeLessThan(html.indexOf('window.version'));
+        expect(configure).toHaveBeenCalledWith({ hideUI: { fileMenu: true, saveButton: true, userMenu: true } });
+        expect(fetch).toHaveBeenCalledWith(`${origin}/site/editor/index.html`, { cache: 'no-cache', redirect: 'error' });
+    } finally {
+        frame.destroy();
+        expect(host.childElementCount).toBe(0);
+        host.remove();
+        vi.unstubAllGlobals();
+    }
+});
+
 it('waits for the requested import, even if a blank document reports ready first', async () => {
     await expect(editor.openFile({})).rejects.toThrow('not ready');
     const ready = editor.ready();
@@ -76,6 +109,20 @@ it('waits for the requested import, even if a blank document reports ready first
     expect((await save()).filename).toBe('lesson.elpx');
 });
 
+it('only enables creation for an explicitly blank document and forgets it on reload', async () => {
+    const blank = () => editor.ready('DOCUMENT_LOADED', { allowBlank: true });
+    const old = blank();
+    receive({ type: 'DOCUMENT_LOADED' });
+    await old;
+    await expect(editor.requestSave()).rejects.toThrow('not ready');
+    const ready = blank();
+    receive({ type: 'DOCUMENT_LOADED', projectImported: false });
+    await ready;
+    expect((await save()).filename).toBe('lesson.elpx');
+    receive({ type: 'EXELEARNING_READY' });
+    await expect(editor.requestSave()).rejects.toThrow('not ready');
+});
+
 it('never saves a failed or blank initial import', async () => {
     const ready = editor.ready('DOCUMENT_LOADED');
     receive({ type: 'DOCUMENT_LOAD_ERROR', error: 'Import cancelled' });
@@ -85,6 +132,41 @@ it('never saves a failed or blank initial import', async () => {
     const opening = editor.openFile({ bytes: new ArrayBuffer(4), filename: 'bad.elpx' });
     receive({ type: 'OPEN_FILE_ERROR', requestId: sent().requestId });
     await expect(opening).rejects.toThrow('OPEN_FILE_ERROR');
+    await expect(editor.requestSave()).rejects.toThrow('not ready');
+});
+
+it('exports only the imported document and validates the reply without confirming a save', async () => {
+    await expect(editor.requestExport('html5')).rejects.toThrow('not ready');
+    await start();
+    const result = editor.requestExport('html5', 'course.zip');
+    const { requestId } = sent();
+    expect(sent()).toEqual({ type: 'REQUEST_EXPORT', requestId, data: { format: 'html5', filename: 'course.zip' } });
+    receive({ type: 'EXPORT_FILE', requestId: 'stale', bytes: new Uint8Array([0]) });
+    receive({ type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1, 2]), mimeType: 'application/zip' });
+    expect(await result).toEqual({ bytes: new Uint8Array([1, 2]).buffer, filename: 'course.zip', mimeType: 'application/zip' });
+    expect(post).toHaveBeenCalledOnce();
+    for (const [reply, expected] of [
+        [{ bytes: new ArrayBuffer(0) }, 'empty package'],
+        [{ bytes: 'invalid' }, 'without binary'],
+        [{ format: 'elpx' }, 'Unexpected export format'],
+        [{ type: 'REQUEST_EXPORT_ERROR', error: 'failed' }, 'failed'],
+    ]) {
+        const exportFile = editor.requestExport('html5');
+        receive({ type: 'EXPORT_FILE', requestId: sent().requestId, ...reply });
+        await expect(exportFile).rejects.toThrow(expected);
+    }
+});
+
+it('bounds exports and invalidates the imported project on a load error', async () => {
+    editor.destroy();
+    editor = new EmbeddingClient({ contentWindow: source }, { timeoutMs: 120000 });
+    await start();
+    const exportFile = editor.requestExport('elpx');
+    vi.advanceTimersByTime(120000);
+    await expect(exportFile).rejects.toThrow('Timed out');
+    const retry = editor.requestExport('elpx');
+    receive({ type: 'DOCUMENT_LOAD_ERROR', error: 'import failed' });
+    await expect(retry).rejects.toThrow('not ready');
     await expect(editor.requestSave()).rejects.toThrow('not ready');
 });
 

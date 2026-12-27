@@ -206,6 +206,25 @@ describe('App utility methods', () => {
       }
     });
 
+    it.each([
+      [true, { blockImportInstall: true }, 1, 0],
+      [true, { blockImportInstall: false }, 0, 0],
+      [true, { blockImportInstall: false }, 1, 1],
+      [true, [], 1, 1],
+      [false, { blockImportInstall: true }, 1, 1],
+    ])('accepts a static host registry without enabling disabled installs (%s, %j, %i)', (offline, override, initial, expected) => {
+      vi.stubGlobal('__EXE_STATIC_MODE__', offline);
+      vi.stubGlobal('__EXE_EMBEDDING_CONFIG__', { themeRegistryOverride: override });
+      try {
+        appInstance.eXeLearning.config = { userStyles: initial, basePath: '/editor', isOfflineInstallation: offline };
+        appInstance.initializeModeDetection();
+        expect(appInstance.eXeLearning.config.themeRegistryOverride).toBe(offline && !Array.isArray(override) ? override : undefined);
+        expect(appInstance.eXeLearning.config.userStyles).toBe(expected);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('detects basePath from URL in static mode when basePath is empty', () => {
       window.eXeLearning.user = '{"id":1}';
       window.eXeLearning.config = '{"isOfflineInstallation":true,"basePath":""}';

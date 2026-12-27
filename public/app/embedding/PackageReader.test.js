@@ -1,9 +1,65 @@
 import { Zip, ZipDeflate, ZipPassThrough, zipSync } from 'fflate';
 import { MEDIA_MIME_TYPES } from '../../../src/shared/utils/media-helpers.ts';
-import { DEFAULT_LIMITS, PREVIEW_SANDBOX, readPackage, renderPackage, ZipReadError } from './PackageReader.js';
+import { DEFAULT_LIMITS, PREVIEW_SANDBOX, mountPackage, inspectPackage, readPackage, readPackageResponse, renderPackage, ZipReadError } from './PackageReader.js';
 
 const encode = value => new TextEncoder().encode(value);
 const zip = files => zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, encode(v)]))).slice().buffer;
+
+it('recognizes a web export before offering to migrate older projects', () => {
+    const entries = new Map([['index.htm', true], ['contentv3.xml', true], ['index.html', true]]);
+    expect(inspectPackage(entries, 'file.ELP')).toEqual({ indexEntry: 'index.html', legacy: false });
+    entries.delete('index.html');
+    expect(inspectPackage(entries).indexEntry).toBe('index.htm');
+    entries.delete('index.htm');
+    expect(inspectPackage(entries)).toEqual({ indexEntry: null, legacy: true });
+    expect(inspectPackage(new Map(), 'file.ELP').legacy).toBe(true);
+    expect(inspectPackage(new Map([['dir/contentv3.xml', 1]]))).toEqual({ indexEntry: null, legacy: false });
+});
+
+it('reads just the selected entry while validating the full directory', async () => {
+    const bytes = zip({ 'screenshot.png': 'image', 'other.txt': 'x'.repeat(10000), 'video.mp4': 'movie' });
+    for (const archive of [bytes, new Blob([bytes])]) {
+        const { entries, totalUncompressedBytes } = await readPackage(archive, undefined, 'screenshot.png');
+        expect(entries).toEqual(new Map([['screenshot.png', encode('image')]]));
+        expect(totalUncompressedBytes).toBe(10010);
+        expect((await readPackage(archive, undefined, 'missing.png')).entries.size).toBe(0);
+        await expect(readPackage(archive, { ...DEFAULT_LIMITS, maxEntries: 1 }, 'screenshot.png'))
+            .rejects.toMatchObject({ code: 'TOO_MANY_ENTRIES' });
+    }
+    const duplicate = zip({ first: '', './first': '', 'screenshot.png': 'image' });
+    await expect(readPackage(duplicate, undefined, 'screenshot.png')).rejects.toMatchObject({ code: 'UNSAFE_ENTRY' });
+});
+
+describe('bounded downloads', () => {
+    const limits = { maxCompressedBytes: 4 };
+    const limitError = { code: 'PACKAGE_TOO_LARGE', key: 'error.packageTooLarge' };
+
+    it('cancels a known oversized response and bounds unknown or misleading sizes', async () => {
+        const cancel = vi.fn();
+        const large = new Response(new ReadableStream({ cancel }), { headers: { 'Content-Length': '5' } });
+        await expect(readPackageResponse(large, null, limits)).rejects.toMatchObject(limitError);
+        expect(cancel).toHaveBeenCalledOnce();
+        for (const headers of [{}, { 'Content-Length': '1' }, { 'Content-Encoding': 'gzip' }]) {
+            await expect(readPackageResponse(new Response('12345', { headers }), null, limits)).rejects.toMatchObject(limitError);
+        }
+    });
+
+    it('reports the decoded size, preserves the file type and propagates transport errors', async () => {
+        const progress = vi.fn();
+        for (const [headers, total] of [[{ 'Content-Length': '4' }, 4], [{ 'Content-Length': '60', 'Content-Encoding': 'gzip' }, 0]]) {
+            const response = new Response('1234', { headers: { ...headers, 'Content-Type': 'application/zip' } });
+            const blob = await readPackageResponse(response, progress, limits);
+            expect(await blob.text()).toBe('1234');
+            expect(blob.type).toBe('application/zip');
+            expect(progress).toHaveBeenLastCalledWith(4, total);
+        }
+        const broken = new Response(new ReadableStream({ start(c) { c.error(new Error('offline')); } }));
+        await expect(readPackageResponse(broken)).rejects.toThrow('offline');
+        expect((await readPackageResponse(new Response(null))).size).toBe(0);
+        await expect(readPackageResponse({ headers: new Headers(), blob: () => new Blob(['12345']) }, null, limits))
+            .rejects.toMatchObject(limitError);
+    });
+});
 
 it('keeps normalized entries binary and checks compressed, expanded and entry limits', async () => {
     const bytes = zip({ 'book/': '', './book\\index.html': 'one', 'html/../next.html': 'two' });
@@ -257,6 +313,39 @@ describe('renderPackage', () => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it('mounts a dedicated frame and retires its page channel and player once', () => {
+        const detach = vi.fn();
+        const receive = vi.fn();
+        const onPage = vi.fn(() => receive);
+        window.exeExternalMediaHost.attach = vi.fn(() => ({ detach }));
+        frame.removeAttribute('sandbox');
+        dispose = mountPackage(frame, input, { ...options, onPage });
+        expect(frame.getAttribute('sandbox')).toBe(PREVIEW_SANDBOX);
+        send('#');
+        expect(port.postMessage.mock.calls[0][0].listen).toBe(true);
+        port.onmessage({ data: { message: 'one' }, ports: [] });
+        port.onmessage({ data: { message: 'nested' }, ports: [{}] });
+        expect(receive).toHaveBeenCalledExactlyOnceWith('one');
+        dispose.navigate({ path: 'html/next.html' });
+        expect(port.onmessage).toBeNull();
+        send('?q=two#end');
+        expect(frame.src).toContain('?q=two#end');
+        expect(onPage).toHaveBeenCalledTimes(2);
+        dispose();
+        dispose();
+        expect(detach).toHaveBeenCalledOnce();
+        expect(frame.isConnected).toBe(false);
+    });
+
+    it('detaches and keeps the placeholder for a host error when the first page cannot open', () => {
+        const detach = vi.fn();
+        window.exeExternalMediaHost.attach = () => ({ detach });
+        expect(() => mountPackage(frame, { ...input, indexEntry: 'absent.html' }, options)).toThrow('Missing course page');
+        expect(detach).toHaveBeenCalledOnce();
+        expect(frame.isConnected).toBe(true);
+        expect(frame.hasAttribute('src')).toBe(false);
     });
 
     it('uses the editor sandbox and stops responding on teardown or mount failure', () => {

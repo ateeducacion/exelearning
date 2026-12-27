@@ -18,6 +18,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { verifyEditor } from '../external-media/dist-verifier.mjs';
 import { minifyDistJs } from './minify-dist';
 import { STATIC_ONLY_PRUNE_PATHS, computeBundledAppSources, pruneDistPaths, removeEmptyDirs } from './prune-dist';
 import { repackTikzJaxInDist } from './repack-tikzjax';
@@ -268,6 +269,8 @@ export async function buildStaticBundle() {
     console.log(`  Stripped ${strippedMaps.files} sourceMappingURL reference(s) (${strippedMaps.bytes} bytes)`);
 
     console.log('\n' + '='.repeat(60));
+    const problems = verifyEditor(outputDir);
+    if (problems.length) throw new Error(problems.join('\n'));
     console.log('Static distribution built successfully!');
     console.log(`Output: ${outputDir}`);
     console.log('='.repeat(60));

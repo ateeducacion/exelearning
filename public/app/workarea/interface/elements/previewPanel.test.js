@@ -526,7 +526,7 @@ describe('PreviewPanelManager', () => {
   describe('_injectInlinedNavigationHandler', () => {
     it('leaves phone links to the shared link handler, like mail', () => {
       const result = manager._injectInlinedNavigationHandler('<html><head></head><body></body></html>', 'index.html');
-      expect(result).toContain('mailto:|tel:|');
+      expect(result).toContain('mailto:|tel:');
     });
 
     it('follows a page link whose click a script of the page cancelled, and nothing else', () => {
@@ -580,14 +580,26 @@ describe('PreviewPanelManager', () => {
       expect(result).not.toContain('exe-preview-open-external');
     });
 
-    it('should detect non-HTML extensions for document/resource links', () => {
-      const html = '<html><body></body></html>';
-      const result = manager._injectInlinedNavigationHandler(html, 'index.html');
-
-      // Uses extension matching instead of hardcoded regex
-      expect(result).toContain('extMatch');
-      expect(result).toContain('html?');
-      expect(result).toContain('exe-blob-open-document');
+    it('resolves XHTML and query-only links as pages and only opens known files with activation', () => {
+      const viewer = { files: { 'dir/test.xhtml': 'hello', 'clip.mp4': 'movie' }, page: { path: 'dir/test.xhtml' } };
+      const show = vi.spyOn(manager, '_loadInlinedPage').mockImplementation(() => {});
+      const open = vi.spyOn(manager, '_openPreviewDocument').mockImplementation(() => {});
+      for (const href of ['test.xhtml?q=test#end', '?q=test#end']) {
+        manager._navigateInlinedPage(viewer, href);
+      }
+      expect(show).toHaveBeenCalledTimes(2);
+      expect(show).toHaveBeenCalledWith({ path: 'dir/test.xhtml', url: new URL('https://preview.invalid/dir/test.xhtml?q=test#end') }, viewer);
+      const activation = { isActive: false };
+      vi.stubGlobal('navigator', { userActivation: activation });
+      try {
+        manager._navigateInlinedPage(viewer, '../clip.mp4');
+        activation.isActive = true;
+        manager._navigateInlinedPage(viewer, 'blob:null/unknown');
+        manager._navigateInlinedPage(viewer, '../clip.mp4');
+        expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'clip.mp4' }), window);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
   });
@@ -916,6 +928,22 @@ describe('PreviewPanelManager', () => {
       expect(viewerHtml).toContain('pdf.getData()');
       // Opens the wrapper URL (last blob URL created)
       expect(mockOpen).toHaveBeenCalledWith('blob:test-url', '_blank', 'noopener,noreferrer');
+    });
+
+    it('releases the PDF and its viewer together after the new tab has opened', () => {
+      vi.useFakeTimers();
+      try {
+        URL.createObjectURL.mockReturnValueOnce('blob:pdf').mockReturnValueOnce('blob:viewer');
+        const path = 'content/resources/document.pdf';
+        manager._openPreviewDocument({ path, content: manager._preview.files[path] }, window);
+        expect(mockOpen).toHaveBeenCalledWith('blob:viewer', '_blank', 'noopener,noreferrer');
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(60000);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:viewer');
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:pdf');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should open non-PDF documents as direct blob URL', async () => {

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { verifyVendoredArtifacts, EXPECTED_GRANT } from './dist-verifier.mjs';
+import { generateEmbeddingManifest } from '../build-static-bundle';
+import { verifyEditor, verifyVendoredArtifacts, EXPECTED_GRANT } from './dist-verifier.mjs';
 
 /**
  * This verifier is what a HOST PLUGIN runs, not what our build runs, and the two answer
@@ -26,11 +27,11 @@ const HOST = `${GRANT}host();`;
 
 let dir: string;
 
-function writeDist(over: { child?: string; host?: string; mutate?: (m: any) => void } = {}) {
+function writeDist(over: { child?: string; host?: string; mutate?: (m: any) => void } = {}, target = dir) {
     const child = over.child ?? CHILD;
     const host = over.host ?? HOST;
-    writeFileSync(join(dir, 'exe-external-media-child.min.js'), child);
-    writeFileSync(join(dir, 'exe-external-media-host.min.js'), host);
+    writeFileSync(join(target, 'exe-external-media-child.min.js'), child);
+    writeFileSync(join(target, 'exe-external-media-host.min.js'), host);
 
     const files = {
         child: { path: 'exe-external-media-child.min.js', sha256: sha256(child), bytes: Buffer.byteLength(child) },
@@ -45,7 +46,7 @@ function writeDist(over: { child?: string; host?: string; mutate?: (m: any) => v
     const roles = Object.entries(files).map(([name, f]) => [name, f.path, f.sha256, f.bytes]);
     manifest.buildHash = sha256(JSON.stringify([manifest.libraryVersion, 1, manifest.capabilities, roles]));
     over.mutate?.(manifest);
-    writeFileSync(join(dir, 'exe-external-media.manifest.json'), JSON.stringify(manifest, null, 4));
+    writeFileSync(join(target, 'exe-external-media.manifest.json'), JSON.stringify(manifest, null, 4));
 }
 
 beforeEach(() => {
@@ -188,6 +189,33 @@ describe('the command a plugin runs in CI', () => {
             return { status: failure.status ?? -1, output: `${failure.stdout ?? ''}${failure.stderr ?? ''}` };
         }
     }
+
+    it('checks a complete, incomplete and older editor without executing its files', () => {
+        const media = join(dir, 'app/common/exe_external_media/dist');
+        mkdirSync(media, { recursive: true });
+        writeDist({}, media);
+        expect(verifyEditor(dir)).toContain('Missing or invalid app/embedding/manifest.json');
+
+        mkdirSync(join(dir, 'app/embedding'));
+        for (const file of [
+            'index.html', 'app/app.bundle.js', 'app/preview.html',
+            'app/embedding/EmbeddingClient.js', 'app/embedding/package-reader.min.js',
+        ]) {
+            writeFileSync(join(dir, file), 'fixture');
+        }
+        const path = join(dir, 'app/embedding/manifest.json');
+        writeFileSync(path, generateEmbeddingManifest('v4.1.0', 'abc1234'));
+        expect(run(['--editor', dir]).status).toBe(0);
+        expect(run(['--editor', dir, '--build-hash', 'other']).status).toBe(1);
+
+        writeFileSync(join(dir, 'app/preview.html'), '');
+        expect(verifyEditor(dir)).toEqual(['Missing or empty editor file: app/preview.html']);
+        writeFileSync(path, JSON.stringify({ version: 'v4', capabilities: ['REQUEST_SAVE'] }));
+        expect(verifyEditor(dir)).toContain('Missing editor version or build');
+        expect(run(['--editor', dir]).output).toContain('Missing editor capability: OPAQUE_PREVIEW');
+        writeFileSync(path, 'null');
+        expect(verifyEditor(dir)).toContain('Missing editor capability: PROJECT_IMPORTED');
+    });
 
     it('exits 0 and says so on an untouched copy', () => {
         writeDist();

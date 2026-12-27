@@ -28,6 +28,9 @@ export const EMBEDDING_CAPABILITIES = Object.freeze([
     'REQUEST_EXPORT',    // Export project in any format
     'GET_STATE',         // Get editor state (dirty, page count)
     'CONFIGURE',         // Runtime UI configuration
+    'PROJECT_IMPORTED',  // DOCUMENT_LOADED identifies an imported project
+    'THEME_REGISTRY_OVERRIDE', // Static hosts can provide the registry at startup
+    'OPAQUE_PREVIEW',    // Author content runs in a separate sandbox
 ]);
 
 // Use global AppLogger for debug-controlled logging

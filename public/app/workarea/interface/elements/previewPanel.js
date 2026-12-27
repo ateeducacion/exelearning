@@ -7,7 +7,7 @@
 import { createReportingPreviewContentPolicy, shouldInvalidatePreview } from '../../../utils/previewContentPolicy.js';
 import { escapeHtml } from '../../utils/escapeHtml.js';
 import {
-    cancelledPageLink,
+    previewLinks,
     cancelPreviewDocument,
     loadPreviewDocument,
     PREVIEW_SANDBOX,
@@ -17,6 +17,7 @@ import {
     collectImages,
     isHtmlEntry,
     packageEntry,
+    packageLink,
     preparePreviewPage,
 } from './preview/previewResources.js';
 import {
@@ -266,143 +267,7 @@ export default class PreviewPanelManager {
             if (event.data?.type === 'exe-blob-open-document' && typeof event.data.href === 'string') {
                 const entry = packageEntry(files, event.data.href, page?.path);
                 if (entry?.content) {
-                    const { path: targetPath, content: fileContent } = entry;
-                    // Browsers require activation on the opening tab. Desktop delegates local windows to the editor.
-                    const opener = location.protocol === 'app:' ? window : host;
-                    const bytes = fileContent instanceof Blob ? fileContent : fileContent instanceof ArrayBuffer
-                        ? new Uint8Array(fileContent)
-                        : fileContent instanceof Uint8Array
-                            ? fileContent
-                            : new TextEncoder().encode(fileContent);
-                    const ext = targetPath.split('.').pop()?.toLowerCase() || '';
-                    // The blob is minted in the EDITOR's origin and opened top-level, so a
-                    // scriptable type (HTML/XHTML/SVG/XML) here would run author code with the
-                    // editor's authority — and in the opaque preview the author's own script can
-                    // forge this message. Only inert types get a viewable MIME type; everything
-                    // else is served as octet-stream, which downloads instead of rendering.
-                    const mimeMap = {
-                        pdf: 'application/pdf', doc: 'application/msword',
-                        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                        xls: 'application/vnd.ms-excel',
-                        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                        ppt: 'application/vnd.ms-powerpoint',
-                        pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-                        odt: 'application/vnd.oasis.opendocument.text',
-                        ods: 'application/vnd.oasis.opendocument.spreadsheet',
-                        odp: 'application/vnd.oasis.opendocument.presentation',
-                        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-                        gif: 'image/gif', webp: 'image/webp',
-                        avif: 'image/avif', ico: 'image/x-icon',
-                        mp3: 'audio/mpeg', mp4: 'video/mp4', webm: 'video/webm',
-                        ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4',
-                        zip: 'application/zip', rar: 'application/x-rar-compressed',
-                    };
-                    const mime = mimeMap[ext] || 'application/octet-stream';
-                    const blob = bytes instanceof Blob ? bytes.slice(0, bytes.size, mime) : new Blob([bytes], { type: mime });
-                    if (ext === 'pdf') {
-                        // PDF: render with PDF.js in a new tab.
-                        // The built-in PDF viewer is unavailable in the opaque frame.
-                        // PDF.js parses the PDF and renders each page to <canvas>, bypassing restrictions.
-                        const pdfBlobUrl = URL.createObjectURL(blob);
-                        const rawName = targetPath.split('/').pop() || 'document.pdf';
-                        const fileName = rawName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                        const bp = installedRoot();
-                        const wrapperHtml = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
-                            '<title>' + fileName + '</title>' +
-                            '<style>' +
-                            '*{margin:0;padding:0;box-sizing:border-box}' +
-                            'body{background:#474747}' +
-                            '#tb{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:4px;' +
-                            'padding:4px 8px;background:#323232;color:#d1d1d1;font:13px/1.4 system-ui;' +
-                            'box-shadow:0 1px 4px rgba(0,0,0,.5);user-select:none}' +
-                            '#tb button{background:none;border:1px solid #555;color:#d1d1d1;' +
-                            'padding:2px 8px;border-radius:3px;cursor:pointer;font:inherit;line-height:1.2}' +
-                            '#tb button:hover{background:#444;border-color:#777}' +
-                            '#tb .sp{width:1px;height:20px;background:#555;margin:0 2px}' +
-                            '#pages{display:flex;flex-direction:column;align-items:center;padding:16px 0;gap:8px}' +
-                            'canvas{display:block;box-shadow:0 2px 8px rgba(0,0,0,0.4)}' +
-                            '#loading{color:#ccc;font-family:system-ui;text-align:center;padding:2rem;font-size:1.1rem}' +
-                            '#error{color:#ff6b6b;font-family:system-ui;text-align:center;padding:2rem;display:none}' +
-                            '</style></head><body>' +
-                            '<div id="tb" style="display:none">' +
-                            '<button id="prev" title="Previous">\u25C0</button>' +
-                            '<span><span id="pn">1</span> / <span id="pc">-</span></span>' +
-                            '<button id="next" title="Next">\u25B6</button>' +
-                            '<span class="sp"></span>' +
-                            '<button id="zo" title="Zoom out">\u2212</button>' +
-                            '<span id="zl">100%</span>' +
-                            '<button id="zi" title="Zoom in">+</button>' +
-                            '<button id="fw" title="Fit width">\u2194</button>' +
-                            '<span class="sp"></span>' +
-                            '<button id="dl" title="Download">\u2913</button>' +
-                            '</div>' +
-                            '<div id="loading">Loading PDF\u2026</div>' +
-                            '<div id="pages"></div>' +
-                            '<div id="error"></div>' +
-                            '<script type="module">' +
-                            'try{' +
-                            'var m=await import("' + bp + 'libs/pdfjs/pdf.min.js");' +
-                            'm.GlobalWorkerOptions.workerSrc="' + bp + 'libs/pdfjs/pdf.worker.min.js";' +
-                            'var pdf=await m.getDocument({ url: "' + pdfBlobUrl + '" }).promise;' +
-                            'document.getElementById("loading").style.display="none";' +
-                            'var tb=document.getElementById("tb");tb.style.display="flex";' +
-                            'document.getElementById("pc").textContent=pdf.numPages;' +
-                            'var fp=await pdf.getPage(1);var uv=fp.getViewport({scale:1});' +
-                            'var isc=Math.min((window.innerWidth-32)/uv.width,2);var sc=isc;' +
-                            'var pgs=document.getElementById("pages");var cs=[];' +
-                            'async function render(s){sc=s;' +
-                            'document.getElementById("zl").textContent=Math.round(s/isc*100)+"%";' +
-                            'var scrollRatio=0;if(cs.length){' +
-                            'var st=document.documentElement.scrollTop||document.body.scrollTop;' +
-                            'var sh=document.documentElement.scrollHeight-window.innerHeight;' +
-                            'if(sh>0)scrollRatio=st/sh;}' +
-                            'pgs.innerHTML="";cs=[];' +
-                            'for(var i=1;i<=pdf.numPages;i++){var pg=await pdf.getPage(i);' +
-                            'var vp=pg.getViewport({scale:s});' +
-                            'var c=document.createElement("canvas");c.width=vp.width;c.height=vp.height;' +
-                            'pgs.appendChild(c);cs.push(c);' +
-                            'await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;}' +
-                            'var newSh=document.documentElement.scrollHeight-window.innerHeight;' +
-                            'if(newSh>0)window.scrollTo(0,scrollRatio*newSh);}' +
-                            'await render(sc);' +
-                            'window.addEventListener("scroll",function(){var th=tb.offsetHeight+10;' +
-                            'for(var i=0;i<cs.length;i++){if(cs[i].getBoundingClientRect().bottom>th){' +
-                            'document.getElementById("pn").textContent=i+1;break;}}});' +
-                            'document.getElementById("prev").onclick=function(){' +
-                            'var n=+document.getElementById("pn").textContent;' +
-                            'if(n>1&&cs[n-2])cs[n-2].scrollIntoView({behavior:"smooth"})};' +
-                            'document.getElementById("next").onclick=function(){' +
-                            'var n=+document.getElementById("pn").textContent;' +
-                            'if(n<pdf.numPages&&cs[n])cs[n].scrollIntoView({behavior:"smooth"})};' +
-                            'document.getElementById("zi").onclick=function(){render(sc*1.25)};' +
-                            'document.getElementById("zo").onclick=function(){render(sc/1.25)};' +
-                            'document.getElementById("fw").onclick=function(){' +
-                            'render(Math.min((window.innerWidth-32)/uv.width,2))};' +
-                            'document.getElementById("dl").onclick=async function(){' +
-                            'var d=await pdf.getData();var b=new Blob([d],{type:"application/pdf"});' +
-                            'var u=URL.createObjectURL(b);var a=document.createElement("a");' +
-                            'a.href=u;a.download=document.title;a.click();' +
-                            'setTimeout(function(){URL.revokeObjectURL(u)},60000)};' +
-                            '}catch(e){' +
-                            'document.getElementById("loading").style.display="none";' +
-                            'var el=document.getElementById("error");' +
-                            'el.style.display="block";' +
-                            'el.textContent="Error loading PDF: "+e.message;' +
-                            '}' +
-                            '</script></body></html>';
-                        const wrapperBlob = new Blob([wrapperHtml], { type: 'text/html' });
-                        const wrapperUrl = URL.createObjectURL(wrapperBlob);
-                        opener.open(wrapperUrl, '_blank', 'noopener,noreferrer');
-                        setTimeout(() => {
-                            URL.revokeObjectURL(wrapperUrl);
-                            URL.revokeObjectURL(pdfBlobUrl);
-                        }, 60000);
-                    } else {
-                        const blobUrl = URL.createObjectURL(blob);
-                        opener.open(blobUrl, '_blank', 'noopener,noreferrer');
-                        // Clean up after a delay to allow the browser to open the URL
-                        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-                    }
+                    this._openPreviewDocument(entry, host);
                 } else {
                     Logger.warn(`[PreviewPanel] Document not found in files: ${event.data.href}`);
                 }
@@ -731,6 +596,146 @@ export default class PreviewPanelManager {
         }, { once: true, signal: this._events.signal });
     }
 
+    _openPreviewDocument(entry, host) {
+        const { path: targetPath, content: fileContent } = entry;
+        // Browsers require activation on the opening tab. Desktop delegates local windows to the editor.
+        const opener = location.protocol === 'app:' ? window : host;
+        const bytes = fileContent instanceof Blob ? fileContent : fileContent instanceof ArrayBuffer
+            ? new Uint8Array(fileContent)
+            : fileContent instanceof Uint8Array
+                ? fileContent
+                : new TextEncoder().encode(fileContent);
+        const ext = targetPath.split('.').pop()?.toLowerCase() || '';
+        // The blob is minted in the EDITOR's origin and opened top-level, so a
+        // scriptable type (HTML/XHTML/SVG/XML) here would run author code with the
+        // editor's authority — and in the opaque preview the author's own script can
+        // forge this message. Only inert types get a viewable MIME type; everything
+        // else is served as octet-stream, which downloads instead of rendering.
+        const mimeMap = {
+            pdf: 'application/pdf', doc: 'application/msword',
+            docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            xls: 'application/vnd.ms-excel',
+            xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ppt: 'application/vnd.ms-powerpoint',
+            pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            odt: 'application/vnd.oasis.opendocument.text',
+            ods: 'application/vnd.oasis.opendocument.spreadsheet',
+            odp: 'application/vnd.oasis.opendocument.presentation',
+            png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+            gif: 'image/gif', webp: 'image/webp',
+            avif: 'image/avif', ico: 'image/x-icon',
+            mp3: 'audio/mpeg', mp4: 'video/mp4', webm: 'video/webm',
+            ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4',
+            zip: 'application/zip', rar: 'application/x-rar-compressed',
+        };
+        const mime = mimeMap[ext] || 'application/octet-stream';
+        const blob = bytes instanceof Blob ? bytes.slice(0, bytes.size, mime) : new Blob([bytes], { type: mime });
+        if (ext === 'pdf') {
+            // PDF: render with PDF.js in a new tab.
+            // The built-in PDF viewer is unavailable in the opaque frame.
+            // PDF.js parses the PDF and renders each page to <canvas>, bypassing restrictions.
+            const pdfBlobUrl = URL.createObjectURL(blob);
+            const rawName = targetPath.split('/').pop() || 'document.pdf';
+            const fileName = rawName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const bp = installedRoot();
+            const wrapperHtml = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+                '<title>' + fileName + '</title>' +
+                '<style>' +
+                '*{margin:0;padding:0;box-sizing:border-box}' +
+                'body{background:#474747}' +
+                '#tb{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:4px;' +
+                'padding:4px 8px;background:#323232;color:#d1d1d1;font:13px/1.4 system-ui;' +
+                'box-shadow:0 1px 4px rgba(0,0,0,.5);user-select:none}' +
+                '#tb button{background:none;border:1px solid #555;color:#d1d1d1;' +
+                'padding:2px 8px;border-radius:3px;cursor:pointer;font:inherit;line-height:1.2}' +
+                '#tb button:hover{background:#444;border-color:#777}' +
+                '#tb .sp{width:1px;height:20px;background:#555;margin:0 2px}' +
+                '#pages{display:flex;flex-direction:column;align-items:center;padding:16px 0;gap:8px}' +
+                'canvas{display:block;box-shadow:0 2px 8px rgba(0,0,0,0.4)}' +
+                '#loading{color:#ccc;font-family:system-ui;text-align:center;padding:2rem;font-size:1.1rem}' +
+                '#error{color:#ff6b6b;font-family:system-ui;text-align:center;padding:2rem;display:none}' +
+                '</style></head><body>' +
+                '<div id="tb" style="display:none">' +
+                '<button id="prev" title="Previous">\u25C0</button>' +
+                '<span><span id="pn">1</span> / <span id="pc">-</span></span>' +
+                '<button id="next" title="Next">\u25B6</button>' +
+                '<span class="sp"></span>' +
+                '<button id="zo" title="Zoom out">\u2212</button>' +
+                '<span id="zl">100%</span>' +
+                '<button id="zi" title="Zoom in">+</button>' +
+                '<button id="fw" title="Fit width">\u2194</button>' +
+                '<span class="sp"></span>' +
+                '<button id="dl" title="Download">\u2913</button>' +
+                '</div>' +
+                '<div id="loading">Loading PDF\u2026</div>' +
+                '<div id="pages"></div>' +
+                '<div id="error"></div>' +
+                '<script type="module">' +
+                'try{' +
+                'var m=await import("' + bp + 'libs/pdfjs/pdf.min.js");' +
+                'm.GlobalWorkerOptions.workerSrc="' + bp + 'libs/pdfjs/pdf.worker.min.js";' +
+                'var pdf=await m.getDocument({ url: "' + pdfBlobUrl + '" }).promise;' +
+                'document.getElementById("loading").style.display="none";' +
+                'var tb=document.getElementById("tb");tb.style.display="flex";' +
+                'document.getElementById("pc").textContent=pdf.numPages;' +
+                'var fp=await pdf.getPage(1);var uv=fp.getViewport({scale:1});' +
+                'var isc=Math.min((window.innerWidth-32)/uv.width,2);var sc=isc;' +
+                'var pgs=document.getElementById("pages");var cs=[];' +
+                'async function render(s){sc=s;' +
+                'document.getElementById("zl").textContent=Math.round(s/isc*100)+"%";' +
+                'var scrollRatio=0;if(cs.length){' +
+                'var st=document.documentElement.scrollTop||document.body.scrollTop;' +
+                'var sh=document.documentElement.scrollHeight-window.innerHeight;' +
+                'if(sh>0)scrollRatio=st/sh;}' +
+                'pgs.innerHTML="";cs=[];' +
+                'for(var i=1;i<=pdf.numPages;i++){var pg=await pdf.getPage(i);' +
+                'var vp=pg.getViewport({scale:s});' +
+                'var c=document.createElement("canvas");c.width=vp.width;c.height=vp.height;' +
+                'pgs.appendChild(c);cs.push(c);' +
+                'await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;}' +
+                'var newSh=document.documentElement.scrollHeight-window.innerHeight;' +
+                'if(newSh>0)window.scrollTo(0,scrollRatio*newSh);}' +
+                'await render(sc);' +
+                'window.addEventListener("scroll",function(){var th=tb.offsetHeight+10;' +
+                'for(var i=0;i<cs.length;i++){if(cs[i].getBoundingClientRect().bottom>th){' +
+                'document.getElementById("pn").textContent=i+1;break;}}});' +
+                'document.getElementById("prev").onclick=function(){' +
+                'var n=+document.getElementById("pn").textContent;' +
+                'if(n>1&&cs[n-2])cs[n-2].scrollIntoView({behavior:"smooth"})};' +
+                'document.getElementById("next").onclick=function(){' +
+                'var n=+document.getElementById("pn").textContent;' +
+                'if(n<pdf.numPages&&cs[n])cs[n].scrollIntoView({behavior:"smooth"})};' +
+                'document.getElementById("zi").onclick=function(){render(sc*1.25)};' +
+                'document.getElementById("zo").onclick=function(){render(sc/1.25)};' +
+                'document.getElementById("fw").onclick=function(){' +
+                'render(Math.min((window.innerWidth-32)/uv.width,2))};' +
+                'document.getElementById("dl").onclick=async function(){' +
+                'var d=await pdf.getData();var b=new Blob([d],{type:"application/pdf"});' +
+                'var u=URL.createObjectURL(b);var a=document.createElement("a");' +
+                'a.href=u;a.download=document.title;a.click();' +
+                'setTimeout(function(){URL.revokeObjectURL(u)},60000)};' +
+                '}catch(e){' +
+                'document.getElementById("loading").style.display="none";' +
+                'var el=document.getElementById("error");' +
+                'el.style.display="block";' +
+                'el.textContent="Error loading PDF: "+e.message;' +
+                '}' +
+                '</script></body></html>';
+            const wrapperBlob = new Blob([wrapperHtml], { type: 'text/html' });
+            const wrapperUrl = URL.createObjectURL(wrapperBlob);
+            opener.open(wrapperUrl, '_blank', 'noopener,noreferrer');
+            setTimeout(() => {
+                URL.revokeObjectURL(wrapperUrl);
+                URL.revokeObjectURL(pdfBlobUrl);
+            }, 60000);
+        } else {
+            const blobUrl = URL.createObjectURL(blob);
+            opener.open(blobUrl, '_blank', 'noopener,noreferrer');
+            // Clean up after a delay to allow the browser to open the URL
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        }
+    }
+
     _navigateInlinedPage(viewer, href) {
         const { files, page } = viewer;
         if (href.startsWith('#')) {
@@ -738,8 +743,11 @@ export default class PreviewPanelManager {
             viewer.page = { ...page, url: new URL(href, page.url ?? 'https://preview.invalid/') };
             return;
         }
-        const entry = packageEntry(files, href, page?.path);
-        if (entry) this._loadInlinedPage({ path: entry.path, url: entry.url }, viewer);
+        const entry = packageLink(files, href, page?.path);
+        if (!entry) return;
+        if (entry.isPage) return this._loadInlinedPage({ path: entry.path, url: entry.url }, viewer);
+        const host = viewer.frame?.ownerDocument.defaultView ?? window;
+        if (host.navigator.userActivation?.isActive) this._openPreviewDocument(entry, host);
     }
 
     _loadInlinedPage(position = { path: 'index.html' }, viewer = this._preview) {
@@ -773,47 +781,7 @@ export default class PreviewPanelManager {
      * @returns {string} HTML with navigation handler injected
      */
     _injectInlinedNavigationHandler(html) {
-        const script = `<script>
-(function() {
-    window.addEventListener('hashchange', function() {
-        window.__exeNavigate(location.hash || '#');
-    });
-    document.addEventListener('click', function(e) {
-        var link = e.target.closest('a[href]');
-        if (!link) return;
-        var href = link.getAttribute('href');
-        if (!href) return;
-        // A cancelled click is followed only where the shared rule gives it an address.
-        if (e.defaultPrevented && !(href = (${cancelledPageLink})(e, link, href))) return;
-
-        // Allow anchors, mailto, tel, javascript, blob, data
-        if (/^(#|mailto:|tel:|javascript:|blob:|data:)/i.test(href)) return;
-
-        // The shared link handler mediates external links outside this sandbox.
-        if (/^https?:\\/\\//i.test(href)) {
-            link.setAttribute('target', '_blank');
-            link.setAttribute('rel', 'noopener noreferrer external');
-            return;
-        }
-
-        // Non-HTML resources (PDF, documents, media, etc.): ask parent to open as blob
-        // Skip images — they may be handled by lightbox/gallery scripts
-        var extMatch = href.match(/\\.([a-z0-9]+)(?:\\?[^#]*)?(#.*)?$/i);
-        if (extMatch && !/^html?$/i.test(extMatch[1]) && !/^(jpe?g|png|gif|svg|webp|avif|ico|bmp|tiff?)$/i.test(extMatch[1])) {
-            e.preventDefault();
-            window.parent.postMessage({
-                type: 'exe-blob-open-document',
-                href: href
-            }, '*');
-            return;
-        }
-
-        // iDevices save their progress on the body before this click bubbles up.
-        e.preventDefault();
-        window.__exeNavigate(href);
-    });
-})();
-</script>`;
+        const script = previewLinks(true);
         // Replace the LAST </body> to avoid matching inside inlined JS string literals
         const lastIndex = html.lastIndexOf('</body>');
         if (lastIndex !== -1) {

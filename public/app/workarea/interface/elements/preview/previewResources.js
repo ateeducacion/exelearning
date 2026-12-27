@@ -96,6 +96,13 @@ export function packageEntry(files, ref, page = 'index.html') {
     }
 }
 
+// A query-only link names the current page. Asset URLs must still name a file.
+export function packageLink(files, href, page = 'index.html') {
+    const ref = href.startsWith('?') ? encodeURIComponent(page.split('/').pop()) + href : href;
+    const entry = packageEntry(files, ref, page);
+    if (entry) return { ...entry, isPage: isHtmlEntry(entry.path) };
+}
+
 // Games may pick an image synchronously at run time. Share the inventory, never an object URL.
 export function collectImages(files, packagedIcons = false) {
     const assets = new Map();
@@ -179,7 +186,9 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
             const entry = packageEntry(files, path, page);
             if (!entry?.content) return match;
             const media = /^(audio|video)\//.test(mime) ? fileName(entry.path) : '';
-            return name + quote + inlineUrl(entry.content, path, assets) + media + quote;
+            const url = inlineUrl(entry.content, path, assets);
+            if (!embedded && media) assets.get(entry.content).href = path;
+            return name + quote + url + media + quote;
         },
     );
     // JSON iDevices can offer any packaged file for download.

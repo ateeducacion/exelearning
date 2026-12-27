@@ -14,4 +14,5 @@ export declare const EXPECTED_GRANT: string;
  * @param options the build hash published for the release that was meant to be vendored
  * @returns human-readable problems; empty means the copy is good
  */
+export declare function verifyEditor(dir: string, options?: { expectBuildHash?: string }): string[];
 export declare function verifyVendoredArtifacts(dir: string, options?: { expectBuildHash?: string }): string[];

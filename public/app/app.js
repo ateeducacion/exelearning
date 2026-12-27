@@ -365,6 +365,12 @@ export default class App {
                 }
             }
 
+            const themes = this.runtimeConfig.embeddingConfig?.themeRegistryOverride;
+            if (themes && typeof themes === 'object' && !Array.isArray(themes)) {
+                this.eXeLearning.config.themeRegistryOverride = themes;
+                if (themes.blockImportInstall) this.eXeLearning.config.userStyles = 0;
+            }
+
             // Override basePath from embedding config if provided
             const embeddingBasePath = this.runtimeConfig.embeddingConfig?.basePath;
             if (embeddingBasePath) {

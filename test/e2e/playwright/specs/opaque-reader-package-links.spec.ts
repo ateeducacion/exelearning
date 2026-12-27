@@ -314,6 +314,28 @@ test.describe('Isolated viewer — what a game asks of the page', () => {
         expect(await popup.evaluate(() => window.opener === null)).toBe(true);
     });
 
+    test('resolves a packaged video, XHTML and query-only links in the current isolated course', async ({ page }) => {
+        await exportedEarlier(page, files => {
+            const links =
+                '<a id="media-link" target="_blank" href="content/resources/demo.mp4">Video</a>' +
+                '<a id="page-link" href="lesson.xhtml?q=one#part">Lesson</a>';
+            files['index.html'] = strToU8(strFromU8(files['index.html']).replace(/<body[^>]*>/i, body => body + links));
+            files['content/resources/demo.mp4'] = strToU8('attachment');
+            files['lesson.xhtml'] = strToU8(
+                '<html><head></head><body><a id="part" href="?q=two">Search</a></body></html>',
+            );
+        });
+        const { course } = await openPackage(page, PAGES);
+        const [file] = await Promise.all([page.waitForEvent('download'), course.locator('#media-link').click()]);
+        expect(file.suggestedFilename()).toBe('demo.mp4');
+        await course.locator('#page-link').click();
+        await expect(course.locator('#part')).toBeVisible();
+        expect(await course.evaluate(() => location.search + location.hash)).toBe('?q=one#part');
+        await course.locator('#part').click();
+        await expect.poll(() => course.evaluate(() => location.search).catch(() => '')).toBe('?q=two');
+        expect(await course.evaluate(() => window.origin)).toBe('null');
+    });
+
     test('a link that opens a picture of the package in a new window downloads it', async ({ page }) => {
         await installProvider(page, { autoplay: true });
         const reader = await openPackage(page, 'interactive-video-youtube');

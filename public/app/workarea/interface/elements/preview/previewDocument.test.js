@@ -25,6 +25,19 @@ describe('isolated preview document', () => {
         });
     });
 
+    it('only accepts identifiers of media links prepared for this document', () => {
+        const iframe = frame();
+        const onLink = vi.fn();
+        const port = { postMessage: vi.fn(), close: vi.fn() };
+        const items = new Map(assets);
+        items.set('music', { index: 1, blob, href: '../content/resources/audio.m4a' });
+        loadPreviewDocument(iframe, html, items, { storage: {}, onLink });
+        request(iframe, ticket(iframe), port);
+        for (const asset of [0, -1, 2, '1', 1]) port.onmessage({ data: { asset }, ports: [] });
+        expect(onLink).toHaveBeenCalledExactlyOnceWith('../content/resources/audio.m4a');
+        cancelPreviewDocument(iframe);
+    });
+
     it('serves the current frame and port only once, without embedding the author HTML in the loader', () => {
         const iframe = frame();
         const port = { postMessage: vi.fn(), close: vi.fn() };

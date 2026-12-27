@@ -14,10 +14,36 @@ export const PREVIEW_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-
  * theme assigns. Only a click on the link itself, as in those themes: one on the button a menu
  * link holds unfolds its submenu.
  */
-export const cancelledPageLink = String.raw`(event, link, href) =>
+const cancelledPageLink = String.raw`(event, link, href) =>
     event.target === link && /^(?!\/\/)[^:?#]*\.x?html?(?:[?#]|$)/i.test(href)
         ? (link.closest('#siteNav') && window.$exeExport?.setUrlParam?.(href, 'nav', 'false')) || href
         : ''`;
+
+// Runs in the opaque document. The parent resolves links against the current package.
+// A cancelled click is followed only where the shared rule gives it an address.
+export const previewLinks = (editor, openExternal = true) => `<script>
+if (${editor}) window.addEventListener('hashchange', () => window.__exeNavigate(location.hash || '#'));
+document.addEventListener('click', event => {
+    const link = event.target.closest('a[href]');
+    let href = link?.getAttribute('href');
+    if (!href || /^(#|data:|javascript:)/i.test(href)) return;
+    if (event.defaultPrevented && !(href = (${cancelledPageLink})(event, link, href))) return;
+    // The sandbox opens no window. The reader opens a packaged file that a link wants in a new one,
+    // unless the browser is to download it, which the sandbox allows.
+    if (/^blob:/i.test(href) && (link.hasAttribute('download') || !/^_blank$/i.test(link.target))) return;
+    if (${editor}) {
+        if (/^(mailto:|tel:)/i.test(href)) return;
+        if (/^(?:https?:)?\\/\\//i.test(href)) {
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noopener noreferrer external');
+            return;
+        }
+    }
+    if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return event.stopPropagation();
+    event.preventDefault();
+    window.__exeNavigate(href);
+});
+</script>`;
 
 const pending = new WeakMap();
 
@@ -71,8 +97,10 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
         const [port] = event.ports;
         const entries = Array.from(assets.values());
         const blobs = entries.map(item => item.blob ?? null);
+        let receive;
         try {
-            port.postMessage({ html, blobs, page, images, render, state: storage && (storage.value ?? '') });
+            receive = options.onPage?.();
+            port.postMessage({ html, blobs, page, images, render, state: storage && (storage.value ?? ''), listen: receive ? true : undefined });
             html = null; // The retry no longer needs the inlined document.
         } catch (error) {
             port.close();
@@ -93,6 +121,12 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
             }
             // The same port delivers all writes from the click before replacing the page.
             if (!ports.length && typeof data?.href === 'string') return options.onLink?.(data.href);
+            if (!ports.length && Number.isInteger(data?.asset)) {
+                const href = entries[data.asset]?.href;
+                if (href) options.onLink?.(href);
+                return;
+            }
+            if (!ports.length && data?.message !== undefined) return receive?.(data.message);
             if (ports.length !== 1 || !Number.isInteger(data?.index)) return;
             try {
                 const child = entries[data.index]?.child?.(data.page);
@@ -143,15 +177,19 @@ export function loadPreviewDocument(frame, html, assets, options = {}) {
 // Keep the loader URL small and independent of page size. Only the opaque frame runs this
 // fixed source. The document and media cross the port as data, outside the script text.
 const render = String.raw`(() => {
-    const { html, blobs, images, page, channel, state } = document.currentScript.payload;
+    const { html, blobs, images, page, channel, state, listen } = document.currentScript.payload;
     document.open();
     if (state !== undefined) {
         window.__exeStorage = { state, save: value => channel.postMessage(value) };
+        if (listen) window.__exePostMessage = message => channel.postMessage({ message });
         window.__exeNavigate = href => {
             if (!/^blob:/i.test(href)) return channel.postMessage({ href });
             // The host knows a packaged image by its path. An address minted here means nothing to it.
-            const name = images?.find(([, i]) => urls[i] === href)?.[0];
-            if (name) channel.postMessage({
+            const asset = urls.indexOf(href.split('#')[0]);
+            if (asset < 0) return;
+            const name = images?.find(([, i]) => i === asset)?.[0];
+            if (!name) return channel.postMessage({ asset });
+            channel.postMessage({
                 href: '../'.repeat(page.split('/').length - 1) + encodeURIComponent(name).replaceAll('%2F', '/'),
             });
         };

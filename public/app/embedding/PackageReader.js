@@ -3,15 +3,16 @@
 import { inflateSync, strFromU8 } from 'fflate';
 import { openExternalLink } from '../../../src/shared/external-media/links.ts';
 import {
-    cancelledPageLink,
+    previewLinks,
     cancelPreviewDocument,
     loadPreviewDocument,
+    PREVIEW_SANDBOX,
 } from '../workarea/interface/elements/preview/previewDocument.js';
 import {
-    addExternalMediaChild, collectImages, indexLegacyNames, inlineMime, isHtmlEntry, packageEntry, preparePreviewPage,
+    addExternalMediaChild, collectImages, indexLegacyNames, inlineMime, isHtmlEntry, packageLink, preparePreviewPage,
 } from '../workarea/interface/elements/preview/previewResources.js';
 
-export { PREVIEW_SANDBOX } from '../workarea/interface/elements/preview/previewDocument.js';
+export { PREVIEW_SANDBOX };
 
 const MEDIA = /^(audio|video)\//;
 
@@ -29,6 +30,49 @@ export class ZipReadError extends Error {
         this.key = key;
         this.params = params;
     }
+}
+
+function checkSize(size, max) {
+    if (size > max) throw new ZipReadError('PACKAGE_TOO_LARGE', 'error.packageTooLarge', { size, max });
+}
+
+/** Limit the decoded response as it arrives, even without a reliable Content-Length. */
+export async function readPackageResponse(response, onProgress, limits = DEFAULT_LIMITS) {
+    const max = limits.maxCompressedBytes;
+    const total = response.headers.has('Content-Encoding') ? 0 : Number(response.headers.get('Content-Length')) || 0;
+    if (total > max) {
+        response.body?.cancel().catch(() => {});
+        checkSize(total, max);
+    }
+    if (!response.body) {
+        const blob = await response.blob();
+        checkSize(blob.size, max);
+        return blob;
+    }
+    let received = 0;
+    const progress = new TransformStream({
+        transform(chunk, controller) {
+            received += chunk.byteLength;
+            checkSize(received, max);
+            onProgress?.(received, total);
+            controller.enqueue(chunk);
+        },
+    });
+    try {
+        return await new Response(response.body.pipeThrough(progress), { headers: response.headers }).blob();
+    } catch (error) {
+        // Some browsers replace stream errors with a generic fetch failure.
+        checkSize(received, max);
+        throw error;
+    }
+}
+
+/** Root-level web exports take precedence over a legacy project marker or extension. */
+export function inspectPackage(entries, filename = '') {
+    const indexEntry = ['index.html', 'index.htm'].find(name => entries.has(name));
+    if (indexEntry) return { indexEntry, legacy: false };
+    const legacy = /\.elp$/i.test(filename) || Array.from(entries.keys()).some(name => /^contentv\d+(?:\.|$)/.test(name));
+    return { indexEntry: null, legacy };
 }
 
 export function normalizeEntryPath(name) {
@@ -108,14 +152,11 @@ function dataOffset(view, at) {
  * In a Blob, audio and video stored without compression, as the editor does, are parts of it and not
  * copies. A File can change or go away while the course is open, so they are copied out of it. The
  * other entries are binary, and compressed media is one Blob for each file.
+ * Pass onlyPath to extract a thumbnail without inflating or copying the rest of the course.
  */
-export async function readPackage(archive, limits = DEFAULT_LIMITS) {
+export async function readPackage(archive, limits = DEFAULT_LIMITS, onlyPath) {
     const total = archive.size ?? archive.byteLength;
-    if (total > limits.maxCompressedBytes) {
-        throw new ZipReadError('PACKAGE_TOO_LARGE', 'error.packageTooLarge', {
-            size: total, max: limits.maxCompressedBytes,
-        });
-    }
+    checkSize(total, limits.maxCompressedBytes);
     const inFile = archive instanceof Blob;
     const read = async (start, end) => inFile
         ? new DataView(await archive.slice(start, end).arrayBuffer())
@@ -147,10 +188,12 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS) {
             // As fflate: more than deflate can expand to, or a method it does not read.
             if (![0, 8].includes(compression) || (compression && originalSize > size * 1032)) throw new Error('Invalid entry');
             entries.set(path);
+            if (onlyPath && path !== onlyPath) continue;
             const type = inlineMime(path);
             const inPlace = inFile && !compression && MEDIA.test(type);
             pending.push({ path, type, compression, size, originalSize, offset, inPlace });
         }
+        if (onlyPath) entries.clear(); // All names were needed for the duplicate check.
         pending.sort((a, b) => a.offset - b.offset);
         for (let first = 0, last; first < pending.length; first = last) {
             const { inPlace, offset: from } = pending[first];
@@ -166,9 +209,15 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS) {
             }
             // Read together the entries between two that stay in the archive.
             while (last < pending.length && !pending[last].inPlace) last++;
-            const block = await read(from, pending[last]?.offset ?? start);
+            let end = pending[last]?.offset ?? start;
+            if (onlyPath && inFile) {
+                end = from + dataOffset(await read(from, from + 30), 0) + pending[first].size;
+                if (end > start) throw new Error('Truncated entry');
+            }
+            const block = await read(from, end);
             for (const { path, type, compression, size, originalSize, offset } of pending.slice(first, last)) {
                 const at = block.byteOffset + dataOffset(block, offset - from);
+                if (at + size > block.byteOffset + block.byteLength) throw new Error('Truncated entry');
                 const bytes = new Uint8Array(block.buffer, at, size);
                 const content = compression ? inflateSync(bytes, { out: new Uint8Array(originalSize) }) : bytes;
                 entries.set(path, MEDIA.test(type) ? new Blob([content], { type }) : compression ? content : content.slice());
@@ -180,23 +229,6 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS) {
     }
     return { entries, totalUncompressedBytes };
 }
-
-// Runs in the opaque document. The parent resolves links against the current package.
-// A cancelled click is followed only where the shared rule gives it an address.
-const links = openExternal => `<script>
-document.addEventListener('click', event => {
-    const link = event.target.closest('a[href]');
-    let href = link?.getAttribute('href');
-    if (!href || /^(#|data:|javascript:)/i.test(href)) return;
-    if (event.defaultPrevented && !(href = (${cancelledPageLink})(event, link, href))) return;
-    // The sandbox opens no window. The reader opens a packaged file that a link wants in a new one,
-    // unless the browser is to download it, which the sandbox allows.
-    if (/^blob:/i.test(href) && (link.hasAttribute('download') || !/^_blank$/i.test(link.target))) return;
-    if (!${openExternal} && /^(?:https?:|\\/\\/)/i.test(href)) return event.stopPropagation();
-    event.preventDefault();
-    window.__exeNavigate(href);
-});
-</script>`;
 
 function openAttachment(bytes, name) {
     const pdf = /\.pdf$/i.test(name);
@@ -215,7 +247,7 @@ function openAttachment(bytes, name) {
 
 /** The host supplies an opaque frame and a verified external-media player. Dispose before replacing the package. */
 export function renderPackage(frame, input, {
-    child, root = '', teacher = false, retryLabel, initial, onNavigate, onMissing, onDownload, openExternal = true, storage = {},
+    child, root = '', teacher = false, retryLabel, initial, onNavigate, onMissing, onDownload, onPage, openExternal = true, storage = {},
 }) {
     const files = addExternalMediaChild(
         Object.fromEntries(input.entries), child, window.exeExternalMediaHost.deferProviderFrames,
@@ -234,8 +266,8 @@ export function renderPackage(frame, input, {
         url.search = search;
         url.hash = hash;
         page = path;
-        loadPreviewDocument(frame, result.html + links(!!openExternal), result.assets, {
-            page, images: inventory.images, teacher, retryLabel, url, storage, onLink: follow,
+        loadPreviewDocument(frame, result.html + previewLinks(false, !!openExternal), result.assets, {
+            page, images: inventory.images, teacher, retryLabel, url, storage, onLink: follow, onPage,
         });
     }
 
@@ -251,8 +283,8 @@ export function renderPackage(frame, input, {
     }
 
     function follow(href) {
-        const entry = packageEntry(files, href, page);
-        if (entry && isHtmlEntry(entry.path)) {
+        const entry = packageLink(files, href, page);
+        if (entry?.isPage) {
             const position = { path: entry.path, search: entry.url.search, hash: entry.url.hash };
             if (onNavigate) onNavigate(position);
             else show(position);
@@ -279,6 +311,29 @@ export function renderPackage(frame, input, {
         return dispose;
     } catch (error) {
         dispose();
+        throw error;
+    }
+}
+
+/** Mount a dedicated course frame. Hosts that already manage media use renderPackage directly. */
+export function mountPackage(frame, input, options) {
+    frame.setAttribute('sandbox', PREVIEW_SANDBOX);
+    let media = window.exeExternalMediaHost.attach(frame, { inline: true, policy: { strict: true } });
+    let dispose;
+    function close() {
+        if (!media) return;
+        dispose?.();
+        media.detach();
+        media = null;
+        frame.remove();
+    }
+    try {
+        dispose = renderPackage(frame, input, options);
+        close.navigate = dispose.navigate;
+        return close;
+    } catch (error) {
+        // Keep the host's placeholder available for its error UI.
+        media.detach();
         throw error;
     }
 }

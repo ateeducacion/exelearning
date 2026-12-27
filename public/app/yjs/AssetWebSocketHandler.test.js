@@ -11,6 +11,7 @@ import { decodeAssetMessage } from '../test-helpers/mock-websocket.js';
  
 
 const AssetWebSocketHandler = require('./AssetWebSocketHandler');
+const AssetManager = require('./AssetManager');
 
 // Mock WebSocket
 class MockWebSocket {
@@ -26,14 +27,13 @@ class MockWebSocket {
 }
 
 // Mock AssetManager
-const createMockAssetManager = () => ({
-  projectId: 'project-123',
+const createMockAssetManager = () => Object.assign(new AssetManager('project-123'), {
   getAllAssetIds: mock(() => undefined).mockResolvedValue(['asset-1', 'asset-2']),
   getAllLocalBlobIds: mock(() => undefined).mockResolvedValue(['asset-1', 'asset-2']),
   hasAsset: mock(() => undefined).mockResolvedValue(false),
   hasLocalBlob: mock(() => undefined).mockResolvedValue(false),
-  getAsset: mock(() => undefined).mockResolvedValue(null),
-  putAsset: mock(() => undefined).mockResolvedValue(),
+  getAssetMetadata: mock(() => null),
+  setAssetMetadata: mock(() => {}),
   getAssetForUpload: mock(() => undefined).mockResolvedValue({
     blob: new Blob(['test']),
     mime: 'image/png',
@@ -817,6 +817,62 @@ describe('AssetWebSocketHandler', () => {
   });
 
   describe('_handleAssetReady', () => {
+    it('shares one body with project restore and preview while a video is downloading', async () => {
+      const id = 'a247fd4c-88a5-4def-b1f6-a3790226fb6e';
+      const projectId = 'eef5a1b9-cf84-4b70-aba8-cd8e53772185';
+      const manager = new AssetManager(projectId);
+      const { apiUrl, token } = mockConfig;
+      const socket = new AssetWebSocketHandler(manager, mockWsProvider, { ...mockConfig, projectId });
+      manager.setServerConfig(apiUrl, token);
+      manager.getAssetMetadata = () => ({ id, filename: 'new.mp4', folderPath: 'renamed', mime: 'video/mp4' });
+      manager._getFromCache = mock(async () => null);
+      manager._putToCache = mock(async () => {});
+      manager.setAssetMetadata = mock(() => {});
+      manager.updateDomImagesForAsset = mock(async () => 1);
+      manager._displayBlobURLForAsset = mock(async () => 'blob:video');
+      manager.missingAssets.add(id);
+      const received = mock(() => {});
+      socket.on('assetReceived', received);
+      const video = new Blob(['frame'], { type: 'video/mp4' });
+      const body = Promise.withResolvers();
+      const blob = mock(() => body.promise);
+      global.fetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ clientId: id }] }) })
+        .mockResolvedValue({ ok: true, blob, headers: new Headers({ 'X-Filename': 'video.mp4' }) });
+
+      const restore = manager.downloadMissingAssets(apiUrl, token);
+      await vi.waitFor(() => expect(blob).toHaveBeenCalledOnce());
+      const ready = socket._handleAssetReady({ assetId: id, url: `/projects/${projectId}/assets/by-client-id/${id}` });
+      const preview = manager.getBlobForExport(id);
+      const missing = manager.downloadMissingAssetsFromServer(apiUrl, token, projectId);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      body.resolve(video);
+      const [count, , result, dom] = await Promise.all([restore, ready, preview, missing]);
+
+      expect(count).toBe(1);
+      expect(result).toBe(video);
+      expect(dom.downloaded).toBe(1);
+      expect(manager._displayBlobURLForAsset).toHaveBeenCalledWith(
+        expect.objectContaining({ id, filename: 'new.mp4', folderPath: 'renamed', blob: video }),
+      );
+      expect(manager.missingAssets.has(id)).toBe(false);
+      expect(received).toHaveBeenCalledWith({ assetId: id });
+      expect(manager.setAssetMetadata).not.toHaveBeenCalled();
+      expect(manager._putToCache).toHaveBeenCalledWith(id, video);
+      expect(manager._putToCache).toHaveBeenCalledOnce();
+      expect(global.fetch).toHaveBeenCalledTimes(2); // List plus one download.
+      expect(blob).toHaveBeenCalledOnce();
+    });
+
+    it('acknowledges a late notification without fetching a restored file again', async () => {
+      mockAssetManager.hasLocalBlob.mockResolvedValue(true);
+      const received = mock(() => {});
+      handler.on('assetReceived', received);
+      await handler._handleAssetReady({ assetId: 'video' });
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(received).toHaveBeenCalledWith({ assetId: 'video' });
+    });
+
     it('downloads and stores asset', async () => {
       global.fetch.mockResolvedValue({
         ok: true,
@@ -1399,6 +1455,42 @@ describe('AssetWebSocketHandler', () => {
       );
     });
 
+    it('ignores a metadata response received after project cleanup', async () => {
+      global.fetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: [{ clientId: 'old', filename: 'old.mp4' }] }),
+      });
+
+      const pending = handler.syncAssetsMetadataFromServer();
+      mockAssetManager.cleanup();
+      await pending;
+
+      expect(mockAssetManager.setAssetMetadata).not.toHaveBeenCalled();
+    });
+
+    it('does not read or replace cached files when syncing metadata', async () => {
+      const manager = new AssetManager('project-123');
+      const assets = new Map([['local', { filename: 'renamed.mp4', size: 12, uploaded: true }]]);
+      manager.getAssetsYMap = () => assets;
+      manager.getBlob = mock(() => null);
+      manager._putToCache = mock(async () => {});
+      const socket = new AssetWebSocketHandler(manager, mockWsProvider, mockConfig);
+      global.fetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: [
+          { clientId: 'local', filename: 'old.mp4', mimeType: 'video/mp4' },
+          { clientId: 'new', filename: 'clip.mp4', mimeType: 'video/mp4' },
+        ] }),
+      });
+
+      await socket.syncAssetsMetadataFromServer();
+
+      expect(assets.get('local')).toMatchObject({ filename: 'renamed.mp4', mime: 'video/mp4', size: 12 });
+      expect(assets.get('new')).toMatchObject({ filename: 'clip.mp4', uploaded: true });
+      expect(manager.getBlob).not.toHaveBeenCalled();
+      expect(manager._putToCache).not.toHaveBeenCalled();
+    });
+
     it('creates metadata entry for new assets', async () => {
       global.fetch.mockResolvedValue({
         ok: true,
@@ -1409,19 +1501,16 @@ describe('AssetWebSocketHandler', () => {
           ],
         }),
       });
-      mockAssetManager.getAsset.mockResolvedValue(null);
-
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.putAsset).toHaveBeenCalledWith(
+      expect(mockAssetManager.setAssetMetadata).toHaveBeenCalledWith(
+        'new-asset',
         expect.objectContaining({
-          id: 'new-asset',
           filename: 'test.jpg',
           mime: 'image/jpeg',
           size: 1000,
           folderPath: 'images',
           uploaded: true,
-          blob: null,
         })
       );
     });
@@ -1436,9 +1525,8 @@ describe('AssetWebSocketHandler', () => {
           ],
         }),
       });
-      mockAssetManager.getAsset.mockResolvedValue({
+      mockAssetManager.getAssetMetadata.mockReturnValue({
         id: 'existing-asset',
-        projectId: 'project-123',
         filename: null,
         folderPath: undefined,
         mime: null,
@@ -1447,9 +1535,9 @@ describe('AssetWebSocketHandler', () => {
 
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.putAsset).toHaveBeenCalledWith(
+      expect(mockAssetManager.setAssetMetadata).toHaveBeenCalledWith(
+        'existing-asset',
         expect.objectContaining({
-          id: 'existing-asset',
           filename: 'test.jpg',
           folderPath: 'images',
           mime: 'image/jpeg',
@@ -1468,9 +1556,8 @@ describe('AssetWebSocketHandler', () => {
           ],
         }),
       });
-      mockAssetManager.getAsset.mockResolvedValue({
+      mockAssetManager.getAssetMetadata.mockReturnValue({
         id: 'complete-asset',
-        projectId: 'project-123',
         filename: 'test.jpg',
         folderPath: 'images',
         mime: 'image/jpeg',
@@ -1479,7 +1566,7 @@ describe('AssetWebSocketHandler', () => {
 
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.putAsset).not.toHaveBeenCalled();
+      expect(mockAssetManager.setAssetMetadata).not.toHaveBeenCalled();
     });
 
     it('handles fetch error gracefully', async () => {
@@ -1506,7 +1593,7 @@ describe('AssetWebSocketHandler', () => {
 
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.putAsset).not.toHaveBeenCalled();
+      expect(mockAssetManager.setAssetMetadata).not.toHaveBeenCalled();
     });
 
     it('stores undefined filename when server has "unknown" for new asset', async () => {
@@ -1519,13 +1606,11 @@ describe('AssetWebSocketHandler', () => {
           ],
         }),
       });
-      mockAssetManager.getAsset.mockResolvedValue(null);
-
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.putAsset).toHaveBeenCalledWith(
+      expect(mockAssetManager.setAssetMetadata).toHaveBeenCalledWith(
+        'new-asset',
         expect.objectContaining({
-          id: 'new-asset',
           filename: undefined,
         })
       );
@@ -1541,9 +1626,8 @@ describe('AssetWebSocketHandler', () => {
           ],
         }),
       });
-      mockAssetManager.getAsset.mockResolvedValue({
+      mockAssetManager.getAssetMetadata.mockReturnValue({
         id: 'existing-asset',
-        projectId: 'project-123',
         filename: 'unknown',
         folderPath: '',
         mime: 'image/jpeg',
@@ -1552,9 +1636,9 @@ describe('AssetWebSocketHandler', () => {
 
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.putAsset).toHaveBeenCalledWith(
+      expect(mockAssetManager.setAssetMetadata).toHaveBeenCalledWith(
+        'existing-asset',
         expect.objectContaining({
-          id: 'existing-asset',
           filename: 'photo.jpg',
         })
       );
@@ -1570,9 +1654,8 @@ describe('AssetWebSocketHandler', () => {
           ],
         }),
       });
-      mockAssetManager.getAsset.mockResolvedValue({
+      mockAssetManager.getAssetMetadata.mockReturnValue({
         id: 'existing-asset',
-        projectId: 'project-123',
         filename: 'unknown',
         folderPath: '',
         mime: 'image/jpeg',
@@ -1582,7 +1665,7 @@ describe('AssetWebSocketHandler', () => {
       await handler.syncAssetsMetadataFromServer();
 
       // No update because server filename is also 'unknown'
-      expect(mockAssetManager.putAsset).not.toHaveBeenCalled();
+      expect(mockAssetManager.setAssetMetadata).not.toHaveBeenCalled();
     });
 
     it('skips assets without clientId', async () => {
@@ -1598,8 +1681,8 @@ describe('AssetWebSocketHandler', () => {
 
       await handler.syncAssetsMetadataFromServer();
 
-      expect(mockAssetManager.getAsset).not.toHaveBeenCalled();
-      expect(mockAssetManager.putAsset).not.toHaveBeenCalled();
+      expect(mockAssetManager.getAssetMetadata).not.toHaveBeenCalled();
+      expect(mockAssetManager.setAssetMetadata).not.toHaveBeenCalled();
     });
   });
 

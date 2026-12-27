@@ -72,6 +72,8 @@ class AssetManager {
     // In-memory blob storage (replaces IndexedDB)
     // Map: assetId -> Blob
     this.blobCache = new Map();
+    this.activeDownloads = new Set();
+    this.closed = false;
 
     // Cache of blob URLs: assetId -> blob:// URL
     this.blobURLCache = new Map();
@@ -1096,12 +1098,13 @@ class AssetManager {
 
     if (mimeUnknown && asset.blob && typeof sniffMimeFromBytes === 'function') {
       try {
-        const buf = await asset.blob.arrayBuffer();
+        // mime-sniff only inspects the signature. Never buffer an entire video to identify it.
+        const buf = await asset.blob.slice(0, 32).arrayBuffer();
         const detected = sniffMimeFromBytes(new Uint8Array(buf));
         if (detected) {
           asset.mime = detected;
           if (asset.blob.type !== detected) {
-            asset.blob = new Blob([buf], { type: detected });
+            asset.blob = asset.blob.slice(0, asset.blob.size, detected);
           }
         }
       } catch (e) {
@@ -1147,93 +1150,40 @@ class AssetManager {
       createdAt: asset.createdAt || new Date().toISOString()
     });
 
-    // 2. Store blob in memory temporarily (for immediate use by callers)
-    this.blobCache.set(asset.id, asset.blob);
-
-    // 3. Persist to Cache API, then evict from memory to save RAM.
-    // Blob URLs (URL.createObjectURL) keep the blob alive via browser ref-counting,
-    // so DOM elements continue to work. Any code needing the raw Blob can use
-    // getBlob() which falls back to Cache API.
-    this._putToCache(asset.id, asset.blob).then(() => {
-      setTimeout(() => {
-        this.blobCache.delete(asset.id);
-      }, 0);
-    }).catch(() => {
-      // Keep in memory if Cache API fails
-    });
+    this._cacheBlob(asset.id, asset.blob);
   }
 
   /**
-   * Store only blob in memory (without updating Yjs metadata)
-   * Used when receiving blob from peer/server
+   * Restore the bytes without replacing Yjs metadata, except for a missing MIME type.
    * @param {string} id - Asset UUID
    * @param {Blob} blob - Asset blob
-   * @returns {Promise<void>}
+   * @param {AbortSignal} [signal] - Cancel a restore if the server file changes
    */
-  async putBlob(id, blob) {
-    // Align the blob's type with the asset's MIME (or recover it by sniffing)
-    // so iframe/object embeds render inline instead of being downloaded. This
-    // matters for peer/server transfers where the received blob may be
-    // application/octet-stream even though the metadata knows the real type.
-    blob = await this._normalizeBlobType(id, blob);
-
-    this.blobCache.set(id, blob);
-    // Persist to Cache API, then evict from memory to save RAM
-    this._putToCache(id, blob).then(() => {
-      setTimeout(() => {
-        this.blobCache.delete(id);
-      }, 0);
-    }).catch(() => {
-      // Keep in memory if Cache API fails
-    });
+  async putBlob(id, blob, signal) {
+    if (!signal) this._cancelDownloads(id);
+    const meta = this.getAssetMetadata(id);
+    if (this._isMimeUnknown(meta?.mime)) {
+      const recovered = await this._recoverAssetType({ ...meta, id, blob });
+      if (signal?.aborted) throw new DOMException('Asset changed', 'AbortError');
+      if (meta && recovered.mime !== meta.mime) {
+        this.setAssetMetadata(id, { ...meta, mime: recovered.mime, filename: recovered.filename });
+      }
+      blob = recovered.blob;
+    } else if (blob && blob.type !== meta.mime) {
+      blob = blob.slice(0, blob.size, meta.mime);
+    }
+    this._cacheBlob(id, blob);
   }
 
-  /**
-   * Return a blob whose `type` matches the asset's real MIME.
-   * - Known metadata MIME: align the blob's type to it (cheap; re-wrap only if
-   *   it differs).
-   * - Unknown metadata MIME: sniff the bytes; on a hit, fix the metadata
-   *   (MIME + filename extension) and re-type the blob.
-   *
-   * @param {string} id - Asset UUID
-   * @param {Blob} blob - Incoming blob
-   * @returns {Promise<Blob>} possibly re-typed blob
-   */
-  async _normalizeBlobType(id, blob) {
-    if (!blob) return blob;
-    const meta = this.getAssetMetadata(id);
-
-    if (!this._isMimeUnknown(meta?.mime)) {
-      if (blob.type === meta.mime) return blob;
-      try {
-        const buf = await blob.arrayBuffer();
-        return new Blob([buf], { type: meta.mime });
-      } catch {
-        return blob;
-      }
-    }
-
-    const { sniffMimeFromBytes, extensionForMime } = this._mimeSniff();
-    if (typeof sniffMimeFromBytes !== 'function') return blob;
-    try {
-      const buf = await blob.arrayBuffer();
-      const detected = sniffMimeFromBytes(new Uint8Array(buf));
-      if (!detected) return blob;
-      if (meta) {
-        const ext =
-          !this._filenameHasExtension(meta.filename) && typeof extensionForMime === 'function'
-            ? extensionForMime(detected)
-            : null;
-        this.setAssetMetadata(id, {
-          ...meta,
-          mime: detected,
-          filename: ext ? `${meta.filename}.${ext}` : meta.filename,
-        });
-      }
-      return blob.type === detected ? blob : new Blob([buf], { type: detected });
-    } catch {
-      return blob;
-    }
+  _cacheBlob(id, blob) {
+    this.blobCache.set(id, blob);
+    this._putToCache(id, blob).then(() => {
+      setTimeout(() => {
+        if (this.blobCache.get(id) === blob) this.blobCache.delete(id);
+      }, 0);
+    }).catch(() => {
+      // Keep the only copy in memory if persistence failed.
+    });
   }
 
   /**
@@ -1333,6 +1283,63 @@ class AssetManager {
     return this._fetchBlobFromServer(id);
   }
 
+  _downloadMetadata(headers, blob) {
+    const decode = value => {
+      if (!value) return undefined;
+      try { return decodeURIComponent(value); }
+      catch { return value; }
+    };
+    const disposition = headers.get('Content-Disposition') || '';
+    const name = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/i)?.[1];
+    return {
+      mime: headers.get('X-Original-Mime') || headers.get('Content-Type') || 'application/octet-stream',
+      hash: headers.get('X-Asset-Hash') || '',
+      filename: decode(headers.get('X-Filename') || name?.replace(/['"]/g, '')),
+      folderPath: decode(headers.get('X-Folder-Path')) || '',
+      size: parseInt(headers.get('X-File-Size') || headers.get('X-Original-Size'), 10) || blob.size,
+    };
+  }
+
+  // Restore, collaboration and preview can request the same file before it reaches Cache Storage.
+  async fetchAssetFile(id, { apiUrl, projectId = this.projectId, token, restore = false }, path) {
+    if (this.closed) throw new DOMException('Project closed', 'AbortError');
+    const url = apiUrl + (path || `/projects/${projectId}/assets/by-client-id/${id}`);
+    for (const active of this.activeDownloads) {
+      if (active.id === id && active.url === url && active.token === token) {
+        active.restore ||= restore;
+        return active.promise;
+      }
+    }
+
+    const controller = new AbortController();
+    const active = { id, url, token, controller, restore };
+    active.promise = fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).then(async response => {
+      const blob = response.ok ? await response.blob() : null;
+      if (controller.signal.aborted) throw new DOMException('Asset changed', 'AbortError');
+      // When restoring, Yjs already owns the metadata. A second write would refresh a playing preview.
+      if (blob && active.restore) await this.putBlob(id, blob, controller.signal);
+      const metadata = blob && !active.restore && response.headers ? this._downloadMetadata(response.headers, blob) : null;
+      return { blob, metadata, status: response.status, restored: active.restore };
+    });
+    this.activeDownloads.add(active);
+    try {
+      return await active.promise;
+    } finally {
+      this.activeDownloads.delete(active);
+    }
+  }
+
+  _cancelDownloads(id) {
+    for (const active of this.activeDownloads) {
+      if (id !== undefined && active.id !== id) continue;
+      this.activeDownloads.delete(active);
+      active.controller.abort();
+    }
+  }
+
   /**
    * Fetch a single asset blob from the server REST API.
    * Used as last-resort fallback when memory + Cache API both miss.
@@ -1344,16 +1351,13 @@ class AssetManager {
     if (!this._serverApiBaseUrl || !this._serverToken) return null;
 
     try {
-      const response = await fetch(
-        `${this._serverApiBaseUrl}/projects/${this.projectId}/assets/${id}`,
-        { headers: { 'Authorization': `Bearer ${this._serverToken}` } }
-      );
-      if (!response.ok) return null;
-
-      const blob = await response.blob();
+      // Older exports can still refer to a numeric database ID.
+      const path = /^\d+$/.test(id) ? `/projects/${this.projectId}/assets/${id}` : undefined;
+      const { blob, restored } = await this.fetchAssetFile(id, { apiUrl: this._serverApiBaseUrl, token: this._serverToken }, path);
+      if (!blob) return null;
 
       // Re-populate Cache API so subsequent calls don't hit the server again
-      await this._putToCache(id, blob);
+      if (!restored) await this._putToCache(id, blob);
 
       Logger.log(`[AssetManager] Recovered asset ${id} from server (cache miss)`);
       return blob;
@@ -4026,78 +4030,31 @@ class AssetManager {
       const serverAssets = responseData.data || responseData.assets || responseData || [];
       Logger.log(`[AssetManager] Server has ${serverAssets.length} assets`);
 
-      // Find missing locally
-      // Note: server returns {id: numeric_db_id, clientId: uuid_hash, ...}
-      // We use clientId as the asset identifier
-      const missing = [];
-      for (const serverAsset of serverAssets) {
-        const assetId = serverAsset.clientId;
-        if (!assetId) continue;
-        const local = await this.getAsset(assetId);
-        // Check blob too: metadata may exist in Yjs while the blob was evicted
-        // from Cache API (fixes #1685)
-        if (!local) {
-          missing.push({ assetId, hasMetadata: false });
-        } else if (!local.blob) {
-          missing.push({ assetId, hasMetadata: true });
-        }
-      }
-
-      if (missing.length === 0) {
-        Logger.log('[AssetManager] All assets cached locally');
-        return 0;
-      }
-
-      Logger.log(`[AssetManager] Downloading ${missing.length} missing assets...`);
-
       let downloaded = 0;
-      for (const { assetId, hasMetadata } of missing) {
+      for (const { clientId: assetId } of serverAssets) {
+        if (!assetId) continue;
         try {
-          const assetResponse = await fetch(
-            `${apiBaseUrl}/projects/${this.projectId}/assets/${assetId}`,
-            { headers: { 'Authorization': `Bearer ${token}` } }
-          );
+          // A peer may have supplied this file while we were downloading the previous one.
+          const local = await this.getAsset(assetId);
+          if (local?.blob) continue;
+          const { blob, metadata, restored } = await this.fetchAssetFile(assetId, {
+            apiUrl: apiBaseUrl, token, restore: !!local,
+          });
+          if (!blob) continue;
 
-          if (!assetResponse.ok) continue;
-
-          const blob = await assetResponse.blob();
-
-          if (hasMetadata) {
-            // Metadata already exists in Yjs — only restore the blob
-            // to avoid overwriting correct filename/folderPath with
-            // potentially incomplete server headers (#1685).
-            await this.putBlob(assetId, blob);
-          } else {
-            const mime = assetResponse.headers.get('X-Original-Mime') || 'application/octet-stream';
-            const hash = assetResponse.headers.get('X-Asset-Hash') || '';
-            const size = parseInt(assetResponse.headers.get('X-Original-Size') || '0');
-            const rawFilename = assetResponse.headers.get('X-Filename');
-            let filename;
-            try { filename = rawFilename ? decodeURIComponent(rawFilename) : undefined; }
-            catch { filename = rawFilename || undefined; }
-
-            const asset = {
-              id: assetId,
-              projectId: this.projectId,
-              blob: blob,
-              mime: mime,
-              hash: hash,
-              size: size,
-              uploaded: true,
-              createdAt: new Date().toISOString(),
-              filename: filename,
-              folderPath: '' // Downloaded assets go to root by default
-            };
-
-            await this.putAsset(asset);
+          if (!restored) {
+            await this.putAsset({
+              ...metadata, id: assetId, projectId: this.projectId, blob,
+              uploaded: true, createdAt: new Date().toISOString(),
+            });
           }
           downloaded++;
         } catch (e) {
-          console.error(`[AssetManager] Failed to download ${assetId}:`, e);
+          if (e?.name !== 'AbortError') console.error(`[AssetManager] Failed to download ${assetId}:`, e);
         }
       }
 
-      Logger.log(`[AssetManager] Downloaded ${downloaded}/${missing.length} assets`);
+      Logger.log(`[AssetManager] Downloaded ${downloaded} missing assets`);
       return downloaded;
     } catch (error) {
       console.error('[AssetManager] Download check failed:', error);
@@ -4733,6 +4690,7 @@ class AssetManager {
    * @returns {Promise<void>}
    */
   async deleteAsset(id, options = {}) {
+    this._cancelDownloads(id);
     // 1. Delete metadata from Yjs (instant sync to other clients)
     this.deleteAssetMetadata(id);
 
@@ -4771,6 +4729,7 @@ class AssetManager {
    */
   async invalidateLocalBlob(assetId, options = {}) {
     if (!assetId) return;
+    this._cancelDownloads(assetId);
 
     const {
       markAsMissing = true,
@@ -5043,27 +5002,21 @@ class AssetManager {
       this.pendingFetches.add(assetId);
 
       try {
-        const url = `${apiBaseUrl}/projects/${projectUuid}/assets/by-client-id/${assetId}`;
-        Logger.log(`[AssetManager] Fetching from server: ${assetId.substring(0, 8)}...`);
-
-        const response = await fetch(url, {
-          headers: {
-            'Authorization': `Bearer ${token}`,
-          },
+        const { blob, metadata, status, restored } = await this.fetchAssetFile(assetId, {
+          apiUrl: apiBaseUrl, projectId: projectUuid, token,
         });
-
-        if (!response.ok) {
+        if (!blob) {
           // Track failure
           const currentFail = this.failedAssets.get(assetId) || { count: 0, lastAttempt: 0, permanent: false };
           currentFail.count++;
           currentFail.lastAttempt = now;
 
           // 404 = asset doesn't exist on server - mark as permanent failure
-          if (response.status === 404) {
+          if (status === 404) {
             currentFail.permanent = true;
             console.warn(`[AssetManager] Asset ${assetId.substring(0, 8)}... not found on server (404) - will not retry`);
           } else {
-            console.warn(`[AssetManager] Failed to fetch ${assetId.substring(0, 8)}...: ${response.status} (attempt ${currentFail.count}/${AssetManager.MAX_DOWNLOAD_RETRIES})`);
+            console.warn(`[AssetManager] Failed to fetch ${assetId.substring(0, 8)}...: ${status} (attempt ${currentFail.count}/${AssetManager.MAX_DOWNLOAD_RETRIES})`);
           }
 
           this.failedAssets.set(assetId, currentFail);
@@ -5077,35 +5030,17 @@ class AssetManager {
           continue;
         }
 
-        const blob = await response.blob();
-        const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
-        const contentDisposition = response.headers.get('Content-Disposition') || '';
-
-        // Extract filename from Content-Disposition
-        let filename = `asset-${assetId}`;
-        const filenameMatch = contentDisposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
-        if (filenameMatch) {
-          filename = decodeURIComponent(filenameMatch[1].replace(/['"]/g, ''));
-        }
-
-        // Calculate hash
-        const hash = await this.calculateHash(blob);
-
-        // Store in memory
         const asset = {
-          id: assetId,
-          projectId: this.projectId,
-          blob: blob,
-          mime: contentType,
-          hash: hash,
-          size: blob.size,
-          uploaded: true, // Already on server
-          createdAt: new Date().toISOString(),
-          filename: filename,
-          folderPath: '' // Downloaded assets go to root by default
+          ...(restored ? this.getAssetMetadata(assetId) : metadata),
+          id: assetId, projectId: this.projectId, blob,
         };
-
-        await this.putAsset(asset);
+        if (!restored) {
+          asset.filename ||= `asset-${assetId}`;
+          asset.hash = await this.calculateHash(blob);
+          asset.uploaded = true;
+          asset.createdAt = new Date().toISOString();
+          await this.putAsset(asset);
+        }
 
         // Create blob URL and update cache (subtitle-aware; see _displayBlobURLForAsset)
         const blobURL = await this._displayBlobURLForAsset(asset);
@@ -5122,6 +5057,7 @@ class AssetManager {
         Logger.log(`[AssetManager] Downloaded and cached: ${assetId.substring(0, 8)}...`);
         downloaded++;
       } catch (error) {
+        if (error?.name === 'AbortError') continue;
         console.error(`[AssetManager] Error downloading ${assetId}:`, error);
 
         // Track failure for network errors
@@ -5275,7 +5211,6 @@ class AssetManager {
           uploaded: true
         };
         await this.putAsset(updatedAsset);
-        await this._putToCache(assetId, blob);
 
         // Create blob URL and cache it (subtitle-aware; see _displayBlobURLForAsset)
         try {
@@ -5304,7 +5239,6 @@ class AssetManager {
         folderPath: metadata.folderPath !== undefined ? metadata.folderPath : (existing.folderPath || '')
       };
       await this.putAsset(reusedAsset);
-      await this._putToCache(assetId, blob);
       Logger.log(`[AssetManager] Stored asset from server (reused): ${assetId.substring(0, 8)}...`);
       return;
     }
@@ -5325,7 +5259,6 @@ class AssetManager {
     };
 
     await this.putAsset(asset);
-    await this._putToCache(assetId, blob);
     Logger.log(`[AssetManager] Stored asset from server: ${assetId.substring(0, 8)}...`);
   }
 
@@ -5490,6 +5423,8 @@ class AssetManager {
    * MUST be called when done
    */
   cleanup() {
+    this.closed = true;
+    this._cancelDownloads();
     // Revoke all blob URLs
     for (const blobURL of this.blobURLCache.values()) {
       URL.revokeObjectURL(blobURL);

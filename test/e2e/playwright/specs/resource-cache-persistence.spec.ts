@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/auth.fixture';
-import { gotoWorkarea, waitForAppReady } from '../helpers/workarea-helpers';
+import { getPreviewFrame, gotoWorkarea, openPreviewPanel, waitForAppReady } from '../helpers/workarea-helpers';
 
 test('startup preserves current resource cache entries across reloads', async ({
     authenticatedPage,
@@ -116,4 +116,51 @@ test('startup keeps only the newest cache entry per resource', async ({ authenti
         libsNewest: 'bbbbbbbb',
         otherTheme: '1712000000',
     });
+});
+
+test('a preview opened during project restore uses the same download', async ({ authenticatedPage, createProject }) => {
+    const page = authenticatedPage;
+    const projectId = await createProject(page, 'Shared asset download');
+    await gotoWorkarea(page, projectId);
+    const id = 'a0d4ad4b-08b5-48af-a401-eac2b6f31271';
+    let downloads = 0;
+    await page.route('**/asset-recovery/**', async route => {
+        if (route.request().url().endsWith('/assets')) {
+            return route.fulfill({ json: { data: [{ clientId: id }] } });
+        }
+        downloads++;
+        // Keep the response in flight until the preview asks for the missing bytes.
+        await page.waitForFunction(() => performance.getEntriesByName('preview-read').length > 0);
+        await route.fulfill({
+            contentType: 'image/png',
+            body: Buffer.from(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+                'base64',
+            ),
+        });
+    });
+
+    const started = page.waitForRequest(
+        request => request.url().includes('/asset-recovery/') && request.url().endsWith(id),
+    );
+    await page.evaluate(id => {
+        const { assetManager, documentManager, structureBinding } = (window as any).eXeLearning.app.project._yjsBridge;
+        assetManager.setServerConfig('/asset-recovery', 'test');
+        assetManager.setAssetMetadata(id, { filename: 'pixel.png', mime: 'image/png', uploaded: true });
+        const pageId = documentManager.getNavigation().get(0).get('id');
+        const blockId = structureBinding.createBlock(pageId, 'Photo');
+        structureBinding.createComponent(pageId, blockId, 'text', {
+            htmlContent: `<img id="restored" src="asset://${id}" alt="Restored">`,
+        });
+        const read = assetManager._fetchBlobFromServer.bind(assetManager);
+        assetManager._fetchBlobFromServer = (key: string) => {
+            if (key === id) performance.mark('preview-read');
+            return read(key);
+        };
+        void assetManager.downloadMissingAssets('/asset-recovery', 'test');
+    }, id);
+    await started;
+    await openPreviewPanel(page);
+    await expect(getPreviewFrame(page).locator('#restored')).toHaveJSProperty('naturalWidth', 1);
+    expect(downloads).toBe(1);
 });

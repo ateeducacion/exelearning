@@ -21,12 +21,6 @@
  *   // And respond to asset requests from server/peers
  */
 
-function safeDecodeURIComponent(value) {
-  if (value === null || value === undefined) return undefined;
-  try { return decodeURIComponent(value); }
-  catch { return value; }
-}
-
 class AssetWebSocketHandler {
   /**
    * @param {AssetManager} assetManager - Asset manager instance
@@ -336,7 +330,7 @@ class AssetWebSocketHandler {
   }
 
   /**
-   * Sync asset metadata from server to local IndexedDB
+   * Fill missing asset metadata in the project Y.Map.
    * This fetches asset metadata (filename, folderPath, mime, etc.) for all project assets
    * without downloading the binary blobs. Essential for File Manager to display assets
    * uploaded by other clients.
@@ -367,6 +361,7 @@ class AssetWebSocketHandler {
       }
 
       const result = await response.json();
+      if (this.assetManager.closed) return;
       const serverAssets = result.data || [];
 
       if (serverAssets.length === 0) {
@@ -376,59 +371,27 @@ class AssetWebSocketHandler {
 
       Logger.log(`[AssetWebSocketHandler] Found ${serverAssets.length} assets on server`);
 
-      // Update local IndexedDB with metadata (without overwriting existing blobs)
       let syncedCount = 0;
-      for (const serverAsset of serverAssets) {
-        const assetId = serverAsset.clientId;
-        if (!assetId) continue;
+      for (const { clientId, filename, mimeType, size, folderPath, createdAt } of serverAssets) {
+        if (!clientId) continue;
 
-        // Check if we already have this asset locally
-        const localAsset = await this.assetManager.getAsset(assetId);
-
-        if (localAsset && localAsset.projectId === this.assetManager.projectId) {
-          // Asset exists locally - update metadata if missing (e.g., folderPath)
-          let needsUpdate = false;
-
-          if ((!localAsset.filename || localAsset.filename === 'unknown') && serverAsset.filename && serverAsset.filename !== 'unknown') {
-            localAsset.filename = serverAsset.filename;
-            needsUpdate = true;
-          }
-          if (localAsset.folderPath === undefined && serverAsset.folderPath !== undefined) {
-            localAsset.folderPath = serverAsset.folderPath;
-            needsUpdate = true;
-          }
-          if (!localAsset.mime && serverAsset.mimeType) {
-            localAsset.mime = serverAsset.mimeType;
-            needsUpdate = true;
-          }
-          if (!localAsset.size && serverAsset.size) {
-            localAsset.size = serverAsset.size;
-            needsUpdate = true;
-          }
-
-          if (needsUpdate) {
-            await this.assetManager.putAsset(localAsset);
-            syncedCount++;
-          }
+        // A metadata-only sync must never read a cached video or persist a null blob.
+        const local = this.assetManager.getAssetMetadata(clientId);
+        const name = filename && filename !== 'unknown' ? filename : undefined;
+        if (!local) {
+          this.assetManager.setAssetMetadata(clientId, {
+            filename: name, mime: mimeType, size, folderPath, uploaded: true, createdAt,
+          });
         } else {
-          // Asset doesn't exist locally - create metadata entry (without blob)
-          // The blob will be fetched on-demand when needed
-          // Don't store 'unknown' as filename - use undefined so callers derive a proper name
-          const metadataEntry = {
-            id: assetId,
-            projectId: this.assetManager.projectId,
-            filename: (serverAsset.filename && serverAsset.filename !== 'unknown') ? serverAsset.filename : undefined,
-            mime: serverAsset.mimeType,
-            size: serverAsset.size,
-            folderPath: serverAsset.folderPath || '',
-            uploaded: true, // It's on the server
-            createdAt: serverAsset.createdAt || new Date().toISOString(),
-            // No blob yet - will be fetched when needed
-            blob: null,
-          };
-          await this.assetManager.putAsset(metadataEntry);
-          syncedCount++;
+          const missing = {};
+          if ((!local.filename || local.filename === 'unknown') && name) missing.filename = name;
+          if (local.folderPath === undefined && folderPath !== undefined) missing.folderPath = folderPath;
+          if (!local.mime && mimeType) missing.mime = mimeType;
+          if (!local.size && size) missing.size = size;
+          if (!Object.keys(missing).length) continue;
+          this.assetManager.setAssetMetadata(clientId, { ...local, ...missing });
         }
+        syncedCount++;
       }
 
       Logger.log(`[AssetWebSocketHandler] Synced metadata for ${syncedCount} assets`);
@@ -993,6 +956,13 @@ class AssetWebSocketHandler {
     }
   }
 
+  async _downloadAsset(assetId, url) {
+    if (await this.assetManager.hasLocalBlob(assetId)) return;
+    const { blob, metadata, status, restored } = await this.assetManager.fetchAssetFile(assetId, this.config, url);
+    if (!blob) throw new Error(`Download failed: ${status}`);
+    if (!restored) await this.assetManager.storeAssetFromServer(assetId, blob, metadata);
+  }
+
   /**
    * Handle asset-ready notification from server
    * Asset is now available on server, download it
@@ -1004,40 +974,7 @@ class AssetWebSocketHandler {
     Logger.log(`[AssetWebSocketHandler] Asset ready: ${assetId.substring(0, 8)}...`);
 
     try {
-      // Use server-provided URL or construct fallback
-      const downloadUrl = url
-        ? `${this.config.apiUrl}${url}`
-        : `${this.config.apiUrl}/projects/${this.config.projectId}/assets/by-client-id/${assetId}`;
-
-      // Download from server
-      const response = await fetch(downloadUrl, {
-        headers: {
-          'Authorization': `Bearer ${this.config.token}`,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`Download failed: ${response.status}`);
-      }
-
-      // Get metadata from headers
-      const mime = response.headers.get('X-Original-Mime') || 'application/octet-stream';
-      const hash = response.headers.get('X-Asset-Hash') || '';
-      const filename = safeDecodeURIComponent(response.headers.get('X-Filename'));
-      const folderPath = safeDecodeURIComponent(response.headers.get('X-Folder-Path')) || '';
-      const size = parseInt(response.headers.get('X-File-Size') || '0', 10);
-
-      // Get blob
-      const blob = await response.blob();
-
-      // Store in AssetManager
-      await this.assetManager.storeAssetFromServer(assetId, blob, {
-        mime,
-        hash,
-        filename,
-        folderPath,
-        size: size || blob.size,
-      });
+      await this._downloadAsset(assetId, url);
 
       // Resolve pending request if any
       const pending = this.pendingRequests.get(assetId);
@@ -1136,35 +1073,7 @@ class AssetWebSocketHandler {
         // Small delay between requests to avoid overwhelming server
         await new Promise(resolve => setTimeout(resolve, 100));
 
-        const response = await fetch(
-          `${this.config.apiUrl}/projects/${this.config.projectId}/assets/by-client-id/${assetId}`,
-          {
-            headers: {
-              'Authorization': `Bearer ${this.config.token}`,
-            },
-          }
-        );
-
-        if (!response.ok) {
-          console.warn(`[AssetWebSocketHandler] Prefetch failed for ${assetId.substring(0, 8)}...`);
-          continue;
-        }
-
-        const mime = response.headers.get('X-Original-Mime') || 'application/octet-stream';
-        const hash = response.headers.get('X-Asset-Hash') || '';
-        const filename = safeDecodeURIComponent(response.headers.get('X-Filename'));
-        const folderPath = safeDecodeURIComponent(response.headers.get('X-Folder-Path')) || '';
-        const size = parseInt(response.headers.get('X-File-Size') || '0', 10);
-        const blob = await response.blob();
-
-        await this.assetManager.storeAssetFromServer(assetId, blob, {
-          mime,
-          hash,
-          filename,
-          folderPath,
-          size: size || blob.size,
-        });
-
+        await this._downloadAsset(assetId);
         Logger.log(`[AssetWebSocketHandler] Prefetched ${assetId.substring(0, 8)}...`);
       } catch (error) {
         console.warn(`[AssetWebSocketHandler] Prefetch error for ${assetId}:`, error);

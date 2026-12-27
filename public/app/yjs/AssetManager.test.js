@@ -517,10 +517,27 @@ describe('AssetManager', () => {
     it('aligns a received blob to the known metadata MIME', async () => {
       mockYjsBridge._assetsMap.set('x', { filename: 'asset-x.pdf', mime: 'application/pdf', size: 9 });
       const received = new Blob([PDF_BYTES], { type: 'application/octet-stream' });
+      const read = spyOn(received, 'arrayBuffer');
 
       await assetManager.putBlob('x', received);
 
+      expect(read).not.toHaveBeenCalled();
       expect(assetManager.blobCache.get('x').type).toBe('application/pdf');
+    });
+
+    it('identifies an untyped video from its prefix and preserves the entire file', async () => {
+      const video = new Blob(['0000ftyp', new Uint8Array(1024), 'end']);
+      const read = spyOn(video, 'arrayBuffer');
+      mockYjsBridge._assetsMap.set('video', { filename: 'clip', mime: 'application/octet-stream' });
+
+      await assetManager.putBlob('video', video);
+
+      const stored = assetManager.blobCache.get('video');
+      expect(read).not.toHaveBeenCalled();
+      expect(stored.type).toBe('video/mp4');
+      expect(stored.size).toBe(video.size);
+      expect(await stored.slice(-3).text()).toBe('end');
+      expect(mockYjsBridge._assetsMap.get('video').filename).toBe('clip.mp4');
     });
 
     it('sniffs and fixes metadata when the metadata MIME is unknown', async () => {
@@ -2672,6 +2689,16 @@ describe('AssetManager', () => {
   });
 
   describe('storeAssetFromServer', () => {
+    it('persists a new server file only once', async () => {
+      const blob = new Blob(['video'], { type: 'video/mp4' });
+      assetManager._putToCache = mock(async () => {});
+      await assetManager.storeAssetFromServer('video', blob, {
+        mime: blob.type, filename: 'video.mp4', hash: 'uploaded',
+      });
+      expect(assetManager._putToCache).toHaveBeenCalledOnce();
+      expect(assetManager._putToCache).toHaveBeenCalledWith('video', blob);
+    });
+
     it('stores asset received from server', async () => {
       // (In-memory storage - no db initialization needed)
       assetManager.getAsset = mock(() => undefined).mockResolvedValue(null);
@@ -5407,74 +5434,50 @@ describe('downloadMissingAssets', () => {
   it('returns 0 when all assets cached locally', async () => {
     global.fetch = mock(() => Promise.resolve({
       ok: true,
-      json: () => Promise.resolve({ success: true, data: [{ id: 'a1' }] }),
+      json: () => Promise.resolve({ success: true, data: [{ clientId: 'a1' }] }),
     }));
-    assetManager.getAsset = mock(() => Promise.resolve({ id: 'a1' }));
+    assetManager.getAsset = mock(() => Promise.resolve({ id: 'a1', blob: new Blob(['cached']) }));
 
     const result = await assetManager.downloadMissingAssets('http://api', 'token');
 
     expect(result).toBe(0);
   });
 
-  it('downloads missing assets from server', async () => {
+  it('skips files received from a peer while an earlier file was downloading', async () => {
+    const blob = new Blob(['video'], { type: 'video/mp4' });
+    assetManager.putAsset = mock(async () => {});
     global.fetch = mock()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ success: true, data: [{ id: 'a1' }, { id: 'a2' }] }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        blob: () => Promise.resolve(new Blob(['data1'])),
-        headers: new Map([
-          ['X-Original-Mime', 'image/png'],
-          ['X-Asset-Hash', 'hash1'],
-          ['X-Original-Size', '100'],
-          ['X-Filename', 'img1.png'],
-        ]),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        blob: () => Promise.resolve(new Blob(['data2'])),
-        headers: new Map([
-          ['X-Original-Mime', 'image/jpeg'],
-        ]),
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ clientId: 'a' }, { clientId: 'b' }] }) })
+      .mockImplementationOnce(async () => {
+        assetManager.blobCache.set('b', blob);
+        return { ok: true, headers: new Headers(), blob: async () => blob };
       });
-    global.fetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ success: true, data: [{ id: 'a1' }, { id: 'a2' }] }),
-    });
 
-    // Use a proper mock for getAsset that returns null for missing assets
-    assetManager.getAsset = mock()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null);
-    assetManager.putAsset = mock(() => Promise.resolve());
+    expect(await assetManager.downloadMissingAssets('http://api', 'token')).toBe(1);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
 
-    // Create proper Headers mock
-    const createMockResponse = (blob, headers) => ({
-      ok: true,
-      blob: () => Promise.resolve(blob),
-      headers: {
-        get: (name) => headers[name] || null,
-      },
-    });
-
+  it.each(['X-File-Size', 'X-Original-Size'])('restores a missing asset with %s', async sizeHeader => {
+    const blob = new Blob(['data1']);
+    assetManager.getAsset = mock(async () => null);
+    assetManager.putAsset = mock(async () => {});
     global.fetch = mock()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ clientId: 'a1' }] }) })
       .mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: [{ clientId: 'a1' }] }),
-      })
-      .mockResolvedValueOnce(createMockResponse(new Blob(['data1']), {
-        'X-Original-Mime': 'image/png',
-        'X-Asset-Hash': 'hash1',
-        'X-Original-Size': '100',
-        'X-Filename': 'img1.png',
-      }));
+        blob: async () => blob,
+        headers: new Headers({
+          'X-Original-Mime': 'image/png',
+          'X-Asset-Hash': 'hash1',
+          [sizeHeader]: '100',
+          'X-Filename': 'img%201.png',
+        }),
+      });
 
-    const result = await assetManager.downloadMissingAssets('http://api', 'token');
-
-    expect(result).toBe(1);
-    expect(assetManager.putAsset).toHaveBeenCalled();
+    expect(await assetManager.downloadMissingAssets('http://api', 'token')).toBe(1);
+    expect(assetManager.putAsset).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'a1', filename: 'img 1.png', size: 100, mime: 'image/png', hash: 'hash1', blob,
+    }));
   });
 
   it('handles download errors gracefully', async () => {
@@ -5527,7 +5530,7 @@ describe('downloadMissingAssets', () => {
     // First URL: list assets
     expect(capturedUrls[0]).toBe('http://localhost:8080/api/projects/project-123/assets');
     // Second URL: download individual asset
-    expect(capturedUrls[1]).toBe('http://localhost:8080/api/projects/project-123/assets/asset-123');
+    expect(capturedUrls[1]).toBe('http://localhost:8080/api/projects/project-123/assets/by-client-id/asset-123');
     // Neither should have double /api
     expect(capturedUrls[0]).not.toContain('/api/api/');
     expect(capturedUrls[1]).not.toContain('/api/api/');
@@ -15372,6 +15375,108 @@ describe('getBlobForExport server fallback (#1685)', () => {
     delete global.fetch;
   });
 
+  it('only shares concurrent reads of the same URL with the same credentials', async () => {
+    const config = { apiUrl: 'https://example.test/api', token: 'first' };
+    const id = '1c42b99f-120e-45bd-aad7-e1f0c4e7fc4b';
+    global.fetch = mock(async () => ({ ok: true, blob: async () => new Blob(['data']) }));
+    const get = scope => assetManager.fetchAssetFile(id, { ...config, ...scope });
+    const [a, b, otherProject, otherToken] = await Promise.all([
+      get(), get(), get({ projectId: 'aa98eb1d-d407-4596-84ff-d8a120d000b7' }), get({ token: 'second' }),
+    ]);
+
+    expect(a.blob).toBe(b.blob);
+    expect(a.blob).not.toBe(otherProject.blob);
+    expect(a.blob).not.toBe(otherToken.blob);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(assetManager.activeDownloads.size).toBe(0);
+  });
+
+  it('retires failed downloads so a later export can retry a numeric server ID', async () => {
+    const file = new Blob(['retried']);
+    assetManager.setServerConfig('https://example.test/api', 'token');
+    assetManager._putToCache = mock(async () => {});
+    global.fetch = mock().mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: true, blob: async () => file });
+    expect(await assetManager.getBlobForExport('42')).toBeNull();
+    expect(await assetManager.getBlobForExport('42')).toBe(file);
+    expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://example.test/api/projects/project-123/assets/42',
+      'https://example.test/api/projects/project-123/assets/42',
+    ]);
+  });
+
+  it('cancels the deleted file and stops all remaining downloads on cleanup', async () => {
+    const config = { apiUrl: 'https://example.test/api', token: 'test' };
+    const file = Promise.withResolvers();
+    global.fetch = mock(async () => ({ ok: true, blob: () => file.promise }));
+    assetManager.clearCache = mock(async () => {});
+    assetManager._deleteFromCache = mock(async () => {});
+    const downloads = ['video', 'image'].map(id => assetManager.fetchAssetFile(id, config));
+    const signals = global.fetch.mock.calls.map(([, options]) => options.signal);
+    await assetManager.invalidateLocalBlob();
+    expect(signals.map(s => s.aborted)).toEqual([false, false]);
+    await assetManager.deleteAsset('video', { skipServerDelete: true });
+    expect(signals.map(s => s.aborted)).toEqual([true, false]);
+    assetManager.cleanup();
+    expect(signals[1].aborted).toBe(true);
+    expect(assetManager.activeDownloads.size).toBe(0);
+    await expect(assetManager.fetchAssetFile('next', config)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    file.resolve(new Blob(['stale']));
+    const results = await Promise.allSettled(downloads);
+    expect(results.map(r => r.reason.name)).toEqual(['AbortError', 'AbortError']);
+  });
+
+  it('stops restoring when the asset changes during MIME detection', async () => {
+    const body = Promise.withResolvers();
+    global.fetch = mock(async () => ({ ok: true, blob: async () => new Blob(['old']) }));
+    assetManager.getAssetMetadata = () => ({ id: 'video', filename: 'old', mime: 'application/octet-stream' });
+    assetManager.setAssetMetadata = mock(() => {});
+    assetManager._recoverAssetType = mock(() => body.promise);
+    assetManager._putToCache = mock(async () => {});
+    const restore = assetManager.fetchAssetFile('video', { apiUrl: '/api', token: 'test', restore: true });
+    await vi.waitFor(() => expect(assetManager._recoverAssetType).toHaveBeenCalledOnce());
+    await assetManager.invalidateLocalBlob('video');
+    body.resolve({ blob: new Blob(['old']), mime: 'video/mp4', filename: 'old.mp4' });
+    await expect(restore).rejects.toMatchObject({ name: 'AbortError' });
+    expect(assetManager.setAssetMetadata).not.toHaveBeenCalled();
+    expect(assetManager._putToCache).not.toHaveBeenCalled();
+    expect(assetManager.blobCache.has('video')).toBe(false);
+  });
+
+  it('keeps a local replacement when an older response arrives late', async () => {
+    const body = Promise.withResolvers();
+    global.fetch = mock(async () => ({ ok: true, blob: () => body.promise }));
+    assetManager._putToCache = mock(async () => {});
+    const current = new Blob(['new'], { type: 'image/png' });
+    const restore = assetManager.fetchAssetFile('img', { apiUrl: '/api', token: 'test', restore: true });
+    await assetManager.putBlob('img', current);
+    body.resolve(new Blob(['old']));
+
+    await expect(restore).rejects.toMatchObject({ name: 'AbortError' });
+    expect(assetManager._putToCache).toHaveBeenCalledOnce();
+    expect(assetManager._putToCache).toHaveBeenCalledWith('img', current);
+  });
+
+  it('discards late bytes after replacement without cancelling another file', async () => {
+    const config = { apiUrl: 'https://example.test/api', token: 'test' };
+    const old = Promise.withResolvers();
+    const current = new Blob(['current']);
+    global.fetch = mock().mockResolvedValueOnce({ ok: true, blob: () => old.promise })
+      .mockResolvedValue({ ok: true, blob: async () => current });
+    const first = assetManager.fetchAssetFile('video', config);
+    const other = assetManager.fetchAssetFile('image', config);
+    await assetManager.invalidateLocalBlob('video');
+    const second = assetManager.fetchAssetFile('video', config);
+    old.resolve(new Blob(['stale']));
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await second).blob).toBe(current);
+    expect((await other).blob).toBe(current);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(assetManager.activeDownloads.size).toBe(0);
+  });
+
   it('returns blob from memory when available', async () => {
     const blob = new Blob(['test']);
     assetManager.blobCache.set('asset-1', blob);
@@ -15394,8 +15499,8 @@ describe('getBlobForExport server fallback (#1685)', () => {
 
     expect(result).toBeInstanceOf(Blob);
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://api/projects/project-123/assets/asset-1',
-      { headers: { 'Authorization': 'Bearer token-123' } }
+      'http://api/projects/project-123/assets/by-client-id/asset-1',
+      { headers: { 'Authorization': 'Bearer token-123' }, signal: expect.any(AbortSignal) }
     );
   });
 

@@ -164,3 +164,31 @@ test('a preview opened during project restore uses the same download', async ({ 
     await expect(getPreviewFrame(page).locator('#restored')).toHaveJSProperty('naturalWidth', 1);
     expect(downloads).toBe(1);
 });
+
+test('preview keeps a restored image when the cache acknowledges a missing entry', async ({
+    authenticatedPage: page,
+    createProject,
+}) => {
+    await gotoWorkarea(page, await createProject(page, 'Unavailable asset storage'));
+    const id = '671197a4-3587-4e38-a980-e3cda69c9e64';
+    await page.evaluate(async id => {
+        const { assetManager, documentManager, structureBinding } = (window as any).eXeLearning.app.project._yjsBridge;
+        // Reproduce a private WebKit reload while keeping the real IndexedDB fallback.
+        const cache = await caches.open(assetManager.getCacheName());
+        cache.put = async () => undefined;
+        assetManager._getCacheStorage = () => ({ open: async () => cache });
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="37" height="9"><rect width="37" height="9"/></svg>';
+        assetManager.setAssetMetadata(id, { filename: 'shape.svg', mime: 'image/svg+xml', uploaded: true });
+        await assetManager.putBlob(id, new Blob([svg], { type: 'image/svg+xml' }));
+        const pageId = documentManager.getNavigation().get(0).get('id');
+        structureBinding.createComponent(pageId, structureBinding.createBlock(pageId, 'Shape'), 'text', {
+            htmlContent: `<img id="shape" src="asset://${id}" alt="Shape">`,
+        });
+    }, id);
+    await page.waitForFunction(
+        id => !(window as any).eXeLearning.app.project._yjsBridge.assetManager.blobCache.has(id),
+        id,
+    );
+    await openPreviewPanel(page);
+    await expect(getPreviewFrame(page).locator('#shape')).toHaveJSProperty('naturalWidth', 37);
+});

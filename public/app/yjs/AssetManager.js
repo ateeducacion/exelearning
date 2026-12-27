@@ -99,6 +99,7 @@ class AssetManager {
     // app:// in Electron. Disable repeated attempts after the first hard failure
     // to avoid thousands of slow exceptions during large imports.
     this.cachePersistenceDisabled = false;
+    this.cacheWriteVerified = false;
 
     // Server config for fallback fetch during export (set via setServerConfig)
     this._serverApiBaseUrl = null;
@@ -272,7 +273,14 @@ class AssetManager {
       const response = new Response(this._largeBlobStream(blob) || blob, {
         headers: { 'Content-Type': blob.type || 'application/octet-stream' }
       });
-      await cache.put(this._getCacheRequestUrl(id), response);
+      const url = this._getCacheRequestUrl(id);
+      await cache.put(url, response);
+      // Private WebKit may acknowledge writes after reload without retaining any entries.
+      if (!this.cacheWriteVerified) {
+        const [stored] = await cache.keys(url);
+        if (stored) this.cacheWriteVerified = true;
+        else if (this.blobCache.get(id) === blob) throw new Error('Cache API did not store the file');
+      }
     } catch (e) {
       console.warn('[AssetManager] Cache API write failed:', e.message);
 
@@ -291,18 +299,7 @@ class AssetManager {
       // be unreadable (still effectively lost).
       this._disableCachePersistence(e);
 
-      // Fall back to IndexedDB and verify a persistent copy actually landed
-      // there. _putToCache must never resolve as success without a confirmed
-      // persistent write — otherwise its callers (putAsset/putBlob) evict the
-      // only in-memory copy in their .then(), destroying the blob in every store
-      // at once (#H7).
       await this._putToIdb(id, blob);
-      const persisted = await this._getFromIdb(id);
-      if (!persisted) {
-        // Neither Cache API nor IndexedDB hold the blob. Re-throw so the
-        // caller's .catch() keeps the blob in memory instead of evicting it.
-        throw e;
-      }
     }
   }
 
@@ -458,26 +455,17 @@ class AssetManager {
    */
   async _putToIdb(id, blob) {
     const db = await this._openBlobIdb();
-    if (!db) return;
-    await new Promise((resolve) => {
-      try {
-        const tx = db.transaction([AssetManager.BLOB_IDB_STORE], 'readwrite');
-        const store = tx.objectStore(AssetManager.BLOB_IDB_STORE);
-        const request = store.put({
-          key: this._buildIdbKey(id),
-          projectId: this.projectId,
-          assetId: id,
-          blob,
-        });
-        request.onsuccess = () => resolve();
-        request.onerror = () => {
-          console.warn('[AssetManager] IndexedDB put failed:', request.error?.message || 'unknown');
-          resolve();
-        };
-      } catch (e) {
-        console.warn('[AssetManager] IndexedDB put threw:', e.message);
-        resolve();
-      }
+    if (!db) throw new Error('IndexedDB unavailable');
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction([AssetManager.BLOB_IDB_STORE], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+      tx.objectStore(AssetManager.BLOB_IDB_STORE).put({
+        key: this._buildIdbKey(id),
+        projectId: this.projectId,
+        assetId: id,
+        blob,
+      });
     });
   }
 
@@ -1181,8 +1169,8 @@ class AssetManager {
       setTimeout(() => {
         if (this.blobCache.get(id) === blob) this.blobCache.delete(id);
       }, 0);
-    }).catch(() => {
-      // Keep the only copy in memory if persistence failed.
+    }).catch(error => {
+      console.warn('[AssetManager] Keeping asset in memory:', error.message);
     });
   }
 
@@ -1221,12 +1209,7 @@ class AssetManager {
       if (metaChanged) {
         this.setAssetMetadata(meta.id, { ...meta, mime: asset.mime, filename: asset.filename });
       }
-      if (blobChanged) {
-        this.blobCache.set(meta.id, asset.blob);
-        if (typeof this._putToCache === 'function') {
-          this._putToCache(meta.id, asset.blob).catch(() => {});
-        }
-      }
+      if (blobChanged) this._cacheBlob(meta.id, asset.blob);
       if (metaChanged || blobChanged) repaired++;
     }
 
@@ -1356,8 +1339,7 @@ class AssetManager {
       const { blob, restored } = await this.fetchAssetFile(id, { apiUrl: this._serverApiBaseUrl, token: this._serverToken }, path);
       if (!blob) return null;
 
-      // Re-populate Cache API so subsequent calls don't hit the server again
-      if (!restored) await this._putToCache(id, blob);
+      if (!restored && !this.blobCache.has(id)) this._cacheBlob(id, blob);
 
       Logger.log(`[AssetManager] Recovered asset ${id} from server (cache miss)`);
       return blob;

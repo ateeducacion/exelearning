@@ -101,6 +101,19 @@ it('reuses decoded media as typed blobs and preserves the original download', as
     expect(new Uint8Array(bytes)).toEqual(new Uint8Array(original));
 });
 
+it('keeps extracted media usable after the host transfers its ZIP to the editor', async () => {
+    const clip = encode('sound'.repeat(1000));
+    const bytes = zipSync({ 'audio.wav': clip, 'video.mp4': [clip, { level: 0 }] }).slice().buffer;
+    const { entries } = await readPackage(bytes);
+    structuredClone(bytes, { transfer: [bytes] });
+    expect(bytes.byteLength).toBe(0);
+    for (const [path, type] of [['audio.wav', 'audio/wav'], ['video.mp4', 'video/mp4']]) {
+        const media = entries.get(path);
+        expect(media.type).toBe(type);
+        expect(new Uint8Array(await media.arrayBuffer())).toEqual(clip);
+    }
+});
+
 describe('an archive read from its File', () => {
     const noise = size => Uint8Array.from({ length: size }, (_, i) => (i * 7919) >> 3);
     /** Bytes taken out of the archive while `action` runs. */
@@ -115,6 +128,27 @@ describe('an archive read from its File', () => {
     }
     const contents = async entries => Promise.all(Array.from(entries, async ([path, value]) =>
         [path, value.type, value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value]));
+
+    it('reads large binary entries and local media in bounded chunks', async () => {
+        const chunk = 4 * 1024 * 1024;
+        const data = new Uint8Array(chunk + 1);
+        data.set([1, 2], chunk - 1);
+        const archive = new File([zipSync({ 'clip.mp4': data, 'a.bin': data }, { level: 0 })], 'large.elpx');
+        const read = Blob.prototype.arrayBuffer;
+        const guard = vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(function () {
+            if (this.size > chunk) throw new DOMException('Oversized read', 'NotReadableError');
+            return read.call(this);
+        });
+        try {
+            const { entries } = await readPackage(archive);
+            expect(entries.get('a.bin').slice(-2)).toEqual(new Uint8Array([1, 2]));
+            const video = entries.get('clip.mp4');
+            expect(video.type).toBe('video/mp4');
+            expect(await video.slice(-2).text()).toBe('\x01\x02');
+        } finally {
+            guard.mockRestore();
+        }
+    });
 
     it('keeps all stored formats recognised by the exporter as media slices', async () => {
         const clip = noise(100_000);

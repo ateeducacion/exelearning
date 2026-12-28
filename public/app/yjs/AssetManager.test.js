@@ -719,6 +719,16 @@ describe('AssetManager', () => {
       expect(assetManager.putAsset).toHaveBeenCalled();
     });
 
+    it('keeps the detected media type and bytes when the picker supplied no MIME', async () => {
+      const file = new File(['sound'], 'track.wav');
+      assetManager.getAsset = mock(async () => null);
+      assetManager.putAsset = mock(async () => {});
+      await assetManager.insertImage(file);
+      const [asset] = assetManager.putAsset.mock.calls[0];
+      expect(asset.blob.type).toBe('audio/wav');
+      expect(await asset.blob.text()).toBe('sound');
+    });
+
     it('returns existing asset URL if already exists for current project', async () => {
       // (In-memory storage - no db initialization needed)
       assetManager.calculateHash = mock(() => undefined).mockResolvedValue('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
@@ -4039,6 +4049,8 @@ describe('extractAssetsFromZip', () => {
     const [asset] = assetManager.putAsset.mock.calls[0];
     expect(asset.size).toBe(2);
     expect(asset.blob.size).toBe(2);
+    expect(asset.blob.type).toBe('video/mp4');
+    expect(new Uint8Array(await asset.blob.arrayBuffer())).toEqual(bytes);
   });
 
   it('extracts image assets from resources/ folder', async () => {

@@ -142,6 +142,22 @@ async function readDirectory(read, total, maxEntries) {
     return { list, start };
 }
 
+const READ_SIZE = 4 * 1024 * 1024;
+
+/** Snapshot a Blob without asking WebKit to read or stream a large file in one operation. */
+export function fileResponse(file) {
+    let offset = 0;
+    const stream = file.size <= READ_SIZE ? file.stream() : new ReadableStream({
+        async pull(controller) {
+            const part = file.slice(offset, offset + READ_SIZE);
+            controller.enqueue(new Uint8Array(await part.arrayBuffer()));
+            offset += part.size;
+            if (offset >= file.size) controller.close();
+        },
+    });
+    return new Response(stream, { headers: { 'content-type': file.type } });
+}
+
 // The data follows the entry's own header, whose name and extra field have a variable length.
 function dataOffset(view, at) {
     return at + 30 + view.getUint16(at + 26, true) + view.getUint16(at + 28, true);
@@ -158,9 +174,11 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS, onlyPath) {
     const total = archive.size ?? archive.byteLength;
     checkSize(total, limits.maxCompressedBytes);
     const inFile = archive instanceof Blob;
-    const read = async (start, end) => inFile
-        ? new DataView(await archive.slice(start, end).arrayBuffer())
-        : new DataView(archive, start, end - start);
+    const read = async (start, end) => {
+        if (!inFile) return new DataView(archive, start, end - start);
+        const part = archive.slice(start, end);
+        return new DataView(await (part.size > READ_SIZE ? fileResponse(part) : part).arrayBuffer());
+    };
     const max = limits.maxUncompressedBytes;
     const entries = new Map();
     let totalUncompressedBytes = 0;
@@ -203,8 +221,7 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS, onlyPath) {
                 const at = from + dataOffset(await read(from, from + 30), 0);
                 if (at + size > start) throw new Error('Truncated entry');
                 const part = archive.slice(at, at + size, type);
-                entries.set(path, archive instanceof File
-                    ? await new Response(part.stream(), { headers: { 'content-type': type } }).blob() : part);
+                entries.set(path, archive instanceof File ? await fileResponse(part).blob() : part);
                 continue;
             }
             // Read together the entries between two that stay in the archive.
@@ -220,7 +237,10 @@ export async function readPackage(archive, limits = DEFAULT_LIMITS, onlyPath) {
                 if (at + size > block.byteOffset + block.byteLength) throw new Error('Truncated entry');
                 const bytes = new Uint8Array(block.buffer, at, size);
                 const content = compression ? inflateSync(bytes, { out: new Uint8Array(originalSize) }) : bytes;
-                entries.set(path, MEDIA.test(type) ? new Blob([content], { type }) : compression ? content : content.slice());
+                // Firefox can lose seek support for an in-memory media Blob sent through a MessagePort.
+                entries.set(path, MEDIA.test(type)
+                    ? await new Response(content, { headers: { 'content-type': type } }).blob()
+                    : compression ? content : content.slice());
             }
         }
     } catch (error) {

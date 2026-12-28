@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test, expect } from '../fixtures/auth.fixture';
 import { getPreviewFrame, gotoWorkarea, openPreviewPanel, waitForAppReady } from '../helpers/workarea-helpers';
 
@@ -191,4 +193,87 @@ test('preview keeps a restored image when the cache acknowledges a missing entry
     );
     await openPreviewPanel(page);
     await expect(getPreviewFrame(page).locator('#shape')).toHaveJSProperty('naturalWidth', 37);
+});
+
+test('the pending file stays readable until import finishes', async ({ authenticatedPage: page, createProject }) => {
+    await gotoWorkarea(page, await createProject(page, 'Pending import'));
+    const result = await page.evaluate(async () => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open('exelearning-pending-import', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('files');
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        const project = (window as any).eXeLearning.app.project;
+        const original = project.importFromElpxViaYjs;
+        const store = () => db.transaction('files', 'readwrite').objectStore('files');
+        const key = 'pending-import';
+        const exists = () =>
+            new Promise<boolean>((resolve, reject) => {
+                const request = store().getKey(key);
+                request.onsuccess = () => resolve(request.result === key);
+                request.onerror = () => reject(request.error);
+            });
+        try {
+            // Use the same key as a project waiting for import across an editor upgrade.
+            store().put({ name: 'movie.elpx', bytes: new TextEncoder().encode('video').buffer }, key);
+            let during = false;
+            let content = '';
+            project.importFromElpxViaYjs = async (file: File) => {
+                during = await exists();
+                content = await file.text();
+            };
+            await project._processPendingImport(new URLSearchParams('pendingImport=1'));
+            return { during, content, after: await exists() };
+        } finally {
+            project.importFromElpxViaYjs = original;
+            db.close();
+        }
+    });
+    expect(result).toEqual({ during: true, content: 'video', after: false });
+});
+
+test('preview can seek in imported audio before it reaches persistent storage', async ({
+    authenticatedPage: page,
+    createProject,
+}) => {
+    await gotoWorkarea(page, await createProject(page, 'Seek in imported audio'));
+    const header = readFileSync(path.resolve(__dirname, '../../../fixtures/sample-audio.wav')).subarray(0, 44);
+    await page.evaluate(
+        async header => {
+            const { assetManager, documentManager, structureBinding } = (window as any).eXeLearning.app.project
+                ._yjsBridge;
+            // Extend the PCM fixture with silence so a seek requires reading past the initial buffer.
+            const bytes = new Uint8Array(44 + 720 * 96000);
+            bytes.set(header);
+            const wav = new DataView(bytes.buffer);
+            wav.setUint32(4, bytes.length - 8, true);
+            wav.setUint32(24, 48000, true);
+            wav.setUint32(28, 96000, true);
+            wav.setUint32(40, bytes.length - 44, true);
+            const file = 'resources/track.wav';
+            const put = assetManager._putToCache;
+            assetManager._putToCache = async () => {
+                throw new Error('Storage unavailable');
+            };
+            const ids = await assetManager.extractAssetsFromZip({ [file]: bytes }).finally(() => {
+                assetManager._putToCache = put;
+            });
+            const pageId = documentManager.getNavigation().get(0).get('id');
+            const blockId = structureBinding.createBlock(pageId, 'Audio');
+            structureBinding.createComponent(pageId, blockId, 'text', {
+                htmlContent: `<audio controls muted src="asset://${ids.get(file)}"></audio>`,
+            });
+        },
+        [...header],
+    );
+    await openPreviewPanel(page);
+    const audio = getPreviewFrame(page).locator('audio').first();
+    await expect(audio).toHaveJSProperty('duration', 720);
+    await audio.evaluate((el: HTMLAudioElement) => {
+        el.muted = true;
+        el.currentTime = 684;
+        return el.play();
+    });
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(684.1);
 });

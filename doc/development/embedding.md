@@ -314,16 +314,25 @@ ELPX or pass it to the editor. Budget for both the original and expanded
 data. Published content can continue using HTTP and range requests
 without this module.
 
-`readPackage` takes a `Blob` or an `ArrayBuffer`. Prefer the `Blob`, for
-example `await response.blob()`: audio and video stored without
-compression, as the editor exports them, are then parts of it and not copies.
-Compressed media is still expanded when the package opens, so data that cannot
-be expanded is reported at once. The checksums of the entries are not checked.
-A `File` picked by the user can change or be on a drive that is removed. The
-reader copies its stored media, one file at a time, and the course does not
-depend on it after opening. The browser may keep that copy on disk instead of
-in memory. Pass the `File` itself: a `Blob` made from it, with `slice()` or
-`new Blob([file])`, still depends on the file on disk and is not copied.
+Pass the result of `readPackageResponse(response)` directly to `readPackage`.
+The reader can use slices of the downloaded `Blob` for uncompressed audio and
+video. If the host already has an `ArrayBuffer`, pass it directly. Wrapping
+those bytes in `new Blob([bytes])` can prevent Firefox from seeking in large
+media sent to the isolated frame. The reader prepares media from bytes once,
+including compressed entries. It reports decompression errors on open and
+does not check entry checksums.
+
+Pass a local `File` directly too. The reader copies its stored media one file
+at a time so removing the drive or changing the file cannot interrupt playback.
+The browser may keep that copy on disk. A slice of a `File` or a `Blob` made
+with `new Blob([file])` still depends on the original file.
+
+If a host needs its own snapshot, use `await fileResponse(file).blob()`.
+To send a downloaded package to the editor, use
+`await fileResponse(blob).arrayBuffer()`. This reuses the download and reads
+large files in 4 MiB blocks. WebKit can reject a single read or stream of
+the entire file. The editor still needs the complete buffer for import.
+
 Rebuild the distributed file with `bun scripts/build-package-reader.ts`
 after changing its source, preview helpers or fflate.
 

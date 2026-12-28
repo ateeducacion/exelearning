@@ -247,6 +247,14 @@ class AssetManager {
     });
   }
 
+  async _blobFromBytes(bytes, type) {
+    // Firefox can lose seek support for an in-memory media Blob sent through a MessagePort.
+    if (/^(audio|video)\//.test(type)) {
+      return new Response(bytes, { headers: { 'Content-Type': type } }).blob();
+    }
+    return new Blob([bytes], { type });
+  }
+
   readBlob(blob) {
     const stream = this._largeBlobStream(blob);
     return (stream ? new Response(stream) : blob).arrayBuffer();
@@ -2767,7 +2775,6 @@ class AssetManager {
 
     // Read once, using the same bounded reads as ZIP assets.
     const bytes = new Uint8Array(await this.readBlob(file));
-    const blob = new Blob([bytes], { type: file.type });
     const hash = await this.calculateHash(bytes);
     Logger.log(`[AssetManager] Hash: ${hash.substring(0, 16)}...`);
 
@@ -2801,42 +2808,17 @@ class AssetManager {
         Logger.log(`[AssetManager] Asset already exists for this project: ${assetId}`);
         return this.getAssetUrl(assetId, existing.filename || file.name);
       }
-
-      // Asset exists but blob is NOT for current project (or no blob at all)
-      // Store blob for current project (putAsset will overwrite with new projectId)
-      Logger.log(`[AssetManager] Storing blob for current project: ${assetId.substring(0, 8)}... (was: ${blobRecord?.projectId?.substring(0, 8) || 'none'})`);
-      const newAsset = {
-        id: assetId,
-        projectId: this.projectId,
-        blob: existing.blob || blob, // Use existing blob if available, else new blob
-        mime: file.type || this.getMimeType(file.name),
-        hash: hash,
-        size: blob.size,
-        uploaded: false,
-        createdAt: new Date().toISOString(),
-        filename: file.name,
-        folderPath: folderPath || ''
-      };
-      await this.putAsset(newAsset);
-
-      // Cache blob URL (subtitle-aware; see _displayBlobURLForAsset)
-      const blobUrl = await this._displayBlobURLForAsset(newAsset);
-      this.blobURLCache.set(assetId, blobUrl);
-      this.reverseBlobCache.set(blobUrl, assetId);
-
-      // Announce to peers
-      this._scheduleAssetAvailabilityAnnouncement('insertImage:reused-asset');
-
-      return this.getAssetUrl(assetId, file.name);
     }
 
-    // 5. Create new asset
+    // Reuse a matching file from another project before allocating a second copy.
+    const mime = file.type || this.getMimeType(file.name);
+    const blob = existing?.blob || await this._blobFromBytes(bytes, mime);
     const asset = {
       id: assetId,
       projectId: this.projectId,
-      blob: blob,
-      mime: file.type || this.getMimeType(file.name),
-      hash: hash,
+      blob,
+      mime,
+      hash,
       size: blob.size,
       uploaded: false,
       createdAt: new Date().toISOString(),
@@ -2847,18 +2829,18 @@ class AssetManager {
     await this.putAsset(asset);
     Logger.log(`[AssetManager] Stored new asset ${assetId}`);
 
-    // 6. Add to blob URL cache immediately for instant availability
+    // Cache the display URL immediately for instant availability
     //    (subtitle-aware; see _displayBlobURLForAsset)
     const blobUrl = await this._displayBlobURLForAsset(asset);
     this.blobURLCache.set(assetId, blobUrl);
     this.reverseBlobCache.set(blobUrl, assetId);
     Logger.log(`[AssetManager] Cached blob URL for ${assetId}`);
 
-    // 7. Announce new asset to server so peers can request it
+    // Announce the asset so peers can request it
     // Use deferred call to keep insert flow responsive.
-    this._scheduleAssetAvailabilityAnnouncement('insertImage:new-asset');
+    this._scheduleAssetAvailabilityAnnouncement(existing ? 'insertImage:reused-asset' : 'insertImage:new-asset');
 
-    // 8. Return asset:// URL with extension only (e.g., asset://uuid.jpg)
+    // Return asset:// URL with extension only (e.g., asset://uuid.jpg)
     return this.getAssetUrl(assetId, file.name);
   }
 
@@ -3747,7 +3729,7 @@ class AssetManager {
         const asset = {
           id: assetId,
           projectId: this.projectId,
-          blob: new Blob([fileData], { type: mime }),
+          blob: await this._blobFromBytes(fileData, mime),
           mime: mime,
           hash: hash,
           size: fileData.byteLength,

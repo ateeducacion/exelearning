@@ -25,13 +25,7 @@ export const IV_VIMEO_URL = 'https://vimeo.com/76979871';
 export const IV_LOCAL_VIDEO_FIXTURE = 'test/fixtures/sample-video-480-900kb.webm';
 
 export type IvQuestionKind =
-    | 'singleChoice'
-    | 'multipleChoice'
-    | 'trueFalse'
-    | 'dropdown'
-    | 'cloze'
-    | 'matchElements'
-    | 'sortableList';
+    'singleChoice' | 'multipleChoice' | 'trueFalse' | 'dropdown' | 'cloze' | 'matchElements' | 'sortableList';
 
 /** One authored question: everything the editor needs and the learner must answer. */
 export interface IvQuestionSpec {

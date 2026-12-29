@@ -128,6 +128,13 @@ describe('inlineResources', () => {
         expect(result).not.toContain('src="app.js"');
     });
 
+    it('runs deferred package scripts after the markup, in source order', () => {
+        const html = '<head><script src="first.js" defer></script><script defer="defer" src="second.js"></script>' +
+            '<script src="sync.js" data-defer></script></head><body><main></main></body></html>';
+        const result = inlineResources(html, { 'first.js': 'first()', 'second.js': 'second()', 'sync.js': 'sync()' }, new Map());
+        expect(result).toMatch(/sync\(\)[\s\S]*<main>[\s\S]*first\(\)[\s\S]*second\(\)/);
+    });
+
     describe('names with an apostrophe or an escaped character', () => {
         const bytes = new Uint8Array([1]);
         const run = (html, files) => {

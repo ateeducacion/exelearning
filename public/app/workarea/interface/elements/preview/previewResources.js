@@ -233,7 +233,8 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
         },
     );
 
-    // Inline JS: <script src="path"> </script> (note: space inside tag is common)
+    // A classic inline script ignores defer. Put it after the markup so it can use the body.
+    const deferred = [];
     html = html.replace(
         /<script\b[^>]*?\ssrc=("[^"]+"|'[^']+')[^>]*>[^<]*<\/script>/gi,
         (match, value) => {
@@ -268,11 +269,16 @@ export function inlineResources(html, files, assets, page = 'index.html', root =
                 // Escape </script> inside JS to prevent premature tag closing
                 const escaped = content.replace(/<\/script/gi, '<\\/script');
                 const safeSrc = src.replace(/\*\//g, '* /');
-                return `<script${module ? ' type="module"' : ''}>/* ${safeSrc} */\n${escaped}</script>`;
+                const script = `<script${module ? ' type="module"' : ''}>/* ${safeSrc} */\n${escaped}</script>`;
+                if (module || !/\sdefer(?=[\s=>])/i.test(match) || /\sasync(?=[\s=>])/i.test(match)) return script;
+                deferred.push(script);
+                return '';
             }
             return match;
         },
     );
+
+    if (deferred.length) html = html.replace(/<\/body\s*>\s*(?:<\/html\s*>\s*)?$|$/i, end => deferred.join('') + end);
 
     // Only exact, literal package references can be resolved before execution.
     html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => script.replace(

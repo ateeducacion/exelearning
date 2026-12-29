@@ -50,11 +50,16 @@ loader and resource resolver.
 
 ## Decision
 
-Ship a same-origin [client](../../../public/app/embedding/EmbeddingClient.js)
+Ship a [client](../../../public/app/embedding/EmbeddingClient.js)
 and an independent [local reader](../../../public/app/embedding/PackageReader.js).
 The ZIP identifies the version, build and bridge capabilities. Hosts can
 copy the modules from one reviewed revision and verify their bytes.
 The editor imports neither module on startup.
+
+The client defaults to the host origin. GitHub keeps its app and editor on
+separate domains. Its host supplies the exact editor origin at construction,
+and the editor trusts the app origin. A message must match both the configured
+origin and the editor frame. The course preview remains opaque.
 
 ## Consequences
 

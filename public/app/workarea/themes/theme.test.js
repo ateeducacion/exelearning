@@ -529,6 +529,7 @@ describe('Theme', () => {
       await theme.loadCss();
 
       const calls = spy.mock.calls;
+      expect(theme.editorCssPath).toBe('http://localhost:8080/files/perm/themes/base/test-theme/');
       expect(calls[0][0]).toContain('http://localhost:8080/files/perm/themes/base/test-theme/style.css');
       expect(calls[1][0]).toContain('http://localhost:8080/files/perm/themes/base/test-theme/layout.css');
     });
@@ -545,6 +546,7 @@ describe('Theme', () => {
     it.each([{ isUserTheme: true }, { type: 'site' }, { path: 'user-theme://test-theme/' }])(
       'keeps custom CSS out of the editor head (%o)', async data => {
         Object.assign(theme, data);
+        expect(theme.editorCssPath).toBeNull();
         await theme.loadCss();
         expect(window.eXeLearning.app.api.func.getText).not.toHaveBeenCalled();
         expect(document.head.querySelector('.theme-style')).toBeNull();

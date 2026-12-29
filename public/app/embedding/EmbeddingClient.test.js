@@ -57,6 +57,33 @@ it('only delivers messages from the active editor at this origin', () => {
     expect(isEditorMessage('REQUEST_SAVE')).toBe(false);
 });
 
+it('uses only the configured editor origin and frame for requests and replies', async () => {
+    editor.destroy();
+    const editorOrigin = 'https://editor.school.test:8443';
+    editor = new EmbeddingClient({ contentWindow: source }, { editorOrigin });
+    const ready = editor.ready();
+    receive({ type: 'EXELEARNING_READY' }, source, editorOrigin);
+    await ready;
+    const file = { bytes: new ArrayBuffer(4), filename: 'lesson.elpx' };
+    const opening = editor.openFile(file);
+    const { requestId } = sent();
+    expect(post).toHaveBeenLastCalledWith({ type: 'OPEN_FILE', requestId, data: file }, editorOrigin, [file.bytes]);
+    const success = { type: 'OPEN_FILE_SUCCESS', requestId };
+    receive(success);
+    receive(success, {}, editorOrigin);
+    receive(success, source, 'null');
+    receive({ type: 'OPEN_FILE_ERROR', requestId, error: 'Import cancelled' }, source, editorOrigin);
+    await expect(opening).rejects.toThrow('Import cancelled');
+    await expect(editor.requestSave()).rejects.toThrow('not ready');
+});
+
+it.each(['*', 'null', '', 'file:///editor', 'https://school.test/editor', 'https://user@school.test', null])(
+    'rejects invalid editor origin %s before listening',
+    editorOrigin => {
+        expect(() => new EmbeddingClient({ contentWindow: source }, { editorOrigin })).toThrow();
+    },
+);
+
 it('boots the installed static editor with its own base and exact trusted origin before its scripts', async () => {
     const host = document.createElement('div');
     const origin = 'https://school.test';

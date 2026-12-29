@@ -182,7 +182,7 @@ media scripts. Add `--build-hash <media-build-hash>` to pin the media runtime.
 The static build runs this check too. Hosts need only a quick availability
 check at request time.
 
-### Same-origin editor client
+### Editor client
 
 When creating a **new** resource without a source URL, a host can explicitly
 use `ready('DOCUMENT_LOADED', { allowBlank: true })`. Only an explicit
@@ -209,6 +209,20 @@ async function save() {
     return project.confirm(); // false means keep editing
 }
 ```
+
+By default the client expects an editor on the host's origin. When the
+editor has a dedicated domain, pass its origin explicitly.
+
+```js
+const editor = new EmbeddingClient(frame, { editorOrigin: 'https://editor.example.org' });
+```
+
+Set the host origin in the editor's
+`parentOrigin` and `trustedOrigins` before it starts. The client sends to that
+one editor origin and accepts replies only from that origin and the supplied
+frame. Use the exact HTTP(S) origin from deployment configuration, never a
+course URL or the origin of the first message. The course preview keeps its
+own opaque origin.
 
 For a configured `initialProjectUrl`, call `editor.ready('DOCUMENT_LOADED')`
 before navigating instead. Require `projectImported === true` for that

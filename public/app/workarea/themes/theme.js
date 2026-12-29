@@ -140,9 +140,14 @@ export default class Theme {
         }, 100);
     }
 
+    // The work area and TinyMCE can only share the application's own styles.
+    get editorCssPath() {
+        return !this.isUserTheme && this.type === 'base' && this.path.endsWith(`/files/perm/themes/base/${this.id}/`)
+            ? this.path : null;
+    }
+
     async loadCss() {
-        // Only the application's own styles may share the editor's document.
-        if (this.isUserTheme || this.type !== 'base' || !this.path.endsWith(`/files/perm/themes/base/${this.id}/`)) return;
+        if (!this.editorCssPath) return;
         for (const file of this.cssFiles) {
             await this.loadStyleByInsertingIt(this.getResourceServicePath(this.path + file));
         }

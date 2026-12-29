@@ -8,11 +8,11 @@ const project = path.resolve(__dirname, '../../../fixtures/really-simple-test-pr
 const styled = path.resolve(__dirname, '../../../fixtures/basic-example-with-custom-theme.elpx');
 
 async function prepareHost(page: Page, initialProjectUrl?: string, usePackageTheme = false) {
-    await page.route('**/host.html', route => route.fulfill({ contentType: 'text/html', body: '<body></body>' }));
     await page.route('**/sample.elpx', route => route.fulfill({ path: project }));
     await page.route('**/styled.elpx', route => route.fulfill({ path: styled }));
     await page.route('**/unavailable.elpx', route => route.fulfill({ status: 503 }));
-    await page.goto('/host.html');
+    // A real local response lets the browser classify both loopback origins correctly.
+    await page.goto('/app/preview.html');
     // Firefox can run the iframe's init script before its own location is settled.
     const parentOrigin = new URL(page.url()).origin;
     await page.addInitScript(
@@ -81,7 +81,11 @@ test('the optional reader resolves a game icon inside the opaque document', asyn
         document.body.append(frame);
         const indexEntry = 'html/page.html';
         const entries = new Map([
-            [indexEntry, '<body><script src="../idevices/game/game.js"></script>'],
+            [
+                indexEntry,
+                '<head><script defer src="../init.js"></script></head><body><script src="../idevices/game/game.js"></script>',
+            ],
+            ['init.js', 'document.querySelector("img").alt = "Ready";'],
             [
                 'idevices/game/game.js',
                 'const path = "/missing/"; document.body.innerHTML = `<img src="${path}hint.svg">`;',
@@ -94,6 +98,7 @@ test('the optional reader resolves a game icon inside the opaque document', asyn
     const image = page.frameLocator('iframe').locator('img');
     await expect(image).toHaveAttribute('src', /^blob:null\//);
     await expect(image).toHaveJSProperty('naturalWidth', 17);
+    await expect(image).toHaveAttribute('alt', 'Ready');
 });
 
 test('a standalone reader uses packaged game images and the host controls page history', async ({ page }) => {
@@ -156,18 +161,29 @@ test('a standalone reader uses packaged game images and the host controls page h
 });
 
 test('the distributed client opens and confirms a save without loading the optional reader', async ({ page }) => {
+    await exerciseClient(page);
+});
+
+test('a host can open and confirm a save with a dedicated editor origin', async ({ page, baseURL }) => {
+    const editor = new URL('/index.html', baseURL);
+    editor.hostname = '127.0.0.1';
+    await exerciseClient(page, editor.origin);
+});
+
+async function exerciseClient(page: Page, editorOrigin?: string) {
     await prepareHost(page);
+    if (editorOrigin) expect(editorOrigin).not.toBe(new URL(page.url()).origin);
     const requests: string[] = [];
     page.on('request', request => requests.push(request.url()));
-    const result = await page.evaluate(async () => {
+    const result = await page.evaluate(async origin => {
         const url = '/app/embedding/EmbeddingClient.js';
         const { EmbeddingClient } = await import(url);
         const manifest = await (await fetch('/app/embedding/manifest.json')).json();
         const iframe = document.createElement('iframe');
-        const client = new EmbeddingClient(iframe);
+        const client = new EmbeddingClient(iframe, { editorOrigin: origin });
         try {
             const ready = client.ready();
-            iframe.src = '/index.html';
+            iframe.src = new URL('/index.html', origin ?? location.origin).href;
             document.body.append(iframe);
             const { capabilities } = await ready;
             const bytes = await (await fetch('/sample.elpx')).arrayBuffer();
@@ -179,14 +195,14 @@ test('the distributed client opens and confirms a save without loading the optio
             client.destroy();
             iframe.remove();
         }
-    });
+    }, editorOrigin);
     expect(result.manifest.capabilities).toEqual(result.capabilities);
     expect(result.manifest.version).toBeTruthy();
     expect(result.manifest.build).toBeTruthy();
     expect(result.size).toBeGreaterThan(0);
     expect(result.clean).toBe(true);
     expect(requests.some(url => url.includes('package-reader.min.js'))).toBe(false);
-});
+}
 
 test('a blank embedded editor still signals that it can receive OPEN_FILE', async ({ page }) => {
     await embed(page);

@@ -803,21 +803,13 @@ var $exeTinyMCE = {
     },
 
     getContentCSS: function () {
-        // Fallback theme path if theme not yet selected (timing issue during iDevice loading)
-        var themePath = eXeLearning.app.themes.selected?.path || '/files/perm/themes/base/INTEF/';
-        // BASE_PATH-aware: apiUrlBase is just the origin (config.baseURL) and the
-        // BASE_PATH lives in apiUrlBasePath (config.basePath). Subdirectory deploys
-        // (see #1802 / #1804) need both, otherwise these CSS files 404 behind the
-        // reverse proxy.
-        var apiBase = eXeLearning.app.api.apiUrlBase + (eXeLearning.app.api.apiUrlBasePath || '');
-        return (
-            apiBase +
-            '/app/editor/tinymce_5_extra.css,' +
-            apiBase +
-            '/libs/bootstrap/bootstrap.min.css,' +
-            themePath +
-            'style.css'
-        );
+        const { api, themes } = eXeLearning.app;
+        // Static builds use "." for the origin. Prefixing an absolute base path would duplicate the directory.
+        const base = api.apiUrlBase === '.' ? api.apiUrlBasePath || '.' : api.apiUrlBase + (api.apiUrlBasePath || '');
+        const css = [base + '/app/editor/tinymce_5_extra.css', base + '/libs/bootstrap/bootstrap.min.css'];
+        const themePath = themes.selected ? themes.selected.editorCssPath : base + '/files/perm/themes/base/intef/';
+        if (themePath) css.push(themePath + 'style.css');
+        return css.join(',');
     },
 
     getValidElements: function () {

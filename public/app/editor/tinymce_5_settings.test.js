@@ -19,7 +19,7 @@ globalThis.eXeLearning = {
       getVersionTimeStamp: vi.fn(() => '12345'),
     },
     themes: {
-      selected: { path: '/theme/path/' },
+      selected: { editorCssPath: '/theme/path/' },
     },
     api: {
       apiUrlBase: 'http://localhost',
@@ -245,13 +245,30 @@ describe('TinyMCE 5 Settings', () => {
       globalThis.eXeLearning.app.api.apiUrlBasePath = original;
     });
 
+    it('uses the static directory once and keeps package styles out of the text editor', () => {
+      const { api, themes } = globalThis.eXeLearning.app;
+      const original = { ...api };
+      const selected = themes.selected;
+      try {
+        Object.assign(api, { apiUrlBase: '.', apiUrlBasePath: '/editor' });
+        themes.selected = { path: 'user-theme://book/', editorCssPath: null };
+        expect(globalThis.$exeTinyMCE.getContentCSS().split(',')).toEqual([
+          '/editor/app/editor/tinymce_5_extra.css',
+          '/editor/libs/bootstrap/bootstrap.min.css',
+        ]);
+      } finally {
+        Object.assign(api, original);
+        themes.selected = selected;
+      }
+    });
+
     it('getContentCSS falls back to base theme when missing', () => {
       const originalTheme = globalThis.eXeLearning.app.themes.selected;
       globalThis.eXeLearning.app.themes.selected = null;
 
       const result = globalThis.$exeTinyMCE.getContentCSS();
 
-      expect(result).toContain('/files/perm/themes/base/INTEF/style.css');
+      expect(result).toContain('http://localhost/exelearning/files/perm/themes/base/intef/style.css');
       globalThis.eXeLearning.app.themes.selected = originalTheme;
     });
 

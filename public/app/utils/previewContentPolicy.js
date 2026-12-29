@@ -12,7 +12,9 @@ const URL_ATTRIBUTES = new Set(['href', 'src', 'xlink:href', 'action', 'formacti
 // Always removed. `object`/`embed` are NOT here: they are dual-use — a PDF or
 // media embed is legitimate iDevice content, while an embed of a scriptable
 // document is dangerous. They are decided per-element by isDangerousPluginElement().
-const REMOVED_TAGS = new Set(['script', 'applet', 'base']);
+// `noscript` shows nothing where scripts run, and reads there as text: this parse, with
+// scripting off, takes its content for markup and sees other elements than the page will.
+const REMOVED_TAGS = new Set(['script', 'noscript', 'applet', 'base']);
 const DANGEROUS_SCHEMES = new Set(['javascript', 'vbscript']);
 
 // Non-document resource types an <object>/<embed> may safely load in the
@@ -157,6 +159,7 @@ function inspectFragment(root) {
     for (const element of Array.from(root.querySelectorAll('*'))) {
         const tag = element.localName.toLowerCase();
         if (tag === 'script') categories.add(element.closest('svg') ? 'svg-script' : 'script');
+        if (tag === 'noscript') categories.add('noscript');
         // A PDF/media object/embed is benign iDevice content and does NOT count
         // as active content; only a dangerous plugin element (scriptable
         // document, dangerous scheme, applet) is flagged.

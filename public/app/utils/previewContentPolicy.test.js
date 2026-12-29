@@ -191,6 +191,27 @@ describe('prepareUserHtmlForPreview', () => {
         expect(result.html).not.toContain('<script');
     });
 
+    // The filter parses with scripting off and the print frame runs scripts: one reads the
+    // content of a noscript as markup, the other as text.
+    it('removes a noscript from the trusted print surface, with or without the sanitizer', () => {
+        const source = '<p>Before</p><noscript><p title="</noscript><img src=x onerror=run()>"></p></noscript>';
+        const { window: dom } = new JSDOM();
+        try {
+            for (const purifier of [undefined, createDOMPurify(dom)]) {
+                if (purifier) window.DOMPurify = purifier;
+                const result = createPreviewContentPolicy().prepare(source);
+                expect(result.categories).toContain('noscript');
+                expect(result.actions).toEqual(['disabled']);
+                expect(result.html).toContain('<p>Before</p>');
+                expect(result.html).not.toContain('noscript');
+                expect(result.html).not.toContain('onerror');
+            }
+        } finally {
+            delete window.DOMPurify;
+            dom.close();
+        }
+    });
+
     it('reporting policy returns author HTML byte-identical while still reporting', () => {
         const html = '<script>window.customScriptExecuted=true</script><p onclick="x()">t</p>';
         expect(createReportingPreviewContentPolicy().allowCustomTheme).toBe(false);

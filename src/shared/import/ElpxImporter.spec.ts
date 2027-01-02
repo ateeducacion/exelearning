@@ -2,7 +2,8 @@
  * ElpxImporter Unit Tests
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { DOMParser } from '@xmldom/xmldom';
 import * as Y from 'yjs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -10,7 +11,7 @@ import { existsSync, mkdirSync, rmSync } from 'fs';
 
 import { ElpxImporter, ZipLimitError, DEFAULT_ZIP_LIMITS, inspectZipArchive } from './ElpxImporter';
 import { FileSystemAssetHandler } from './FileSystemAssetHandler';
-import type { Logger } from './interfaces';
+import type { ElpxImportOptions, Logger } from './interfaces';
 import { YjsDocumentAdapter } from '../export/adapters/YjsDocumentAdapter';
 import { generateOdeXml } from '../export/generators/OdeXmlGenerator';
 
@@ -73,6 +74,18 @@ describe('ElpxImporter', () => {
   </odeNavStructure>
 </odeNavStructures>
 </ode>`);
+
+    /** Archive whose first entry holds 4096 stored bytes and declares 0 in the central directory. */
+    const buildZipWithFalseSize = async () => {
+        const fflate = await import('fflate');
+        const zip = fflate.zipSync(
+            { 'stored.bin': new Uint8Array(4096), 'content.xml': new TextEncoder().encode('<ode></ode>') },
+            { level: 0 },
+        );
+        const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+        view.setUint32(view.getUint32(zip.length - 22 + 16, true) + 24, 0, true);
+        return zip;
+    };
 
     const importSingleComponent = async (ideviceType: string, htmlView: string, jsonProperties: string) => {
         const ydoc = new Y.Doc();
@@ -965,6 +978,27 @@ describe('ElpxImporter', () => {
             ydoc.destroy();
         });
 
+        it('gives the files of a project inside a ZIP to the asset handler', async () => {
+            const { zipSync } = await import('fflate');
+            const inner = zipSync({
+                'content.xml': new TextEncoder().encode(minimalContentXml),
+                'content/resources/a.png': new Uint8Array([1]),
+            });
+            const ydoc = new Y.Doc();
+            let files: string[] = [];
+            const assets = {
+                extractAssetsFromZip: async (zip: Record<string, Uint8Array>) => {
+                    files = Object.keys(zip);
+                    return new Map();
+                },
+            } as unknown as ConstructorParameters<typeof ElpxImporter>[1];
+
+            await new ElpxImporter(ydoc, assets, silentLogger).importFromBuffer(zipSync({ 'project.elp': inner }));
+
+            expect(files).toEqual(['content.xml', 'content/resources/a.png']);
+            ydoc.destroy();
+        });
+
         it('rejects oversized pre-extracted contents in importFromZipContents', async () => {
             const zipContents: Record<string, Uint8Array> = {
                 'content.xml': new TextEncoder().encode(minimalContentXml),
@@ -1017,6 +1051,294 @@ describe('ElpxImporter', () => {
         });
     });
 
+    describe('document node limit', () => {
+        const encode = (text: string) => new TextEncoder().encode(text);
+
+        const importBuffer = async (
+            importer: ElpxImporter,
+            files: Record<string, Uint8Array>,
+            options: ElpxImportOptions,
+        ) => importer.importFromBuffer((await import('fflate')).zipSync(files), options);
+        const importContents = async (
+            importer: ElpxImporter,
+            files: Record<string, Uint8Array>,
+            options: ElpxImportOptions,
+        ) => importer.importFromZipContents(files, options);
+
+        /** An importer over an open project, and what its metadata holds each time that beforeImport runs. */
+        const openProject = (maxNodes = 1000) => {
+            const ydoc = new Y.Doc();
+            const metadata = ydoc.getMap('metadata');
+            metadata.set('title', 'Open project');
+            const seen: unknown[] = [];
+            const beforeImport = async () => {
+                await new Promise(resolve => setTimeout(resolve));
+                seen.push(metadata.toJSON());
+            };
+            const importer = new ElpxImporter(ydoc, null, silentLogger, { maxNodes });
+            return { importer, metadata, seen, options: { beforeImport } };
+        };
+
+        const importXml = async (xml: string | Uint8Array, maxNodes?: number) => {
+            const { importer, seen, options } = openProject(maxNodes);
+            const run = importBuffer(
+                importer,
+                { 'content.xml': typeof xml === 'string' ? new TextEncoder().encode(xml) : xml },
+                options,
+            );
+            return { importer, result: await run.catch((error: unknown) => error), cleared: seen.length > 0 };
+        };
+
+        it('counts the values in the settings of the activities', async () => {
+            const project = (count: number) =>
+                buildSingleComponentPackage('text', '', JSON.stringify({ list: Array(count).fill(0) }));
+
+            expect((await importXml(project(990))).result).toMatchObject({ components: 1 });
+            expect(await importXml(project(1010))).toMatchObject({
+                result: { details: { kind: 'node-count' } },
+                cleared: false,
+            });
+        });
+
+        it('does not read the order of a page, block or activity again in each comparison', async () => {
+            const item = (name: string, inner: string) =>
+                [3, 1, 2, 4].map(order => `<${name}><${name}Order>${order}</${name}Order>${inner}</${name}>`).join('');
+            const { importer, options } = openProject(1_000_000);
+            const read = spyOn(importer as any, 'getOrderValue');
+            const xml = `<ode><odeNavStructures>${item('odeNavStructure', `<odePagStructures>${item('odePagStructure', `<odeComponents>${item('odeComponent', '')}</odeComponents>`)}</odePagStructures>`)}</odeNavStructures></ode>`;
+
+            await importBuffer(importer, { 'content.xml': new TextEncoder().encode(xml) }, options);
+
+            // To sort them and to keep it
+            expect(read.mock.calls.length).toBeLessThanOrEqual(2 * (4 + 16 + 64));
+        });
+
+        it('takes for a page only an element', async () => {
+            const xml = '<ode><odeNavStructures><?odeNavStructure x?><odeNavStructure/></odeNavStructures></ode>';
+
+            expect((await importXml(xml)).result).toMatchObject({ pages: 1 });
+        });
+
+        it('stops reading lists once all that the project has parsed is over the limit', async () => {
+            const html = `<div class="exe-sortableList"><ul><li>One</li></ul>${'<br/>'.repeat(300)}</div>`;
+            const { importer } = await importXml('<ode/>');
+            const parsed = () =>
+                Array.from({ length: 5 }, () => (importer as any).extractScrambledListProperties(html)).filter(Boolean);
+
+            expect(parsed()).toHaveLength(3);
+            await importBuffer(importer, { 'content.xml': new TextEncoder().encode('<ode/>') }, {});
+            expect(parsed()).toHaveLength(3);
+        });
+
+        const current = buildSingleComponentPackage('text', '', '');
+        const legacy = '<dictionary><string role="key" value="_title"/>\\x3cnone/></dictionary>';
+
+        it.each([
+            ['importFromBuffer', 'a document', importBuffer, 'content.xml', '<ode><a b="c"/></ode>', 4],
+            ['importFromBuffer', 'what decoding adds to an old one', importBuffer, 'contentv3.xml', legacy, 6],
+        ])('%s counts %s and leaves the project as it was', async (_name, _what, run, file, xml, nodes) => {
+            const { importer, metadata, seen, options } = openProject(nodes - 1);
+
+            await expect(run(importer, { [file]: encode(xml) }, options)).rejects.toMatchObject({
+                name: 'ZipLimitError',
+                message: `Project content exceeds the maximum allowed number of tags and attributes (${nodes - 1}).`,
+                details: { kind: 'node-count', limitValue: nodes - 1 },
+            });
+            expect(seen).toEqual([]);
+            expect(metadata.toJSON()).toEqual({ title: 'Open project' });
+
+            await run(openProject(nodes).importer, { [file]: encode(xml) }, {});
+        });
+
+        it.each([
+            ['importFromBuffer', 'content.xml', importBuffer, current],
+            ['importFromBuffer', 'contentv3.xml', importBuffer, encode(legacy)],
+            ['importFromZipContents', 'content.xml', importContents, current],
+            ['importFromZipContents', 'contentv3.xml', importContents, encode(legacy)],
+        ])('%s runs beforeImport after reading %s and before changing the project', async (_name, file, run, xml) => {
+            const { importer, metadata, seen, options } = openProject();
+
+            await run(importer, { [file]: xml }, options);
+
+            expect(seen).toEqual([{ title: 'Open project' }]);
+            expect(metadata.get('title')).not.toBe('Open project');
+        });
+
+        /** What a document can have before its first tag, with a comment that has the first tag of the other format. */
+        const prolog = (other: string) =>
+            `\ufeff<?xml version="1.0"?>\n<!DOCTYPE project>\n<!-- before: > <${other} version="1"> -->\n`;
+        const oldTitle =
+            '<instance class="exe.engine.package.Package"><dictionary><string role="key" value="_title"/><unicode value="Old"/></dictionary></instance>';
+        const newTitle =
+            '<ode><odeProperties><odeProperty><key>pp_title</key><value>New</value></odeProperty></odeProperties></ode>';
+
+        it.each([
+            ['importFromBuffer', 'an old project', importBuffer, prolog('ode') + oldTitle, 'Old'],
+            ['importFromBuffer', 'a project', importBuffer, prolog('instance') + newTitle, 'New'],
+        ])('%s builds the tree of %s once', async (_name, _what, run, xml, title) => {
+            const { importer, metadata } = openProject();
+            const parse = spyOn(DOMParser.prototype, 'parseFromString');
+
+            try {
+                await run(importer, { 'content.xml': encode(xml) }, {});
+
+                expect(metadata.get('title')).toBe(title);
+                expect(parse.mock.calls.filter(([, type]) => type === 'text/xml')).toHaveLength(1);
+            } finally {
+                parse.mockRestore();
+            }
+        });
+
+        const nested = '<a xmlns:n="u">'.repeat(300) + '</a>'.repeat(300);
+        const legacyNested = `<dictionary>${nested.replace(/</g, '\\x3c')}</dictionary>`;
+
+        it.each([
+            ['importFromBuffer', 'content.xml', importBuffer, nested],
+            ['importFromBuffer', 'contentv3.xml', importBuffer, legacyNested],
+        ])('%s limits the parser of %s', async (_name, file, run, xml) => {
+            const { importer, seen, options } = openProject(2000);
+
+            await expect(run(importer, { [file]: encode(xml) }, options)).rejects.toThrow('Too many nested namespaces');
+            expect(seen).toEqual([]);
+        });
+
+        it('does not read the items of a scrambled list that the parser refuses', () => {
+            const { importer } = openProject(2000);
+            const html = `<div class="exe-sortableList"><ul><li>One</li></ul>${nested}</div>`;
+
+            expect((importer as any).extractScrambledListProperties(html)).toBeNull();
+        });
+
+        it('does not read the items of a scrambled list over the limit', () => {
+            const html = '<div class="exe-sortableList"><ul><li>One</li></ul></div>';
+            const properties = (maxNodes: number) =>
+                (openProject(maxNodes).importer as any).extractScrambledListProperties(html);
+
+            expect(properties(7)).toMatchObject({ options: ['One'] });
+            expect(properties(6)).toBeNull();
+        });
+    });
+
+    describe('structure that a project repeats', () => {
+        const page = (name: string, ids: string, inner = '') =>
+            `<odeNavStructure>${ids}<pageName>${name}</pageName>${inner}</odeNavStructure>`;
+        const ids = (id: string, parent: string) =>
+            `<odePageId>${id}</odePageId><odeParentPageId>${parent}</odeParentPageId>`;
+
+        /** Import some pages and list what the project holds: page > block > activity. */
+        const importPages = async (pages: string) => {
+            const ydoc = new Y.Doc();
+            await new ElpxImporter(ydoc, null, silentLogger).importFromZipContents({
+                'content.xml': new TextEncoder().encode(`<ode><odeNavStructures>${pages}</odeNavStructures></ode>`),
+            });
+            return ydoc
+                .getArray<Y.Map<any>>('navigation')
+                .map(nav => [
+                    nav.get('pageName'),
+                    ...nav
+                        .get('blocks')
+                        .map((block: Y.Map<any>) => [
+                            block.get('blockName'),
+                            ...block.get('components').map((component: Y.Map<any>) => component.get('ideviceId')),
+                        ]),
+                ]);
+        };
+
+        it('adds each page once when several have the same id', async () => {
+            const pages = [
+                page('A', ids('a', '')),
+                page('B1', ids('b', 'a')),
+                page('B2', ids('b', 'a')),
+                page('C1', ids('c', 'b')),
+                page('C2', ids('c', 'b')),
+            ];
+
+            expect(await importPages(pages.join(''))).toEqual([['A'], ['B1'], ['C1'], ['C2'], ['B2']]);
+        });
+
+        it('adds the first pages once when another one is called like their parent', async () => {
+            expect(await importPages(page('A', ids('null', 'null')) + page('B', ids('b', 'null')))).toEqual([
+                ['A'],
+                ['B'],
+            ]);
+        });
+
+        it('keeps the pages under their parents, in order, when the project already has their ids', async () => {
+            const order = (value: number) => `<odeNavStructureOrder>${value}</odeNavStructureOrder>`;
+            const pages = [
+                page('C2', ids('c2', 'b'), order(2)),
+                page('C1', ids('c1', 'b'), order(1)),
+                page('B', ids('b', 'a')),
+                page('A', ids('a', '')),
+            ];
+            const content = new TextEncoder().encode(
+                `<ode><odeNavStructures>${pages.join('')}</odeNavStructures></ode>`,
+            );
+            const ydoc = new Y.Doc();
+            for (const clearExisting of [true, false]) {
+                const importer = new ElpxImporter(ydoc, null, silentLogger);
+                await importer.importFromZipContents({ 'content.xml': content }, { clearExisting });
+            }
+
+            const found = ydoc.getArray<Y.Map<any>>('navigation').toJSON();
+            const parent = (item: any) => found.findIndex((other: any) => other.id === item.parentId);
+            expect(found.map((item: any) => [item.pageName, parent(item)])).toEqual([
+                ['A', -1],
+                ['B', 0],
+                ['C1', 1],
+                ['C2', 1],
+                ['A', -1],
+                ['B', 4],
+                ['C1', 5],
+                ['C2', 5],
+            ]);
+        });
+
+        it('reads a property once, and not the ones inside it', async () => {
+            const property = (key: string, inner = '') =>
+                `<odeProperty><key>${key}</key><value>${key}</value>${inner}</odeProperty>`;
+            const properties = property('pp_title', property('pp_author')) + property('pp_description');
+            const ydoc = new Y.Doc();
+            await new ElpxImporter(ydoc, null, silentLogger).importFromZipContents({
+                'content.xml': new TextEncoder().encode(`<ode><odeProperties>${properties}</odeProperties></ode>`),
+            });
+
+            const metadata = ydoc.getMap('metadata');
+            expect(metadata.get('title')).toBe('pp_title');
+            expect(metadata.get('description')).toBe('pp_description');
+            expect(metadata.get('author')).toBe('');
+        });
+
+        it('adds a page without an id', async () => {
+            expect(await importPages(page('A', '') + page('B', ids('b', '')))).toEqual([['A'], ['B']]);
+        });
+
+        it.each([
+            ['odePagStructures', 'odeComponents'],
+            ['other', 'other'],
+        ])('reads what is inside another page, block or activity once, in %s and %s', async (blocks, components) => {
+            const activity = (id: string, inner = '') =>
+                `<odeComponent><odeIdeviceId>${id}</odeIdeviceId>${inner}</odeComponent>`;
+            const block = (name: string, inner: string) =>
+                `<odePagStructure><blockName>${name}</blockName><${components}>${inner}</${components}></odePagStructure>`;
+            const inner = page('Inner', ids('inner', ''), block('Inner', activity('inner')));
+            const first = block(
+                '1',
+                activity('1', activity('inside') + block('Inside', activity('inside'))) + activity('2'),
+            );
+            const outer = page(
+                'Outer',
+                ids('outer', ''),
+                `<${blocks}>${first}${block('2', activity('3') + inner)}</${blocks}>`,
+            );
+
+            expect(await importPages(outer + page('Next', ids('next', '')))).toEqual([
+                ['Outer', ['1', '1', '2'], ['2', '3', 'inner']],
+                ['Next'],
+            ]);
+        });
+    });
+
     describe('preflight inspection and runtime policy', () => {
         const minimalContentXml = '<?xml version="1.0" encoding="UTF-8"?><odeProperties></odeProperties>';
 
@@ -1039,6 +1361,15 @@ describe('ElpxImporter', () => {
             expect(inspection.totalBytes).toBe(3 * 1024 * 1024 + minimalContentXml.length);
             expect(inspection.largestEntry?.name).toBe('big.bin');
             expect(inspection.largestEntry?.size).toBe(3 * 1024 * 1024);
+        });
+
+        it('inspectZipArchive reports the bytes a stored entry holds, whatever its declared size says', async () => {
+            const inspection = inspectZipArchive(await buildZipWithFalseSize());
+
+            expect(inspection.largestEntry).toEqual({ name: 'stored.bin', size: 4096 });
+            expect(inspection.totalBytes).toBe(4096 + '<ode></ode>'.length);
+            // One byte takes three once deflated
+            expect(inspectZipArchive((await import('fflate')).zipSync({ a: new Uint8Array(1) })).totalBytes).toBe(1);
         });
 
         it('rejects an invalid limits override at construction time', () => {

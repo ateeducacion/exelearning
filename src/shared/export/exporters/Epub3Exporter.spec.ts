@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { DOMParser as XmldomDOMParser } from '@xmldom/xmldom';
+import { DEFAULT_ZIP_LIMITS } from '../../import/importPolicy';
 import { Epub3Exporter } from './Epub3Exporter';
 import { zipSync, unzipSync, strToU8 } from 'fflate';
 import type {
@@ -1346,6 +1347,51 @@ describe('htmlToXhtml conversion (H11 corruption fixes)', () => {
         resources = new MockResourceProvider();
         assets = new MockAssetProvider();
         zip = new MockZipProvider();
+    });
+
+    it('refuses a page over the node limit', async () => {
+        const result = await buildExporter('<br>'.repeat(DEFAULT_ZIP_LIMITS.maxNodes)).export();
+
+        expect(result.success).toBe(false);
+        expect(result.error).toBe('EPUB page exceeds the maximum allowed number of tags and attributes (500000).');
+    });
+
+    it('writes as text the signs that are not a tag, without the parser', async () => {
+        const script = '<script>if (1 < 2) go();</script>';
+        const result = await buildExporter(`${script}<P>${'a < b <3 <BR>'.repeat(60)}</P><!-- c -->`).export();
+
+        expect(result.success).toBe(true);
+        expect(zip.files.get('EPUB/index.xhtml')).toContain('a &lt; b &lt;3 <BR /></P><!-- c -->');
+        expect(zip.files.get('EPUB/index.xhtml')).toContain(script);
+    });
+
+    it.each([
+        ['', ''],
+        [' without the parser', '<a xmlns:n="u">'.repeat(300)],
+    ])('removes an empty style attribute%s', async (_name, start) => {
+        await buildExporter(`${start}<b style="">x</b>${start.replace(/<a[^>]*>/g, '</a>')}`).export();
+
+        expect(zip.files.get('EPUB/index.xhtml')).toContain('<b>x</b>');
+    });
+
+    it('does not close a tag that has another one inside, without the parser', async () => {
+        await buildExporter(`${'<a xmlns:n="u">'.repeat(300)}<br <i>x</i>${'</a>'.repeat(300)}`).export();
+
+        expect(zip.files.get('EPUB/index.xhtml')).toContain('<br <i>x</i>');
+    });
+
+    it.each([
+        ['a text', (spaces: string) => `<p>a${spaces}b</p>`],
+        [
+            'a tag, without the parser',
+            (spaces: string) => `${'<a xmlns:n="u">'.repeat(300)}<br${spaces}hidden>${'</a>'.repeat(300)}`,
+        ],
+    ])('goes only once through a long run of spaces in %s', async (_name, html) => {
+        const start = performance.now();
+        const result = await buildExporter(html(' '.repeat(150_000))).export();
+
+        expect(result.success).toBe(true);
+        expect(performance.now() - start).toBeLessThan(1000);
     });
 
     it('(a) leaves external .html links unchanged', async () => {

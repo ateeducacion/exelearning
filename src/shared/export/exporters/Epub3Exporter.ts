@@ -28,6 +28,7 @@ import { BaseExporter } from './BaseExporter';
 import { GlobalFontGenerator } from '../utils/GlobalFontGenerator';
 import { ODE_DTD_FILENAME, ODE_DTD_CONTENT, PRERENDERED_LATEX_CSS } from '../constants';
 import { VOID_ELEMENTS } from '../../utils/html-constants';
+import { assertWithinNodeLimit, limitParser } from '../../import/importPolicy';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 
 /**
@@ -786,7 +787,7 @@ export class Epub3Exporter extends BaseExporter {
      * `.xhtml` on the parsed DOM, so external URLs and prose mentioning ".html" are never
      * altered.
      *
-     * If the document cannot be parsed (only on truly malformed, non-recoverable input),
+     * If the parser cannot read the document, or {@link limitParser} stops it,
      * falls back to a conservative regex-based conversion that still scopes link rewriting
      * to internal targets.
      */
@@ -811,6 +812,7 @@ export class Epub3Exporter extends BaseExporter {
                 .replace(/\s+lang=["'][^"']*["']/gi, '');
             return `<html xmlns="${EPUB3_NAMESPACES.XHTML}" xml:lang="${lang}" lang="${lang}"${cleanAttrs}>`;
         });
+        assertWithinNodeLimit('EPUB page', prepared, 'text/html');
 
         try {
             // Parse leniently: recover from non-fatal HTML quirks (unescaped ampersands,
@@ -823,7 +825,7 @@ export class Epub3Exporter extends BaseExporter {
                     }
                 },
             });
-            const doc = parser.parseFromString(prepared, 'text/html');
+            const doc = limitParser(parser).parseFromString(prepared, 'text/html');
 
             // Rewrite internal .html links to .xhtml on the DOM (href + src attributes).
             for (const element of Array.from(doc.getElementsByTagName('*'))) {
@@ -841,7 +843,7 @@ export class Epub3Exporter extends BaseExporter {
             let xhtml = new XMLSerializer().serializeToString(doc);
 
             // The serializer keeps empty style attributes; drop them for cleanliness.
-            xhtml = xhtml.replace(/\s+style=["']\s*["']/g, '');
+            xhtml = xhtml.replace(/\sstyle=["']\s*["']/g, '');
 
             return xhtml;
         } catch {
@@ -852,17 +854,20 @@ export class Epub3Exporter extends BaseExporter {
     }
 
     /**
-     * Conservative regex-based HTML→XHTML conversion used only when DOM parsing fails on
-     * unrecoverable input. Self-closes void elements (tolerating quoted attributes that
+     * Conservative regex-based HTML→XHTML conversion for a page that the parser cannot read or
+     * that {@link limitParser} stops. Self-closes void elements (tolerating quoted attributes that
      * contain `>`) and rewrites only internal page links.
      */
     private htmlToXhtmlFallback(html: string, internalPageTargets: Set<string>): string {
-        let xhtml = html;
+        // A `<` that starts no tag is text. A script stays as it is.
+        const textPattern = /(<script\b[\s\S]*?(?:<\/script|$))|<(?![a-z/!?])/gi;
+        let xhtml = html.replace(textPattern, (_match, script) => script ?? '&lt;');
 
         // Self-close void elements, scanning attributes safely so a `>` inside a quoted
-        // attribute value does not prematurely end the tag.
-        const voidPattern = new RegExp(`<(${VOID_ELEMENTS.join('|')})\\b((?:"[^"]*"|'[^']*'|[^>"'])*?)\\s*/?>`, 'gi');
-        xhtml = xhtml.replace(voidPattern, (_match, tag, attrs) => `<${tag}${attrs.replace(/\s+$/, '')} />`);
+        // attribute value does not prematurely end the tag. A `<` ends the search and the spaces
+        // are trimmed afterwards, so that a long text is read only once.
+        const voidPattern = new RegExp(`<(${VOID_ELEMENTS.join('|')})\\b((?:"[^"]*"|'[^']*'|[^<>"'])*?)/?>`, 'gi');
+        xhtml = xhtml.replace(voidPattern, (_match, tag, attrs) => `<${tag}${attrs.trimEnd()} />`);
 
         // Rewrite only internal page links (href/src) from .html to .xhtml.
         const linkPattern = /\b(href|src)=("([^"]*)"|'([^']*)')/gi;
@@ -874,7 +879,7 @@ export class Epub3Exporter extends BaseExporter {
         });
 
         // Remove empty style attributes.
-        xhtml = xhtml.replace(/\s+style=["']\s*["']/g, '');
+        xhtml = xhtml.replace(/\sstyle=["']\s*["']/g, '');
 
         return xhtml;
     }

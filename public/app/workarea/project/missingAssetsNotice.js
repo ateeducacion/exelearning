@@ -1,3 +1,5 @@
+import { escapeHtml } from '../utils/escapeHtml.js';
+
 /**
  * Notice for asset references an import could not satisfy (#2223).
  *
@@ -17,23 +19,6 @@ function inDisplayOrder(items) {
         .map((item, index) => ({ item, order: Number(item.get('order') ?? index) }))
         .sort((a, b) => a.order - b.order)
         .map(({ item }) => item);
-}
-
-/**
- * Escape text that came from the imported package before it reaches innerHTML.
- * Activity types and file names are attacker-controlled in a crafted package.
- * Shared with damagedPropertiesNotice.js (#2190).
- *
- * @param {string} value
- * @returns {string}
- */
-export function escapeHtml(value) {
-    return String(value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
 }
 
 /**

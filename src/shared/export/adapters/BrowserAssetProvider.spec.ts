@@ -192,6 +192,14 @@ describe('BrowserAssetProvider', () => {
     });
 
     describe('getAsset', () => {
+        it('uses the browser asset manager reader for large blobs', async () => {
+            mockManager.addAsset('clip', 'unused', { filename: 'clip.mp4', mime: 'video/mp4' });
+            const bytes = new Uint8Array([5, 6, 7]);
+            Object.assign(mockManager, { readBlob: async () => bytes.buffer });
+
+            expect((await provider.getAsset('clip'))?.data).toEqual(bytes);
+        });
+
         it('should return ExportAsset for existing asset', async () => {
             const content = 'Test asset content';
             mockManager.addAsset('abc123', content, { filename: 'image.png', mime: 'image/png' });

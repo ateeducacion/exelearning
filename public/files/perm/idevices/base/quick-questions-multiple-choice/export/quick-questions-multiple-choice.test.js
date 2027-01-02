@@ -568,6 +568,77 @@ describe('quick-questions-multiple-choice export', () => {
             expect($quickquestionsmultiplechoice.updateTime).not.toHaveBeenCalledWith(29, instance);
         });
     });
+
+    // The video helpers act on the game they are handed, and do nothing when handed its
+    // number: a clip went on playing behind the next question and the score panel, and a
+    // clip that followed a silent one stayed silent.
+    describe('the clip of a question', () => {
+        const instance = 0;
+        const gamification = () => global.$exeDevices.iDevice.gamification;
+        let shared;
+        let helpers;
+        let player;
+
+        /** Run one method as it is, with every other method of the game standing still. */
+        function alone(...kept) {
+            for (const [name, value] of Object.entries($quickquestionsmultiplechoice)) {
+                if (typeof value === 'function' && !kept.includes(name)) {
+                    vi.spyOn($quickquestionsmultiplechoice, name).mockImplementation(() => {});
+                }
+            }
+        }
+
+        function ask(question) {
+            $quickquestionsmultiplechoice.options[instance].selectsGame = [
+                { time: 0, quextion: 'Q', type: 2, url: 'https://youtu.be/aqz-KE-bpKQ', audio: '', ...question },
+            ];
+            alone('showQuestion', 'startVideo', 'stopVideo');
+            $quickquestionsmultiplechoice.showQuestion(0, instance);
+        }
+
+        beforeEach(() => {
+            shared = gamification().media;
+            helpers = { ...gamification().helpers };
+            gamification().media = {
+                muteVideo: (mute, game) => (mute ? game?.player?.mute() : game?.player?.unMute()),
+                startVideo: () => {},
+                stopSound: () => {},
+                getIDYoutube: () => 'aqz-KE-bpKQ',
+                getURLVideoMediaTeca: () => '',
+            };
+            Object.assign(gamification().helpers, { getTimeSeconds: () => 30, getTimeToString: () => '00:30' });
+            player = { loadVideoById: vi.fn(), pauseVideo: vi.fn(), mute: vi.fn(), unMute: vi.fn() };
+            $quickquestionsmultiplechoice.options[instance] = { player, msgs: {} };
+        });
+
+        afterEach(() => {
+            gamification().media = shared;
+            gamification().helpers.getTimeSeconds = helpers.getTimeSeconds;
+            gamification().helpers.getTimeToString = helpers.getTimeToString;
+            vi.restoreAllMocks();
+        });
+
+        it('is paused before the next question is shown', () => {
+            ask({ type: 0 });
+
+            expect(player.pauseVideo).toHaveBeenCalled();
+        });
+
+        it('is paused when the game is over', () => {
+            alone('gameOver', 'stopVideo');
+
+            $quickquestionsmultiplechoice.gameOver(0, instance);
+
+            expect(player.pauseVideo).toHaveBeenCalled();
+        });
+
+        it('is given its sound back by a question that plays it with sound', () => {
+            ask({ soundVideo: 1 });
+
+            expect(player.unMute).toHaveBeenCalled();
+            expect(player.mute).not.toHaveBeenCalled();
+        });
+    });
 });
 
 describe('quick-questions-multiple-choice minimum score notice', () => {

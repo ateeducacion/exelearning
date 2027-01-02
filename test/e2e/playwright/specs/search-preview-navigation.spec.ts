@@ -10,57 +10,22 @@ import {
     gotoWorkarea,
 } from '../helpers/workarea-helpers';
 
-/**
- * E2E Tests for Search Navigation in Preview
- *
- * Tests that search result links work correctly when viewing from a subpage
- * in preview mode. The fix ensures that relative links are properly adjusted
- * when navigating from /viewer/html/subpage.html to avoid incorrect URLs
- * like /viewer/html/html/page.html.
- */
-
-/**
- * Wait for the preview iframe to navigate to a new URL and fully load.
- * More reliable than waiting for specific elements, which may briefly appear
- * during transitions.
- */
-async function waitForIframeNavigation(
-    page: import('@playwright/test').Page,
-    prevUrl: string,
-    timeout = 15000,
-): Promise<void> {
-    await page.waitForFunction(
-        (prev: string) => {
-            const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-            try {
-                const doc = iframe?.contentDocument ?? iframe?.contentWindow?.document;
-                const curr = iframe?.contentWindow?.location?.href ?? '';
-                // URL must change and new document must finish loading.
-                // Do NOT gate on #siteNav: if navigation goes to a "not found" page,
-                // it won't have #siteNav but we still want the function to return
-                // (so the test can assert on the correct error content).
-                return curr !== prev && curr.length > 0 && doc?.readyState === 'complete';
-            } catch {
-                return false;
-            }
-        },
-        prevUrl,
-        { timeout },
-    );
+// The preview is cross-origin. Only browser automation can read the framed document.
+async function getIframeUrl(page: import('@playwright/test').Page): Promise<string> {
+    return page
+        .frameLocator('#preview-iframe')
+        .locator('html')
+        .evaluate(() => location.href);
 }
 
-/**
- * Get current URL of the preview iframe from the main page context.
- */
-async function getIframeUrl(page: import('@playwright/test').Page): Promise<string> {
-    return page.evaluate(() => {
-        const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-        try {
-            return iframe?.contentWindow?.location?.href ?? '';
-        } catch {
-            return '';
-        }
-    });
+async function waitForIframeNavigation(page: import('@playwright/test').Page, previous: string): Promise<void> {
+    // Navigation can replace the execution context during the read. The bootstrap has no site menu.
+    const menu = page.frameLocator('#preview-iframe').locator('#siteNav a').first();
+    await expect(async () => {
+        const [url, state] = await menu.evaluate(() => [location.href, document.readyState]);
+        expect(url).not.toBe(previous);
+        expect(state).toBe('complete');
+    }).toPass({ timeout: 15000 });
 }
 
 test.describe('Search in preview - subpage navigation', () => {
@@ -143,25 +108,8 @@ test.describe('Search in preview - subpage navigation', () => {
         const previewIframe = page.locator('#preview-iframe');
         await previewIframe.waitFor({ state: 'attached', timeout: 10000 });
 
-        // Wait for preview content to load
-        await page.waitForFunction(
-            () => {
-                const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-                if (!iframe) return false;
-                try {
-                    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-                    return doc?.body && doc.body.innerHTML.length > 200;
-                } catch {
-                    return false;
-                }
-            },
-            undefined,
-            { timeout: 30000 },
-        );
-
-        await page.waitForTimeout(500);
-
         const iframe = page.frameLocator('#preview-iframe');
+        await expect(iframe.locator('#siteNav a').first()).toBeVisible();
 
         // 7. Navigate to a subpage (page 2) via navigation menu
         const navLinks = iframe.locator('#siteNav a, nav a');
@@ -177,19 +125,7 @@ test.describe('Search in preview - subpage navigation', () => {
         // Wait for the iframe to fully navigate to the subpage (URL must change and page must be ready)
         await waitForIframeNavigation(page, urlBeforeNav);
 
-        // Additionally wait for the subpage URL to contain /html/ (confirms we're on a subpage)
-        await page.waitForFunction(
-            () => {
-                const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-                try {
-                    return iframe?.contentWindow?.location?.pathname?.includes('/html/') ?? false;
-                } catch {
-                    return false;
-                }
-            },
-            undefined,
-            { timeout: 10000 },
-        );
+        await expect(iframe.locator('body')).toContainText('SEARCHTERM_PAGE_TWO');
 
         // 8. Click on search button - now we are on the subpage
         const searchToggler = iframe.locator('#searchBarToggler');
@@ -218,6 +154,8 @@ test.describe('Search in preview - subpage navigation', () => {
         // wait for an actual URL change + page load rather than element visibility.
         await waitForIframeNavigation(page, urlBeforeFirstClick);
 
+        const highlight = iframe.locator('mark.exe-client-search-result').first();
+        await expect(highlight).toHaveText('SEARCHTERM');
         const bodyAfterClick = await iframe.locator('body').innerText();
         expect(bodyAfterClick).not.toContain('File not found');
         expect(bodyAfterClick).not.toContain('Cannot GET');
@@ -248,6 +186,7 @@ test.describe('Search in preview - subpage navigation', () => {
             // Wait for iframe to navigate to the second search result page
             await waitForIframeNavigation(page, urlBeforeSecondClick);
 
+            await expect(highlight).toHaveText('SEARCHTERM');
             const bodyAfterClick2 = await iframe.locator('body').innerText();
             expect(bodyAfterClick2).not.toContain('File not found');
             expect(bodyAfterClick2).not.toContain('404');

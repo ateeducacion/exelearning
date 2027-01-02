@@ -4719,6 +4719,19 @@ describe('common.js $exeDevices', () => {
       expect(typeof media.loadYoutubeApi).toBe('function');
     });
 
+    it('allows games in an opaque preview to start without waiting for a YouTube iframe', async () => {
+      const append = vi.spyOn(document.head, 'appendChild');
+      vi.stubGlobal('origin', 'null');
+      vi.stubGlobal('YT', undefined);
+      try {
+        await expect(getMedia().YouTubeAPILoader.load()).rejects.toThrow('Could not load YouTube API');
+        expect(append).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        append.mockRestore();
+      }
+    });
+
     it('YouTubeAPILoader.load rejects when script fails to load', async () => {
       const media = getMedia();
       // Reset internal state by recreating the loader

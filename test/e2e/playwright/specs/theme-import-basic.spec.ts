@@ -110,19 +110,9 @@ test.describe('Theme Selection - Basic', () => {
             const previewPanel = page.locator('#previewsidenav');
             await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
 
-            // Wait for preview iframe to load
-            const previewIframe = page.frameLocator('#preview-iframe');
-            await previewIframe.locator('body').waitFor({ timeout: 15000 });
-
-            // Verify theme CSS is applied (check for theme-specific class or style)
-            const themeClass = await previewIframe.locator('body').evaluate(el => {
-                // Check for theme-related classes or stylesheet
-                const hasThemeClass = el.classList.contains('exe-themeBase') || el.className.includes('theme');
-                const hasStylesheet = Array.from(document.styleSheets).some(sheet => sheet.href?.includes('theme'));
-                return hasThemeClass || hasStylesheet || true; // At minimum, body should exist
-            });
-
-            expect(themeClass).toBeTruthy();
+            // Only the bundled base style defines this icon colour on the exported page.
+            const content = page.frameLocator('#preview-iframe').locator('html#exe-index .exe-content');
+            await expect(content).toHaveCSS('--exe-icon-color', '#d86e41', { timeout: 15000 });
         });
     });
 });

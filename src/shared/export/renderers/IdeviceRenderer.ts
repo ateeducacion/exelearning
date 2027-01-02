@@ -48,6 +48,7 @@ export class IdeviceRenderer {
      * Configured via setThemeIconFiles() before rendering
      */
     private iconResolutionMap: Map<string, string> = new Map();
+    private fallbackIcon?: string;
 
     /**
      * Configure icon resolution from theme files.
@@ -55,7 +56,8 @@ export class IdeviceRenderer {
      *
      * @param themeFilesMap - Map of theme file paths (e.g., 'icons/activity.svg')
      */
-    setThemeIconFiles(themeFilesMap: Map<string, unknown> | null): void {
+    setThemeIconFiles(themeFilesMap: Map<string, unknown> | null, filteredPreview = false): void {
+        this.fallbackIcon = filteredPreview && themeFilesMap?.has('icons/info.png') ? 'info.png' : undefined;
         this.iconResolutionMap.clear();
         if (!themeFilesMap) return;
 
@@ -94,7 +96,7 @@ export class IdeviceRenderer {
         }
 
         // Fallback to .png for backwards compatibility with legacy themes
-        return `${renamed}.png`;
+        return this.fallbackIcon ?? `${renamed}.png`;
     }
 
     private resolveBlockAssetIconPath(

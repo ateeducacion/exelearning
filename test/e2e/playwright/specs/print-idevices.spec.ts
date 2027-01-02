@@ -3865,7 +3865,7 @@ test.describe('Print: feedback folds as the preview shows it', () => {
             await page.emulateMedia({ media: 'screen' });
 
             // Printing as shown, its button folds it, on screen and on paper.
-            await frame.locator('.feedbacktooglebutton').click();
+            await frame.locator('.idevice_node.loaded .feedbacktooglebutton').click();
             await expect(feedback).toBeHidden();
             await page.emulateMedia({ media: 'print' });
             await expect(feedback).toBeHidden();

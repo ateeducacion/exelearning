@@ -28,6 +28,8 @@ import { BaseExporter } from './BaseExporter';
 import { GlobalFontGenerator } from '../utils/GlobalFontGenerator';
 import { PRERENDERED_LATEX_CSS } from '../constants';
 
+type PreviewAssetSink = (id: string, path: string) => Promise<boolean>;
+
 export class Html5Exporter extends BaseExporter {
     protected addAssetReferenceCandidates(assetPath: string, assetIds: Set<string>): void {
         if (!assetPath) return;
@@ -554,7 +556,7 @@ export class Html5Exporter extends BaseExporter {
      * @param themeName - Name of the theme to fetch
      * @returns ThemeData with files, root files list, and favicon info
      */
-    protected async prepareThemeData(themeName: string): Promise<ThemeData> {
+    protected async prepareThemeData(themeName: string, filteredPreview = false): Promise<ThemeData> {
         const themeRootFiles: string[] = [];
         let themeFilesMap: Map<string, Uint8Array> | null = null;
         let faviconInfo: FaviconInfo | null = null;
@@ -573,7 +575,7 @@ export class Html5Exporter extends BaseExporter {
         }
 
         // Configure iDevice renderer with theme files for icon resolution (SVG vs PNG)
-        this.ideviceRenderer.setThemeIconFiles(themeFilesMap);
+        this.ideviceRenderer.setThemeIconFiles(themeFilesMap, filteredPreview);
 
         return { themeFilesMap, themeRootFiles, faviconInfo };
     }
@@ -612,9 +614,7 @@ export class Html5Exporter extends BaseExporter {
      * Add the re-editable ODE `content.xml` to the package, unless
      * `shipsEditableSource` says this export omits it.
      *
-     * Single source of truth shared by the HTML5 ZIP export and the Service
-     * Worker preview so both decide identically whether the output stays
-     * re-importable. During preview the file is registered through `addFile`,
+     * The HTML5 ZIP and preview share this decision. Preview registers the file through `addFile`,
      * so it is automatically listed in `libs/elpx-manifest.js` when a
      * download-source-file iDevice is present.
      */
@@ -631,17 +631,12 @@ export class Html5Exporter extends BaseExporter {
         addFile('content.xml', this.generateContentXml(pages));
     }
 
-    /**
-     * Generate preview files map (for Service Worker-based preview)
-     * Returns a map of file paths to transferable ArrayBuffers
-     * Same structure as ZIP export but without creating the archive
-     *
-     * This enables unified preview/export rendering using the eXeViewer approach:
-     * - Preview uses Service Worker to serve files from memory
-     * - Files are the same as what would be in the HTML5 export
-     * - No blob:// URLs, no special preview rendering path
-     */
-    async generateForPreview(options?: Html5ExportOptions): Promise<Map<string, ArrayBuffer>> {
+    /** Collect the HTML5 export in memory, retaining native asset handles when available. */
+    async generateForPreview(
+        options?: Html5ExportOptions,
+        keepNative?: PreviewAssetSink,
+        pagePaths?: Map<string, string>,
+    ): Promise<Map<string, ArrayBuffer>> {
         const files = new Map<string, ArrayBuffer>();
 
         try {
@@ -675,7 +670,7 @@ export class Html5Exporter extends BaseExporter {
                 themeFilesMap,
                 themeRootFiles,
                 faviconInfo: detectedFavicon,
-            } = await this.prepareThemeData(themeName);
+            } = await this.prepareThemeData(themeName, !options?.previewContentPolicy?.allowCustomTheme);
 
             // Override favicon if provided in options
             const faviconInfo = options?.faviconPath
@@ -737,6 +732,7 @@ export class Html5Exporter extends BaseExporter {
                 // Use unique filenames from the map (handles collisions)
                 const uniqueFilename = pageFilenameMap.get(page.id) || 'page.html';
                 const filename = i === 0 ? 'index.html' : `html/${uniqueFilename}`;
+                pagePaths?.set(page.id, filename);
                 pageEntries.push({ filename, html, page, index: i });
             }
 
@@ -861,7 +857,7 @@ export class Html5Exporter extends BaseExporter {
             }
 
             // 10. Add project assets
-            await this.addAssetsToPreviewFiles(files, fileList, referencedAssetIds);
+            await this.addAssetsToPreviewFiles(files, fileList, referencedAssetIds, keepNative);
 
             // 11. Generate ELPX manifest file and ensure required libraries if download-source-file is used
             if (needsElpxDownload && fileList) {
@@ -913,11 +909,27 @@ export class Html5Exporter extends BaseExporter {
         files: Map<string, ArrayBuffer>,
         trackingList?: string[] | null,
         referencedAssetIds?: Set<string>,
+        keepNative?: PreviewAssetSink,
     ): Promise<number> {
         let assetsAdded = 0;
 
         try {
             const exportPathMap = await this.buildAssetExportPathMap();
+
+            // An extracted website references its styles, scripts and media by relative path, not asset ID.
+            const sites = new Set<string>();
+            for (const id of referencedAssetIds ?? []) {
+                const path = exportPathMap.get(id);
+                if (path?.includes('/') && /\.x?html?$/i.test(path))
+                    sites.add(path.slice(0, path.lastIndexOf('/') + 1));
+            }
+            if (sites.size && referencedAssetIds) {
+                for (const [id, path] of exportPathMap) {
+                    for (const site of sites) {
+                        if (path.startsWith(site)) referencedAssetIds.add(id);
+                    }
+                }
+            }
 
             const processAsset = async (asset: ExportAsset) => {
                 if (referencedAssetIds && referencedAssetIds.size > 0 && !referencedAssetIds.has(asset.id)) {
@@ -936,7 +948,21 @@ export class Html5Exporter extends BaseExporter {
                 assetsAdded++;
             };
 
-            await this.forEachAsset(processAsset);
+            if (keepNative) {
+                for (const [id, path] of exportPathMap) {
+                    if (referencedAssetIds?.size && !referencedAssetIds.has(id)) continue;
+                    const target = 'content/resources/' + path;
+                    if (await keepNative(id, target)) {
+                        trackingList?.push(target);
+                        assetsAdded++;
+                    } else {
+                        const asset = await this.assets.getAsset(id);
+                        if (asset) await processAsset(asset);
+                    }
+                }
+            } else {
+                await this.forEachAsset(processAsset);
+            }
         } catch (e) {
             console.warn('[Html5Exporter] Failed to add assets to preview files:', e);
         }

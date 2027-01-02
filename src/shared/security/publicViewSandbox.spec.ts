@@ -10,6 +10,7 @@ describe('PUBLIC_VIEW_SANDBOX', () => {
     it('grants scripts but never allow-same-origin (opaque origin)', () => {
         expect(PUBLIC_VIEW_SANDBOX).toContain('allow-scripts');
         expect(PUBLIC_VIEW_SANDBOX).not.toContain('allow-same-origin');
+        expect(PUBLIC_VIEW_SANDBOX).not.toContain('allow-popups');
     });
 });
 
@@ -25,6 +26,14 @@ describe('publicViewCspHeader', () => {
         expect(csp).toContain("object-src 'none'");
         expect(csp).toContain("base-uri 'none'");
         expect(csp).toContain("frame-ancestors 'self'");
+    });
+
+    it('keeps the response sandbox on embedded websites in both profiles', () => {
+        for (const profile of ['compatible', 'strict'] as const) {
+            const embedded = publicViewCspHeader(profile, true);
+            expect(embedded).not.toContain('frame-ancestors');
+            expect(embedded).toBe(publicViewCspHeader(profile).replace("; frame-ancestors 'self'", ''));
+        }
     });
 
     it('keeps the compatible profile by default (external https resources allowed)', () => {

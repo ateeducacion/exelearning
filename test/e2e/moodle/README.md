@@ -116,6 +116,11 @@ The lanes above measure a package inside an LMS's own SCORM player. `exelearning
 measures the eXeLearning **plugin**, which serves the content itself, injects its own copy
 of the runtime and bridges scores to its own endpoint — a path no SCORM lane touches.
 
+It drives both viewers of the plugin: the released one, which shows the package in Moodle's
+own origin, and the opaque one, which sandboxes it without `allow-same-origin`. The helper
+tells them apart by the `sandbox` attribute of the activity frame, reaches the content
+through Playwright's frame API and observes the SCORM API in the window that owns it.
+
 It needs a Moodle with `mod_exelearning` installed. Point the harness at it and provision
 the course:
 
@@ -132,7 +137,8 @@ EXE_BASE_URL=http://localhost:8096 EXE_MOODLE_CONTAINER=exeaudit-moodle-1 \
 | `EXE_MOODLE_CONTAINER` | `exeaudit-moodle-1` | container for `add_exelearning.php` / `read_exelearning_state.php` |
 | `EXE_MOODLE_CLI_DIR` | `/var/www/html/exeaudit` | where those two are mounted inside it |
 | `EXE_FIXTURE_DIR` | the plugin's `research/fixtures/elpx` | ELPX packages to build activities from |
-| `EXE_SCORM_PACKAGE` | `/var/www/moodledata/audit/scorm12-upload.zip` | a SCORM 1.2 zip, to check the plugin still installs exactly one runtime. Stage it with `docker cp <zip> <container>:/var/www/moodledata/audit/scorm12-upload.zip`; the test fails with that instruction rather than skipping |
+| `EXE_PASSWORD` | `Audit#1234` | the learner accounts' password |
+| `EXE_SCORM_PACKAGE` | `/var/www/moodledata/audit/scorm12-upload.zip` | a SCORM 1.2 export with a scored true/false iDevice (the producer's `M1-<producer>-scorm12.zip` is one), to check the plugin installs exactly one runtime, takes the export's own SCO entry out and still records. Stage it with `docker cp <zip> <container>:/var/www/moodledata/audit/scorm12-upload.zip`; the test fails with that instruction rather than skipping |
 
 What it asserts, all read back from Moodle rather than from the browser: exactly one copy
 of the runtime is served (in both serving models); the per-iDevice grade model publishes

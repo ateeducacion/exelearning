@@ -246,6 +246,30 @@ describe('file-attachment iDevice export', () => {
     });
 
     describe('renderBehaviour', () => {
+        it('leaves packaged downloads alone without looking for the editor', () => {
+            document.body.innerHTML = '<div id="files"><a class="fileAttachment-link" href="blob:null/file">PDF</a></div>';
+            const lookup = vi.spyOn($fa, 'getAssetManager');
+
+            $fa.renderBehaviour({ ideviceId: 'files' });
+
+            expect(lookup).not.toHaveBeenCalled();
+            expect(document.querySelector('#files a').getAttribute('href')).toBe('blob:null/file');
+        });
+
+        it('ignores a parent that the browser isolates from the attachment', () => {
+            const parent = {
+                get eXeLearning() {
+                    throw new DOMException('Cross-origin access', 'SecurityError');
+                },
+            };
+            vi.stubGlobal('window', { parent, top: parent });
+            try {
+                expect($fa.getAssetManager()).toBeNull();
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        });
+
         it('resolves asset:// download links to blob URLs via the live AssetManager', () => {
             const assetId = '11111111-1111-1111-1111-111111111111';
             const assetManager = global.createMockAssetManager([{ id: assetId, filename: 'worksheet.pdf' }]);

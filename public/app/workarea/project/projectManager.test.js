@@ -1331,7 +1331,18 @@ describe('ProjectManager', () => {
 
             expect(global.fetch).toHaveBeenCalledTimes(1);
             expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledTimes(1);
+            expect(projectManager.embeddedProjectLoaded).toBe(true);
             expect(window.__exeInitialProjectImported).toBe('https://cdn.example.com/course.elpx');
+        });
+
+        it('a rejected initial import leaves the embedded editor without a loaded project', async () => {
+            projectManager.app.runtimeConfig = { embeddingConfig: { initialProjectUrl: '/course.elpx' } };
+            global.fetch = vi.fn().mockResolvedValue(new Response('sample'));
+            projectManager.importFromElpxViaYjs.mockResolvedValue({ cancelled: true, error: 'zip-limit' });
+            await projectManager.checkAndImportElp();
+            expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledOnce();
+            expect(projectManager.embeddedProjectLoaded).not.toBe(true);
+            expect(projectManager._yjsBridge.documentManager.saveToServer).not.toHaveBeenCalled();
         });
 
         it('imports from URL param, prefixes basePath and executes cleanup', async () => {
@@ -1396,6 +1407,7 @@ describe('ProjectManager', () => {
 
             await projectManager.checkAndImportElp();
 
+            expect(projectManager.embeddedProjectLoaded).not.toBe(true);
             expect(projectManager.app.modals.loader.hide).toHaveBeenCalled();
             expect(projectManager.app.modals.alert.show).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -3184,105 +3196,75 @@ describe('ProjectManager', () => {
     // storePendingImport / retrievePendingImport (IndexedDB)
     // ===========================================
 
-    describe('storePendingImport and retrievePendingImport', () => {
-        let fakeDb;
-        let fakeStore;
-        let fakeTx;
-
-        /**
-         * Build a fake IndexedDB mock.
-         * For storePendingImport the tx.oncomplete fires right after transaction().
-         * For retrievePendingImport the get().onsuccess sets tx.oncomplete, so we
-         * need get().onsuccess to fire first, then tx.oncomplete after it.
-         *
-         * @param {Object} opts
-         * @param {Error}  [opts.openError]   - make indexedDB.open fail
-         * @param {Error}  [opts.txError]     - make tx.onerror fire
-         * @param {*}      [opts.getResult]   - value returned by store.get().result
-         * @param {boolean}[opts.getError]    - make get request fire onerror
-         */
-        function makeFakeIndexedDB({ openError, txError, getResult, getError } = {}) {
-            fakeTx = {
-                objectStore: null, // set below
-                oncomplete: null,
-                onerror: null,
-            };
-
-            fakeStore = {
-                put: vi.fn(),
-                delete: vi.fn(),
-                get: vi.fn(() => {
-                    const req = { result: getResult, onsuccess: null, onerror: null };
-                    Promise.resolve().then(() => {
-                        if (getError) {
-                            req.onerror?.();
-                        } else {
-                            req.onsuccess?.();
-                            // After onsuccess runs (which may set tx.oncomplete), fire it
-                            Promise.resolve().then(() => fakeTx.oncomplete?.());
-                        }
-                    });
-                    return req;
-                }),
-            };
-
-            fakeTx.objectStore = vi.fn(() => fakeStore);
-
-            fakeDb = {
-                objectStoreNames: { contains: vi.fn(() => true) },
-                createObjectStore: vi.fn(),
-                transaction: vi.fn(() => {
-                    if (txError) {
-                        Promise.resolve().then(() => {
-                            fakeTx.error = txError;
-                            fakeTx.onerror?.();
-                        });
-                    } else {
-                        // For storePendingImport: oncomplete is set synchronously after put(),
-                        // so we fire it on next microtick.
-                        Promise.resolve().then(() => fakeTx.oncomplete?.());
-                    }
-                    return fakeTx;
-                }),
-                close: vi.fn(),
-            };
-
-            const fakeRequest = {
-                result: fakeDb,
-                onupgradeneeded: null,
-                onsuccess: null,
-                onerror: null,
-            };
-            global.indexedDB = {
-                open: vi.fn(() => {
-                    if (openError) {
-                        Promise.resolve().then(() => {
-                            fakeRequest.error = openError;
-                            fakeRequest.onerror?.();
-                        });
-                    } else {
-                        Promise.resolve().then(() => {
-                            fakeRequest.onupgradeneeded?.();
-                            fakeRequest.onsuccess?.();
-                        });
-                    }
-                    return fakeRequest;
-                }),
-            };
-        }
-
-        afterEach(() => {
-            delete global.indexedDB;
+    function makeFakeIndexedDB({ openError, txError, getResult, getError } = {}) {
+        const store = {
+            put: vi.fn(),
+            get: vi.fn(() => ({ result: getResult })),
+            delete: vi.fn(),
+        };
+        const db = {
+            objectStoreNames: { contains: () => false },
+            createObjectStore: vi.fn(),
+            transaction() {
+                const tx = { objectStore: () => store, error: txError };
+                queueMicrotask(() => {
+                    if (txError) tx.onerror?.();
+                    else if (getError) tx.onabort?.({ target: { error: new Error('read aborted') } });
+                    else tx.oncomplete?.();
+                });
+                return tx;
+            },
+            close: vi.fn(),
+        };
+        vi.stubGlobal('indexedDB', {
+            open() {
+                const request = { result: db, error: openError };
+                queueMicrotask(() => {
+                    if (openError) return request.onerror();
+                    request.onupgradeneeded();
+                    request.onsuccess();
+                });
+                return request;
+            },
         });
+        return store;
+    }
+
+    describe('storePendingImport and retrievePendingImport', () => {
+        afterEach(() => vi.unstubAllGlobals());
 
         it('storePendingImport stores file bytes in IndexedDB', async () => {
-            makeFakeIndexedDB();
+            const fakeStore = makeFakeIndexedDB();
             const file = new File(['hello'], 'test.elp');
             await storePendingImport(file);
             expect(fakeStore.put).toHaveBeenCalledWith(
                 expect.objectContaining({ name: 'test.elp', bytes: expect.any(ArrayBuffer) }),
                 'pending-import',
             );
+        });
+
+        it('keeps large ELPX files out of a single serialized buffer', async () => {
+            const fakeStore = makeFakeIndexedDB();
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: vi.fn() };
+            await storePendingImport(file);
+            expect(fakeStore.put).toHaveBeenCalledWith({ name: file.name, bytes: file }, 'pending-import');
+            expect(file.arrayBuffer).not.toHaveBeenCalled();
+        });
+
+        it('falls back to bytes only when the file record is unsupported', async () => {
+            const fakeStore = makeFakeIndexedDB();
+            fakeStore.put.mockImplementationOnce(() => { throw new DOMException('unsupported', 'DataCloneError'); });
+            const bytes = new ArrayBuffer(4);
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: async () => bytes };
+            await storePendingImport(file);
+            expect(fakeStore.put).toHaveBeenLastCalledWith({ name: file.name, bytes }, 'pending-import');
+        });
+
+        it('preserves quota errors without reading the whole file again', async () => {
+            makeFakeIndexedDB({ txError: new DOMException('storage full', 'QuotaExceededError') });
+            const file = { name: 'movie.elpx', size: 200 * 1024 * 1024, arrayBuffer: vi.fn() };
+            await expect(storePendingImport(file)).rejects.toThrow('storage full');
+            expect(file.arrayBuffer).not.toHaveBeenCalled();
         });
 
         it('storePendingImport rejects on IDB open error', async () => {
@@ -3334,7 +3316,9 @@ describe('ProjectManager', () => {
         });
 
         afterEach(() => {
-            delete global.indexedDB;
+            sessionStorage.removeItem('exe-pending-import-id');
+            sessionStorage.removeItem('exe-pending-import');
+            vi.unstubAllGlobals();
         });
 
         it('returns early when pendingImport param is not 1', async () => {
@@ -3344,44 +3328,8 @@ describe('ProjectManager', () => {
             expect(projectManager.importFromElpxViaYjs).not.toHaveBeenCalled();
         });
 
-        /**
-         * Helper to set up a fake IndexedDB for retrievePendingImport.
-         * Handles the correct async sequencing: get.onsuccess → tx.oncomplete.
-         */
-        function setupFakeIDB(getResult) {
-            const fakeTx = { objectStore: null, oncomplete: null, onerror: null };
-            const fakeStore = {
-                get: vi.fn(() => {
-                    const req = { result: getResult, onsuccess: null, onerror: null };
-                    Promise.resolve().then(() => {
-                        req.onsuccess?.();
-                        Promise.resolve().then(() => fakeTx.oncomplete?.());
-                    });
-                    return req;
-                }),
-                delete: vi.fn(),
-            };
-            fakeTx.objectStore = vi.fn(() => fakeStore);
-            const fakeDb = {
-                objectStoreNames: { contains: vi.fn(() => true) },
-                createObjectStore: vi.fn(),
-                transaction: vi.fn(() => fakeTx),
-                close: vi.fn(),
-            };
-            const fakeRequest = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null };
-            global.indexedDB = {
-                open: vi.fn(() => {
-                    Promise.resolve().then(() => {
-                        fakeRequest.onupgradeneeded?.();
-                        fakeRequest.onsuccess?.();
-                    });
-                    return fakeRequest;
-                }),
-            };
-        }
-
         it('cleans URL and returns when no file found in IndexedDB', async () => {
-            setupFakeIDB(undefined);
+            makeFakeIndexedDB();
 
             const params = new URLSearchParams('pendingImport=1');
             await projectManager._processPendingImport(params);
@@ -3391,21 +3339,50 @@ describe('ProjectManager', () => {
         });
 
         it('imports file and cleans URL on success', async () => {
-            setupFakeIDB({ name: 'test.elp', bytes: new ArrayBuffer(8) });
+            const store = makeFakeIndexedDB({ getResult: { name: 'test.elp', bytes: new ArrayBuffer(8) } });
+            projectManager.importFromElpxViaYjs.mockImplementation(async () => {
+                expect(store.delete).not.toHaveBeenCalled();
+            });
 
             const params = new URLSearchParams('pendingImport=1');
             await projectManager._processPendingImport(params);
 
             expect(projectManager.importFromElpxViaYjs).toHaveBeenCalledTimes(1);
+            expect(store.delete).toHaveBeenCalledWith('pending-import');
+            expect(window.history.replaceState).toHaveBeenCalled();
+        });
+
+        it('only removes the file selected by this tab, including on cancellation', async () => {
+            const store = makeFakeIndexedDB({ getResult: { name: 'test.elpx', bytes: new ArrayBuffer(4) } });
+            sessionStorage.setItem('exe-pending-import', '1');
+            sessionStorage.setItem('exe-pending-import-id', 'first');
+            projectManager.importFromElpxViaYjs.mockImplementation(async () => {
+                sessionStorage.setItem('exe-pending-import-id', 'next');
+                return false;
+            });
+            await projectManager._processPendingImport(new URLSearchParams());
+            expect(store.get).toHaveBeenCalledWith('first');
+            expect(store.delete).toHaveBeenCalledExactlyOnceWith('first');
+            expect(sessionStorage.getItem('exe-pending-import-id')).toBe('next');
+            expect(sessionStorage.getItem('exe-pending-import')).toBeNull();
+        });
+
+        it('does not turn completed imports into failures when cleanup fails', async () => {
+            const store = makeFakeIndexedDB({ getResult: { name: 'test.elpx', bytes: new ArrayBuffer(4) } });
+            store.delete.mockImplementation(() => { throw new Error('delete failed'); });
+            await projectManager._processPendingImport(new URLSearchParams('pendingImport=1'));
+            expect(store.delete).toHaveBeenCalledOnce();
             expect(window.history.replaceState).toHaveBeenCalled();
         });
 
         it('hides progress on import error (finally block)', async () => {
             projectManager.importFromElpxViaYjs = vi.fn().mockRejectedValue(new Error('import fail'));
-            setupFakeIDB({ name: 'fail.elp', bytes: new ArrayBuffer(4) });
+            const store = makeFakeIndexedDB({ getResult: { name: 'fail.elp', bytes: new ArrayBuffer(4) } });
 
             const params = new URLSearchParams('pendingImport=1');
             await expect(projectManager._processPendingImport(params)).rejects.toThrow('import fail');
+            expect(store.delete).toHaveBeenCalledWith('pending-import');
+            expect(window.history.replaceState).toHaveBeenCalled();
         });
     });
 
@@ -3470,6 +3447,7 @@ describe('ProjectManager', () => {
 
     describe('transitionToProject', () => {
         let originalFetch;
+        let store;
 
         beforeEach(() => {
             originalFetch = global.fetch;
@@ -3494,33 +3472,14 @@ describe('ProjectManager', () => {
                 writable: true,
             });
 
-            // IndexedDB mock for 'import' action
-            const fakeStore = { put: vi.fn() };
-            const fakeTx = { objectStore: vi.fn(() => fakeStore), oncomplete: null, onerror: null };
-            const fakeDb = {
-                objectStoreNames: { contains: vi.fn(() => true) },
-                createObjectStore: vi.fn(),
-                transaction: vi.fn(() => {
-                    Promise.resolve().then(() => fakeTx.oncomplete?.());
-                    return fakeTx;
-                }),
-                close: vi.fn(),
-            };
-            const fakeRequest = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null };
-            global.indexedDB = {
-                open: vi.fn(() => {
-                    Promise.resolve().then(() => {
-                        fakeRequest.onupgradeneeded?.();
-                        fakeRequest.onsuccess?.();
-                    });
-                    return fakeRequest;
-                }),
-            };
+            store = makeFakeIndexedDB();
         });
 
         afterEach(() => {
             global.fetch = originalFetch;
-            delete global.indexedDB;
+            sessionStorage.removeItem('exe-pending-import-id');
+            sessionStorage.removeItem('exe-pending-import');
+            vi.unstubAllGlobals();
         });
 
         it('new action: creates project and redirects', async () => {
@@ -3548,6 +3507,9 @@ describe('ProjectManager', () => {
                 expect.objectContaining({ method: 'POST' }),
             );
             expect(window.location.href).toBe('/workarea?project=new-uuid-123&new=1&pendingImport=1');
+            const key = sessionStorage.getItem('exe-pending-import-id');
+            expect(key).toBeTruthy();
+            expect(store.put).toHaveBeenCalledWith(expect.objectContaining({ name: file.name }), key);
         });
 
         it('saves current project when skipSave is false and has unsaved changes', async () => {
@@ -3596,6 +3558,8 @@ describe('ProjectManager', () => {
             await expect(
                 projectManager.transitionToProject({ action: 'import', file }),
             ).rejects.toThrow('Failed to create project: 403');
+            expect(store.delete).toHaveBeenCalledWith(store.put.mock.calls[0][1]);
+            expect(sessionStorage.getItem('exe-pending-import-id')).toBeNull();
         });
 
         it('uses basePath from config', async () => {
@@ -3634,6 +3598,7 @@ describe('ProjectManager', () => {
 
                 expect(global.fetch).not.toHaveBeenCalled();
                 expect(sessionStorage.getItem('exe-pending-import')).toBe('1');
+                expect(sessionStorage.getItem('exe-pending-import-id')).toBe(store.put.mock.calls[0][1]);
                 expect(window.location.reload).toHaveBeenCalled();
             });
 

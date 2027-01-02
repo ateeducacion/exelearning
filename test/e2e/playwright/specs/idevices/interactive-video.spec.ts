@@ -7,6 +7,8 @@ import {
     expandIdeviceCategory,
     getPreviewFrame,
 } from '../../helpers/workarea-helpers';
+import { routeViewerBuild } from '../../helpers/opaque-reader';
+import { apart, installProvider, report, scriptedPlayerFrame } from '../../helpers/scripted-video-provider';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page, FrameLocator } from '@playwright/test';
 
@@ -32,6 +34,9 @@ const TEST_DATA = {
     questionAnswers: ['3', '4', '5', '6'],
     correctAnswer: 1, // Index of correct answer (0-based) = "4"
 };
+
+/** The editor page's player over the content of the preview. */
+const PREVIEW_PLAYER = '#previewsidenav .preview-panel-body .exe-media-inline';
 
 /**
  * Helper to select a page in the navigation tree (required before adding iDevices)
@@ -277,7 +282,13 @@ async function openVideoEditor(page: Page): Promise<FrameLocator> {
 /**
  * Helper to create a cover (frontpage) in the editor
  */
-async function createCover(page: Page, editorIframe: FrameLocator, title: string, intro: string): Promise<void> {
+async function createCover(
+    page: Page,
+    editorIframe: FrameLocator,
+    title: string,
+    intro: string,
+    poster = false,
+): Promise<void> {
     // Wait for the frontpage link to be ready and visible
     const coverLink = editorIframe.locator('#frontpage-link');
     await coverLink.waitFor({ state: 'visible', timeout: 10000 });
@@ -333,6 +344,17 @@ async function createCover(page: Page, editorIframe: FrameLocator, title: string
 
     // Give TinyMCE time to process the input
     await tinyMceBody.page().waitForTimeout(500);
+
+    if (poster) {
+        await editorIframe.locator('#frontpage-type-2').check();
+        const body = editorIframe.frameLocator('#frontpage-content-alt_ifr').locator('body');
+        await body.evaluate(el => {
+            const img = document.createElement('img');
+            img.alt = 'Video cover';
+            img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+            el.replaceChildren(img);
+        });
+    }
 
     // Submit the cover form
     const submitBtn = editorIframe.locator('#frontpage-submit');
@@ -704,9 +726,9 @@ test.describe('Interactive Video iDevice', () => {
             await addInteractiveVideoIdeviceFromPanel(page);
             await uploadVideoFile(page, TEST_DATA.videoFixture);
 
-            // Open editor and create cover with a slide
+            // Open editor and create an image cover with a slide
             const editorIframe = await openVideoEditor(page);
-            await createCover(page, editorIframe, TEST_DATA.coverTitle, TEST_DATA.coverIntro);
+            await createCover(page, editorIframe, TEST_DATA.coverTitle, TEST_DATA.coverIntro, true);
             await createTextSlide(editorIframe, TEST_DATA.textSlideContent);
             await saveAndCloseEditor(page, editorIframe);
 
@@ -729,6 +751,9 @@ test.describe('Interactive Video iDevice', () => {
             // Verify the interactive video container is visible in preview
             const videoContainer = previewIframe.locator('.exe-interactive-video').first();
             await expect(videoContainer).toBeAttached({ timeout: 10000 });
+            const poster = previewIframe.locator('#exe-interactive-video-poster-img');
+            await expect(poster).toBeVisible();
+            await expect(poster).toHaveJSProperty('naturalWidth', 1);
         });
     });
 
@@ -799,6 +824,7 @@ test.describe('Interactive Video iDevice', () => {
             createProject,
         }) => {
             await fakeYouTubeApi(page);
+            await routeViewerBuild(page);
             const uuid = await createProject(page, `YouTube timer ${view}`);
             await gotoWorkarea(page, uuid);
             await waitForAppReady(page);
@@ -813,34 +839,67 @@ test.describe('Interactive Video iDevice', () => {
             await page.locator(`.nav-element-text[data-node-id="${pageId}"]`).click();
             await page.locator('#start-link').waitFor({ state: 'visible' });
             if (view === 'preview') {
+                await installProvider(page);
                 await page.click('#head-bottom-preview');
             }
             const root = view === 'preview' ? getPreviewFrame(page) : page;
             await root.locator('#start-link').waitFor({ state: 'visible', timeout: 30000 });
             const body = root.locator('body');
             await expect
-                .poll(() => body.evaluate(() => typeof (window as any).$interactivevideo?.player?.emitState))
+                .poll(() => body.evaluate(() => typeof (window as any).$interactivevideo?.player?.getCurrentTime))
                 .toBe('function');
-            await page.clock.install();
+            if (view === 'preview') {
+                await body.evaluate(() => {
+                    const player = (window as any).$interactivevideo.player;
+                    const read = player.getCurrentTime;
+                    player.reads = 0;
+                    player.getCurrentTime = () => {
+                        player.reads++;
+                        return read();
+                    };
+                });
+            }
+            const now = new Date();
+            await page.clock.install({ time: now });
+            await page.clock.pauseAt(new Date(now.getTime() + 1000));
             await root.locator('#start-link').click();
-            await body.evaluate(() => {
-                const player = (window as any).$interactivevideo.player;
-                for (const state of [2, 3, 1, 2, 1]) player.emitState(state);
-            });
+            // In the preview the editor page plays the video, in its player over the content.
+            const provider = view === 'preview' ? await scriptedPlayerFrame(page, `${PREVIEW_PLAYER} iframe`) : null;
+            if (provider) {
+                for (const playerState of [2, 3, 1, 2, 1])
+                    await report(provider, { playerState, currentTime: 4, duration: 60 });
+                await expect
+                    .poll(() => body.evaluate(() => (window as any).$interactivevideo.youtubeCounter))
+                    .not.toBeNull();
+            } else {
+                await body.evaluate(() => {
+                    const player = (window as any).$interactivevideo.player;
+                    for (const state of [2, 3, 1, 2, 1]) player.emitState(state);
+                });
+            }
             await page.clock.runFor(500);
             expect(await body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(1);
-            await body.evaluate(() => {
-                (window as any).$interactivevideo.player.position = 5;
-            });
+            if (provider) {
+                // The player is the iDevice's own video area, and nothing plays beside the preview.
+                await expect
+                    .poll(() => apart(page.locator(PREVIEW_PLAYER), root.locator('.exe-interactive-video #player')))
+                    .toBeLessThan(1.5);
+                await expect(page.locator('#previewsidenav .preview-media-panel iframe')).toHaveCount(0);
+                await report(provider, { currentTime: 5, duration: 60 });
+                await expect.poll(() => body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(1);
+            } else {
+                await body.evaluate(() => {
+                    (window as any).$interactivevideo.player.position = 5;
+                });
+            }
             await page.clock.runFor(500);
             await expect(root.locator('#activity-slide .question')).toBeVisible();
             await expect(root.locator('#activity-slide .question')).toContainText('1+1');
             expect(await body.evaluate(() => (window as any).$interactivevideo.player.reads)).toBe(2);
-            await body.evaluate(() => {
-                const runtime = (window as any).$interactivevideo;
-                runtime.observersDisconnect();
-                runtime.player.emitState(1); // An event queued before cleanup must not restart polling.
-            });
+            await body.evaluate(() => (window as any).$interactivevideo.observersDisconnect());
+            // A late playing event must not restart polling after cleanup.
+            if (provider) await report(provider, { playerState: 1 });
+            else await body.evaluate(() => (window as any).$interactivevideo.player.emitState(1));
             await page.clock.runFor(1000);
             expect(
                 await body.evaluate(() => ({

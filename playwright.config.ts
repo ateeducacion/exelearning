@@ -75,8 +75,8 @@ const dynamicWebServer = process.env.E2E_BASE_URL
 
 // Static server config (port 3002)
 const staticWebServer = {
-    // Keep nested index.html URLs intact so iframe-relative scripts resolve as on nginx.
-    command: 'bun x serve dist/static -p 3002 --no-request-logging -c ../../test/e2e/playwright/serve.json',
+    // Keep nested index.html URLs intact for iframe-relative scripts and avoid open ETag streams on 304s.
+    command: 'bun x serve dist/static -p 3002 --no-request-logging --no-etag -c ../../test/e2e/playwright/serve.json',
     url: 'http://localhost:3002',
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000, // 2 minutes to start

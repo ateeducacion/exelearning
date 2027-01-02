@@ -1,3 +1,5 @@
+import { isThemeImportBlocked } from '../../../themes/themeList.js';
+
 // Use global AppLogger for debug-controlled logging
 const Logger = window.AppLogger || console;
 
@@ -48,15 +50,7 @@ export default class NavbarFile {
      * @private
      */
     _isImportBlocked() {
-        const override = window.eXeLearning?.config?.themeRegistryOverride;
-        if (override && override.blockImportInstall) {
-            return true;
-        }
-        const userStyles = window.eXeLearning?.config?.userStyles;
-        const isOffline = window.eXeLearning?.config?.isOfflineInstallation;
-        // userStyles can be 0/1 or true/false; coerce carefully.
-        const userStylesEnabled = userStyles === 1 || userStyles === true;
-        return !isOffline && !userStylesEnabled && userStyles !== undefined;
+        return isThemeImportBlocked();
     }
 
     /**
@@ -797,6 +791,7 @@ export default class NavbarFile {
      * @param {ArrayBuffer} arrayBuffer - ZIP file content
      */
     async uploadThemeToIndexedDB(fileName, arrayBuffer) {
+        if (this._isImportBlocked()) return;
         try {
             // Parse ZIP with fflate
             const fflate = window.fflate;

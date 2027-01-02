@@ -19,6 +19,7 @@
  * started. The desktop app instead hands a copy of the preview as it stands to its main process,
  * which prints it and says whether printing failed or was cancelled.
  */
+import { createPreviewContentPolicy } from '../../../../utils/previewContentPolicy.js';
 import PrintOptionsPanel, { PRINT_TEACHER_ONLY_FIELD, PRINT_UNFOLD_BLOCKS_FIELD } from './printOptionsPanel.js';
 import { printPreviewSnapshot } from './printPreviewSnapshot.js';
 
@@ -754,7 +755,10 @@ export default class ModalPrintPreview {
         return generatePrintPreviewFn(
             yjsBridge.documentManager,
             yjsBridge.resourceFetcher || null,
-            this.buildPreviewOptions(),
+            {
+                ...this.buildPreviewOptions(),
+                previewContentPolicy: createPreviewContentPolicy(),
+            },
             yjsBridge.assetManager || null
         );
     }
@@ -778,36 +782,9 @@ export default class ModalPrintPreview {
 
         return {
             ...paths,
-            ...this.getThemeOptions(paths.baseUrl),
             ...this.getPrintOptions(),
             ...this.getActivityOptions(),
         };
-    }
-
-    /**
-     * Where the preview should take the style the editor shows from, so it loads the same one.
-     *
-     * Without this the exporter looks for the style among the base ones, which misses a style an
-     * administrator installed: its stylesheet, its script and its icons are served from
-     * elsewhere. The URL is made absolute because the preview is a blob: document, against which
-     * no other kind resolves. A style the user imported is not served from anywhere: the exporter
-     * is asked to take it from its own files instead.
-     *
-     * @param {string} baseUrl - What the style's path is resolved against
-     * @returns {{themeUrl?: string, themeFromFiles?: boolean}} An options fragment, empty when
-     *     there is no style to point at
-     */
-    getThemeOptions(baseUrl) {
-        const theme = window.eXeLearning?.app?.themes?.selected;
-        const path = theme?.path;
-        if (!path) return {};
-        if (theme.isUserTheme || path.startsWith('user-theme://')) return { themeFromFiles: true };
-
-        try {
-            return { themeUrl: new URL(path, baseUrl).href };
-        } catch {
-            return {};
-        }
     }
 
     /**
@@ -826,6 +803,13 @@ export default class ModalPrintPreview {
         if (!result.success || !result.html) {
             result.dispose?.();
             throw new Error(result.error || _('Failed to generate preview'));
+        }
+
+        // Only the document preview runs author content through the preview policy; the worksheet
+        // sanitizes it itself and carries no report, which would otherwise hide the panel's shield.
+        if (this.mode !== PREVIEW_MODE_IDEVICES) {
+            const previewPanel = eXeLearning.app.interface?.previewButton?.getPanel?.();
+            previewPanel?._updateActiveContentIndicator?.(result.activeContentReport);
         }
 
         // Resolve asset URLs if available

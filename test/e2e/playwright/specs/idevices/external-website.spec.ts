@@ -204,25 +204,17 @@ async function saveExternalWebsiteIdevice(page: Page): Promise<void> {
 /**
  * Helper to verify iframe in preview
  */
-async function verifyIframeInPreview(
+async function verifyWebsiteInPreview(
     iframe: FrameLocator,
     expectedUrl: string,
     expectedHeight?: number,
 ): Promise<void> {
-    // Wait for the iframe container
-    await iframe.locator('#iframeWebsiteIdevice').first().waitFor({ state: 'visible', timeout: 10000 });
-
-    // Check the iframe src
-    const embeddedIframe = iframe.locator('#iframeWebsiteIdevice iframe').first();
-    await expect(embeddedIframe).toBeVisible({ timeout: 10000 });
-
-    const src = await embeddedIframe.getAttribute('src');
-    expect(src).toBe(expectedUrl);
-
-    if (expectedHeight) {
-        const height = await embeddedIframe.getAttribute('height');
-        expect(height).toBe(String(expectedHeight));
-    }
+    const slot = iframe.locator('#iframeWebsiteIdevice [data-exe-embed-facade]').first();
+    await expect(slot).toBeVisible({ timeout: 10000 });
+    await expect(slot.locator('a')).toHaveAttribute('href', new URL(expectedUrl).href);
+    await expect(slot.locator('a')).toHaveAttribute('rel', /noopener/);
+    await expect(iframe.locator('#iframeWebsiteIdevice iframe')).toHaveCount(0);
+    if (expectedHeight) await expect(slot).toHaveCSS('height', expectedHeight + 'px');
 }
 
 test.describe('External Website iDevice', () => {
@@ -477,7 +469,28 @@ test.describe('External Website iDevice', () => {
     });
 
     test.describe('Preview Panel', () => {
-        test('should display iframe correctly in preview', async ({ authenticatedPage, createProject }) => {
+        test('the isolated viewer keeps the slot and the external link without granting host privileges', async ({
+            authenticatedPage: page,
+            createProject,
+        }) => {
+            await page.route('https://example.com/**', route => route.fulfill({ body: 'Example' }));
+            await gotoWorkarea(page, await createProject(page, 'External website in the isolated preview'));
+            await addExternalWebsiteIdeviceFromPanel(page);
+            await setWebsiteUrl(page, TEST_DATA.validUrl);
+            await setFrameHeight(page, 'large');
+            await saveExternalWebsiteIdevice(page);
+            await page.click('#head-bottom-preview');
+            const preview = page.frameLocator('#preview-iframe');
+            const slot = preview.locator('#iframeWebsiteIdevice [data-exe-embed-facade]');
+            await expect(slot).toBeVisible({ timeout: 15000 });
+            await expect(slot).toHaveCSS('height', '500px');
+            await expect(slot.locator('a')).toHaveAttribute('href', 'https://example.com/');
+            await expect(slot.locator('a')).toHaveAttribute('rel', /noopener/);
+            await slot.locator('button').click();
+            await expect(page.locator('#previewsidenav .exe-media-inline iframe')).toHaveCount(0);
+        });
+
+        test('preserves the external website link after saving', async ({ authenticatedPage, createProject }) => {
             const page = authenticatedPage;
             const workarea = new WorkareaPage(page);
 
@@ -503,10 +516,10 @@ test.describe('External Website iDevice', () => {
             await iframe.locator('article').waitFor({ state: 'attached', timeout: 10000 });
 
             // Verify the iframe container is visible in preview
-            await verifyIframeInPreview(iframe, TEST_DATA.validUrl);
+            await verifyWebsiteInPreview(iframe, TEST_DATA.validUrl);
         });
 
-        test('should display iframe with correct height in preview', async ({ authenticatedPage, createProject }) => {
+        test('preserves the external website height after saving', async ({ authenticatedPage, createProject }) => {
             const page = authenticatedPage;
             const workarea = new WorkareaPage(page);
 
@@ -532,8 +545,8 @@ test.describe('External Website iDevice', () => {
             const iframe = page.frameLocator('#preview-iframe');
             await iframe.locator('article').waitFor({ state: 'attached', timeout: 10000 });
 
-            // Verify the iframe has correct height (500px for large)
-            await verifyIframeInPreview(iframe, TEST_DATA.validUrl, 500);
+            // The exported slot keeps the chosen height.
+            await verifyWebsiteInPreview(iframe, TEST_DATA.validUrl, 500);
         });
     });
 

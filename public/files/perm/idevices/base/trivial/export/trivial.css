@@ -1444,6 +1444,8 @@ div:fullscreen .trivial-GameQuestion {
     height: 100vh;
     left: 0;
     max-width: 100vw;
+    /* On a wide, short screen the answers are laid out below the bottom edge. */
+    overflow-y: auto;
     position: absolute;
     width: 100vw;
 }

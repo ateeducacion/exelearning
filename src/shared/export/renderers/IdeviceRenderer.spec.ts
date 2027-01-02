@@ -1285,6 +1285,16 @@ describe('IdeviceRenderer', () => {
             expect(html).not.toMatch(/theme\/icons\/activity["']/);
         });
 
+        it('uses the neutral icon only in the filtered preview of a missing custom icon', () => {
+            const block = { id: 'b', name: 'Test', order: 0, components: [], iconName: 'custom' };
+            const files = new Map([['icons/info.png', new Uint8Array(0)]]);
+            const options = { basePath: '', includeDataAttributes: true };
+            renderer.setThemeIconFiles(files, true);
+            expect(renderer.renderBlock(block, options)).toContain('theme/icons/info.png');
+            renderer.setThemeIconFiles(files);
+            expect(renderer.renderBlock(block, options)).toContain('theme/icons/custom.png');
+        });
+
         it('should resolve a stored icon name the style has since renamed', () => {
             // `objetives` is what neo shipped from v4.0.0 to v4.0.3, so projects saved then
             // store that name. Without the rename table the export emits

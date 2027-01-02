@@ -37,10 +37,12 @@ var $fileattachment = {
         const node = document.getElementById(data.ideviceId);
         if (!node) return;
 
+        const links = node.querySelectorAll('a.fileAttachment-link[href^="asset://"]');
+        if (!links.length) return;
+
         const assetManager = $fileattachment.getAssetManager();
         if (!assetManager) return;
 
-        const links = node.querySelectorAll('a.fileAttachment-link[href^="asset://"]');
         links.forEach((link) => {
             const assetUrl = link.getAttribute('href');
             $fileattachment.resolveAssetHref(assetManager, link, assetUrl);
@@ -79,23 +81,19 @@ var $fileattachment = {
     },
 
     /**
-     * Locate the live AssetManager, reaching into parent/top frames because export
-     * JS runs inside the preview iframe.
+     * The editor and same-origin legacy previews can resolve live asset references.
      *
      * @returns {Object|null}
      */
     getAssetManager: function () {
-        const windows = [];
-        try {
-            if (typeof window !== 'undefined') windows.push(window);
-            if (typeof window !== 'undefined' && window.parent && window.parent !== window) windows.push(window.parent);
-            if (typeof window !== 'undefined' && window.top && window.top !== window) windows.push(window.top);
-        } catch (e) {
-            // Cross-origin frame access can throw; ignore and use what we have.
-        }
-        for (const w of windows) {
-            const manager = w && w.eXeLearning && w.eXeLearning.app && w.eXeLearning.app.project && w.eXeLearning.app.project._yjsBridge && w.eXeLearning.app.project._yjsBridge.assetManager;
-            if (manager) return manager;
+        if (typeof window === 'undefined') return null;
+        for (const host of new Set([window, window.parent, window.top])) {
+            try {
+                const manager = host?.eXeLearning?.app?.project?._yjsBridge?.assetManager;
+                if (manager) return manager;
+            } catch (error) {
+                if (error.name !== 'SecurityError') throw error;
+            }
         }
         return null;
     },

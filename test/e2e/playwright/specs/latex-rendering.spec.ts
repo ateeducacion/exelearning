@@ -1028,54 +1028,18 @@ test.describe('LaTeX Rendering', () => {
             // Enable addMathJax option via the Project Properties UI toggle
             await enableMathJaxViaUI(page);
 
-            // Open Preview and wait for content
-            await waitForPreviewContent(page);
-
-            // Check for MathJax script in preview
-            const mathJaxCheck = await page.evaluate(async () => {
-                const checkMathJax = () => {
-                    const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                    if (!previewIframe?.contentDocument?.body) return null;
-
-                    const doc = previewIframe.contentDocument;
-                    const body = doc.body;
-                    const scripts = doc.querySelectorAll('script[src*="tex-mml-svg"], script[src*="exe_math"]');
-                    const hasContent = body.textContent && body.textContent.length > 50;
-                    const isErrorPage = body.textContent?.includes('Preview Error');
-
-                    if (isErrorPage) return { error: 'Preview Error', hasMathJaxScript: false };
-                    if (!hasContent) return null;
-
-                    return {
-                        hasMathJaxScript: scripts.length > 0,
-                        scriptCount: scripts.length,
-                        scriptSrcs: Array.from(scripts).map(s => s.getAttribute('src')),
-                    };
-                };
-
-                for (let i = 0; i < 30; i++) {
-                    const result = checkMathJax();
-                    if (result) return result;
-                    await new Promise(r => setTimeout(r, 500));
-                }
-                return { error: 'Timeout', hasMathJaxScript: false };
-            });
-
-            // Note: Firefox has Service Worker registration issues, skip if preview failed
-            if (mathJaxCheck.error) {
-                test.skip();
-                return;
-            }
-
-            // Assert: MathJax script should be included
-            expect(mathJaxCheck.hasMathJaxScript).toBe(true);
-            // Assert: Script should be tex-mml-svg or exe_math
-            expect(
-                mathJaxCheck.scriptSrcs?.some(src => src?.includes('tex-mml-svg') || src?.includes('exe_math')),
-            ).toBe(true);
+            await page.locator('#head-bottom-preview').click();
+            const root = getPreviewFrame(page).locator('html');
+            await getPreviewFrame(page).locator('main').first().waitFor({ state: 'attached', timeout: 15000 });
+            const hasMathJax = await root.evaluate(() =>
+                Array.from(document.scripts).some(script =>
+                    /exe_math\/tex-mml-svg\.js/.test(script.src || script.text.slice(0, 180)),
+                ),
+            );
+            expect(hasMathJax).toBe(true);
         });
 
-        test('should configure MathJax with typeset:false for preview when enabled via UI', async ({
+        test('uses the installed MathJax font ranges when enabled via UI', async ({
             authenticatedPage,
             createProject,
         }) => {
@@ -1090,54 +1054,17 @@ test.describe('LaTeX Rendering', () => {
             await enableMathJaxViaUI(page);
 
             // Open Preview and wait for content
-            await waitForPreviewContent(page);
-
-            // Check for MathJax config in preview
-            const mathJaxConfigCheck = await page.evaluate(async () => {
-                const checkConfig = () => {
-                    const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                    if (!previewIframe?.contentDocument?.body) return null;
-
-                    const doc = previewIframe.contentDocument;
-                    const body = doc.body;
-                    const html = doc.documentElement.innerHTML;
-                    const hasContent = body.textContent && body.textContent.length > 50;
-                    const isErrorPage = body.textContent?.includes('Preview Error');
-
-                    if (isErrorPage) return { error: 'Preview Error', hasMathJaxConfig: false };
-                    if (!hasContent) return null;
-
-                    // Check for MathJax configuration and script
-                    const hasConfig =
-                        html.includes('typeset: false') || html.includes('typeset:false') || html.includes('MathJax');
-                    const hasMathJaxScript =
-                        doc.querySelectorAll('script[src*="tex-mml-svg"], script[src*="exe_math"]').length > 0;
-
-                    return {
-                        hasMathJaxConfig: hasConfig || hasMathJaxScript,
-                        hasTypesetFalse: html.includes('typeset: false') || html.includes('typeset:false'),
-                        hasMathJaxScript,
-                    };
-                };
-
-                for (let i = 0; i < 30; i++) {
-                    const result = checkConfig();
-                    if (result) return result;
-                    await new Promise(r => setTimeout(r, 500));
-                }
-                return { error: 'Timeout', hasMathJaxConfig: false };
-            });
-
-            // Note: Firefox has Service Worker registration issues, skip if preview failed
-            if (mathJaxConfigCheck.error) {
-                test.skip();
-                return;
-            }
-
-            // Assert: MathJax configuration should be present
-            expect(mathJaxConfigCheck.hasMathJaxConfig).toBe(true);
-            // Assert: MathJax script should be included
-            expect(mathJaxConfigCheck.hasMathJaxScript).toBe(true);
+            await page.locator('#head-bottom-preview').click();
+            const root = getPreviewFrame(page).locator('html');
+            await getPreviewFrame(page).locator('main').first().waitFor({ state: 'attached', timeout: 15000 });
+            await expect
+                .poll(() => root.evaluate(() => (window as any).MathJax?.config?.loader?.paths?.mathjax), {
+                    timeout: 15000,
+                })
+                .toContain(new URL(page.url()).origin);
+            expect(await root.evaluate(() => (window as any).MathJax.config.loader.paths.fonts)).toBe(
+                '[mathjax]/fonts',
+            );
         });
 
         // Test MathJax runtime rendering with dynamically created LaTeX content
@@ -1203,13 +1130,10 @@ test.describe('LaTeX Rendering', () => {
                 { timeout: 15000 },
             );
 
-            // Open Preview and wait for content using helper
-            // Open Preview and wait for content
             await waitForPreviewContent(page);
             const iframe = getPreviewFrame(page);
-
-            // Additional wait for MathJax to process at runtime
-            await page.waitForTimeout(500);
+            // MathJax loads additional glyph ranges before it finishes both formulas.
+            await expect(iframe.locator('mjx-assistive-mml math').nth(1)).toBeAttached({ timeout: 15000 });
 
             // When addMathJax is enabled, MathJax should render the content at runtime
             const mathRendered = await iframe.locator('body').evaluate(body => {

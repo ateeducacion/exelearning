@@ -694,7 +694,10 @@ export class ElpxImporter {
         // Wrap all Yjs operations in a single transaction
         this.logger.log('[ElpxImporter] Starting Yjs transaction...');
         try {
-            this.ydoc.transact(() => {
+            this.ydoc.transact(transaction => {
+                // Content from a file: the editor revokes an isolated preview on it
+                // (shouldRevokeOnYdocUpdate in previewContentPolicy.js).
+                transaction.meta.set('exe-import', true);
                 this.logger.log('[ElpxImporter] Inside transaction');
 
                 // Clear existing structure only if requested
@@ -812,7 +815,8 @@ export class ElpxImporter {
         // Wrap all Yjs operations in a single transaction
         this.logger.log('[ElpxImporter] Starting Yjs transaction for legacy import...');
         try {
-            this.ydoc.transact(() => {
+            this.ydoc.transact(transaction => {
+                transaction.meta.set('exe-import', true);
                 this.logger.log('[ElpxImporter] Inside legacy transaction');
 
                 // Clear existing structure only if requested

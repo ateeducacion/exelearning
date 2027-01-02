@@ -11,7 +11,7 @@
  */
 
 /* eslint-disable no-undef */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -171,11 +171,16 @@ describe('3dmol iDevice export', () => {
 
     describe('loading the game again', () => {
         beforeEach(() => {
+            vi.useFakeTimers();
             Object.assign($exeDevices.iDevice.gamification, {
                 observers: { observeResize: vi.fn() },
                 math: { updateLatex: vi.fn() },
-                report: { showPassScoreNotice: vi.fn() },
+                report: { showPassScoreNotice: vi.fn(), updateEvaluationIcon: vi.fn() },
             });
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
         });
 
         it('keeps the viewer of a running activity so its controls still reach it', () => {
@@ -191,6 +196,10 @@ describe('3dmol iDevice export', () => {
 
             expect(dmol.viewers[0]).toBe(viewer);
             expect(viewer.zoom).toHaveBeenCalledWith(1.25);
+            vi.runOnlyPendingTimers();
+            expect($exeDevices.iDevice.gamification.report.updateEvaluationIcon).toHaveBeenCalledWith(
+                dmol.options[0], dmol.isInExe,
+            );
         });
 
         it('disposes the old viewer of an activity that is rebuilt', () => {

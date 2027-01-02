@@ -7,9 +7,16 @@
  * page, and bridges what that runtime writes to its own endpoint instead of to an LMS
  * API object. Everything the plugin then records — attempt rows, grade items, the
  * gradebook — is read back through the CLI helpers, never inferred from the browser.
+ *
+ * The plugin has two viewers and this adapter drives both. The released one serves the
+ * package in Moodle's own origin and keeps one `window.API` on the Moodle page. The opaque
+ * one sandboxes the frame without `allow-same-origin`, builds a `window.API` inside every
+ * package page and has the Moodle page make the tracking request. So the content is
+ * reached from the frame ELEMENT through Playwright, never by its address and never
+ * through the Moodle page's DOM, and the API is observed in the window that owns it.
  */
 import { execFileSync } from 'child_process';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Frame, type Page, type Response } from '@playwright/test';
 
 import { createIdeviceDriver } from './idevice-drivers';
 import type { HostActivity, HostSco, LmsHost } from './lms-host';
@@ -120,6 +127,40 @@ export function readExeState(cmid: number, username: string): ExeState {
 }
 
 /**
+ * The frame the package runs in, found from its element.
+ *
+ * @param page Page holding the activity.
+ * @returns The frame; it stays the same object while the package moves between its pages.
+ */
+export async function packageFrame(page: Page): Promise<Frame> {
+    const element = await page.locator(`#${EXE_FRAME_ID}`).elementHandle();
+    const frame = await element?.contentFrame();
+    if (!frame) throw new Error('the plugin content frame is not present');
+    return frame;
+}
+
+/**
+ * Whether the page shows the package in an opaque origin, as its own sandbox says.
+ *
+ * @param page Page holding the activity.
+ * @returns True for the opaque viewer, false for the same-origin one.
+ */
+export async function isOpaqueViewer(page: Page): Promise<boolean> {
+    const sandbox = await page.locator(`#${EXE_FRAME_ID}`).getAttribute('sandbox');
+    return sandbox !== null && !sandbox.split(/\s+/).includes('allow-same-origin');
+}
+
+/**
+ * The window that owns the SCORM API the content talks to.
+ *
+ * @param page Page holding the activity.
+ * @returns The package frame in the opaque viewer, the Moodle page in the released one.
+ */
+async function apiOwner(page: Page): Promise<Frame> {
+    return (await isOpaqueViewer(page)) ? packageFrame(page) : page.mainFrame();
+}
+
+/**
  * Log in and open one activity, waiting until its content frame is live.
  *
  * @param page Playwright page to drive.
@@ -152,34 +193,41 @@ export async function openExeActivity(page: Page, cmid: number, username: string
  * its listeners twice.
  *
  * @param page Page whose content frame to inspect.
- * @returns Script counts, the runtime's own version, and how many times it initialised.
+ * @returns Script counts, the runtime's own version, the page's SCO entry if it kept one,
+ *          and which of the two windows holds a SCORM API.
  */
 export async function readRuntimeAuthority(page: Page): Promise<{
     wrapperTags: number;
     scoFunctionsTags: number;
+    bridgeTags: number;
     runtimeVersion: string | null;
     hasRegistry: boolean;
     bodyClass: string;
-    initialiseCalls: number;
+    bodyOnload: string | null;
+    apiOnMoodlePage: boolean;
+    apiInPackage: boolean;
 }> {
-    const frame = page.frames().find(f => f.url().includes('pluginfile.php'));
-    if (!frame) throw new Error('the plugin content frame is not present');
+    const hasApi = () => Boolean((window as unknown as { API?: unknown }).API);
+    const frame = await packageFrame(page);
+    const apiOnMoodlePage = await page.evaluate(hasApi);
+    const apiInPackage = await frame.evaluate(hasApi);
 
-    return frame.evaluate(() => {
+    const served = await frame.evaluate(() => {
         const scope = window as unknown as {
             exeScorm12?: { runtimeVersion?: string; activities?: unknown };
-            __exeInitialiseCalls?: number;
         };
         const srcs = [...document.querySelectorAll('script[src]')].map(node => node.getAttribute('src') ?? '');
         return {
             wrapperTags: srcs.filter(src => src.endsWith('SCORM_API_wrapper.js')).length,
             scoFunctionsTags: srcs.filter(src => src.endsWith('SCOFunctions.js')).length,
+            bridgeTags: srcs.filter(src => src.endsWith('exe_scorm_bridge.js')).length,
             runtimeVersion: scope.exeScorm12?.runtimeVersion ?? null,
             hasRegistry: scope.exeScorm12?.activities !== undefined,
             bodyClass: document.body.className,
-            initialiseCalls: scope.__exeInitialiseCalls ?? -1,
+            bodyOnload: document.body.getAttribute('onload'),
         };
     });
+    return { ...served, apiOnMoodlePage, apiInPackage };
 }
 
 /**
@@ -189,6 +237,11 @@ export async function readRuntimeAuthority(page: Page): Promise<{
  * the page initialises, and this replaces that property with an accessor that wraps
  * whatever is assigned. Without it there is no way to say "the runtime initialised once"
  * — which is the only thing that makes a duplicated script tag observable.
+ *
+ * Playwright runs the script in every frame and on every navigation, before any script of
+ * the document, so whichever window gets the API has the accessor in place. The count
+ * lives as long as that window: the whole visit on the Moodle page, and one package page in
+ * the opaque viewer, where each page of the package builds an API of its own.
  *
  * @param page Page that will host the activity.
  */
@@ -226,9 +279,9 @@ export async function countApiCalls(page: Page): Promise<void> {
  * @returns Call count.
  */
 export async function apiCallCount(page: Page, method: string): Promise<number> {
-    const calls = await page.evaluate(
-        () => ((window as unknown as { __exeApiCalls?: string[] }).__exeApiCalls ?? []) as string[],
-    );
+    const owner = await apiOwner(page);
+    const calls = await owner.evaluate(() => (window as unknown as { __exeApiCalls?: string[] }).__exeApiCalls);
+    if (!calls) throw new Error('countApiCalls() was not installed before the activity was opened');
     return calls.filter(name => name === method).length;
 }
 
@@ -242,11 +295,89 @@ export async function apiCallCount(page: Page, method: string): Promise<number> 
  * @param page Page holding the content frame.
  */
 export async function dispatchPageHide(page: Page): Promise<void> {
-    const frame = page.frames().find(f => f.url().includes('pluginfile.php'));
-    if (!frame) throw new Error('the plugin content frame is not present');
+    const frame = await packageFrame(page);
     await frame.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
     });
+}
+
+/** What the plugin answered to one tracking POST. */
+export interface TrackAck {
+    ok?: boolean;
+    noop?: boolean;
+    rawscore?: number;
+}
+
+/**
+ * Watch the tracking endpoint from now on.
+ *
+ * The request is made by the Moodle page in both viewers, so what the server answered is
+ * observable the same way in both, and it is the only evidence used here: that the content
+ * handed its data over proves nothing about it being saved.
+ *
+ * @param page Page that holds, or will hold, the activity.
+ * @returns `saved()` waits until the endpoint has answered the data the SCORM API holds at
+ *          that moment and returns every answer so far, in order; `stop()` ends the watch.
+ */
+function watchTracking(page: Page): { saved(): Promise<TrackAck[]>; stop(): void } {
+    const exchanges: Promise<{ suspendData?: string; ack: TrackAck }>[] = [];
+    const collect = (response: Response): void => {
+        const request = response.request();
+        if (request.method() !== 'POST' || !response.url().includes('/mod/exelearning/track.php')) return;
+        const sent = request.postDataJSON() as { cmi?: Record<string, string> } | null;
+        exchanges.push(
+            response.json().then(
+                ack => ({ suspendData: sent?.cmi?.['cmi.suspend_data'], ack: ack as TrackAck }),
+                // Not the endpoint's own answer, so it acknowledges nothing.
+                () => ({ ack: {} }),
+            ),
+        );
+    };
+    page.on('response', collect);
+
+    return {
+        async saved(): Promise<TrackAck[]> {
+            const owner = await apiOwner(page);
+            // The tracker waits 500 ms for more writes before it sends, so the first answer
+            // may be to older data. Every POST carries the whole buffer: the one that matters
+            // is the one with what the API holds now.
+            await expect
+                .poll(
+                    async () => {
+                        const held = await owner.evaluate(() => {
+                            const { API } = window as unknown as { API: { LMSGetValue(key: string): string } };
+                            return API.LMSGetValue('cmi.suspend_data');
+                        });
+                        return (await Promise.all(exchanges)).some(exchange => exchange.suspendData === held);
+                    },
+                    { message: 'track.php answered the data the SCORM API holds', timeout: 20000 },
+                )
+                .toBe(true);
+            return (await Promise.all(exchanges)).map(exchange => exchange.ack);
+        },
+        stop(): void {
+            page.off('response', collect);
+        },
+    };
+}
+
+/**
+ * Answer something in the content and wait for the plugin to answer for it.
+ *
+ * The watch starts BEFORE the action, so an answer that arrives quickly cannot be missed.
+ *
+ * @param page The page to watch.
+ * @param action What to do while watching; it must leave a score behind.
+ * @returns Every answer of the tracking endpoint, in order.
+ */
+export async function withTrackPost(page: Page, action: () => Promise<void>): Promise<TrackAck[]> {
+    const tracking = watchTracking(page);
+    try {
+        await action();
+        return await tracking.saved();
+    } finally {
+        tracking.stop();
+    }
 }
 
 /**
@@ -263,6 +394,7 @@ export async function dispatchPageHide(page: Page): Promise<void> {
  */
 export function createExeLearningHost(page: Page, cmid: number): LmsHost {
     const idevices = createIdeviceDriver(page, EXE_FRAME_ID);
+    const tracking = watchTracking(page);
     let base: string | null = null;
 
     return {
@@ -279,19 +411,15 @@ export function createExeLearningHost(page: Page, cmid: number): LmsHost {
 
         async openSco(_activity: HostActivity, sco?: HostSco): Promise<void> {
             const launch = sco?.launch ?? 'index.html';
-            const target = `${base}${launch}`;
-            const current = page.frames().find(frame => frame.url().includes('pluginfile.php'));
-            if (current?.url().endsWith(launch)) return;
-            await page.locator(`#${EXE_FRAME_ID}`).evaluate((frame, url) => {
-                (frame as HTMLIFrameElement).src = url as string;
-            }, target);
-            // Wait on Playwright's own view of the frame tree rather than on
-            // `contentWindow.location`, which is read from the host document and can be
-            // unreadable or stale exactly while the navigation everyone is waiting for is
-            // in flight.
-            await expect
-                .poll(() => page.frames().some(frame => frame.url().endsWith(launch)), { timeout: 30000 })
-                .toBe(true);
+            const frame = await packageFrame(page);
+            const isLaunch = (url: URL) => url.pathname.endsWith(`/${launch}`);
+            if (isLaunch(new URL(frame.url()))) return;
+            await page.locator(`#${EXE_FRAME_ID}`).evaluate((element, url) => {
+                (element as HTMLIFrameElement).src = url;
+            }, `${base}${launch}`);
+            // Playwright's own view of the frame, not `contentWindow.location`: the host
+            // page reads that stale or not at all while the navigation is in flight.
+            await frame.waitForURL(isLaunch);
         },
 
         async waitReady(): Promise<void> {
@@ -299,12 +427,9 @@ export function createExeLearningHost(page: Page, cmid: number): LmsHost {
         },
 
         async exitPlayer(): Promise<void> {
-            const frame = page.frames().find(candidate => candidate.url().includes('pluginfile.php'));
-            if (!frame) return;
-            await frame.evaluate(() => {
-                window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
-            });
-            await page.waitForLoadState('networkidle');
+            await dispatchPageHide(page);
+            // Every declared scenario answers something, so there is always a last save.
+            await tracking.saved();
         },
 
         async readParentCmi(): Promise<Record<string, string> | null> {

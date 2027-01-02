@@ -242,8 +242,6 @@ async function verifyFirstImageRendered(iframe: FrameLocator): Promise<void> {
     expect(beforeSrc).toBeTruthy();
     expect(afterSrc).toBeTruthy();
 
-    // With SW-based preview, assets are served via relative paths (content/resources/...)
-    // rather than blob URLs. Both approaches are valid for asset resolution.
     expect(beforeSrc).toMatch(/^(blob:|content\/resources\/)/);
     expect(afterSrc).toMatch(/^(blob:|content\/resources\/)/);
 }

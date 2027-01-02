@@ -102,6 +102,7 @@ interface YjsDocumentManagerLike {
  * Interface matching AssetManager from public/app/yjs/AssetManager.js
  */
 interface AssetManagerLike {
+    readBlob?(file: Blob): Promise<ArrayBuffer>;
     init(): Promise<void>;
     extractAssetsFromZip(zip: Record<string, Uint8Array>): Promise<Map<string, string>>;
     convertContextPathToAssetRefs(html: string, assetMap: Map<string, string>): string;
@@ -219,8 +220,8 @@ class BrowserElpxImporter {
 
         this.logger.log(`[BrowserElpxImporter] Importing ${file.name}...`);
 
-        // Read file as ArrayBuffer
-        const arrayBuffer = await file.arrayBuffer();
+        // Large URL imports can be backed by an in-memory File that WebKit cannot read in one call.
+        const arrayBuffer = await (this.assetManager?.readBlob?.(file) ?? file.arrayBuffer());
         const buffer = new Uint8Array(arrayBuffer);
 
         // Resolve and validate the runtime limits at this boundary.

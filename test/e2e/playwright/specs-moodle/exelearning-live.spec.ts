@@ -22,9 +22,12 @@ import {
     apiCallCount,
     countApiCalls,
     dispatchPageHide,
+    isOpaqueViewer,
     openExeActivity,
+    packageFrame,
     readExeState,
     readRuntimeAuthority,
+    withTrackPost,
     type ExeActivity,
 } from '../helpers/exelearning-host';
 
@@ -59,51 +62,17 @@ async function answerTrueOrFalseFully(page: import('@playwright/test').Page, ide
     await driver.checkTrueOrFalse(ideviceId);
 }
 
-/** One acknowledged tracking POST, as the plugin answered it. */
-interface TrackAck {
-    ok?: boolean;
-    noop?: boolean;
-    rawscore?: number;
-}
-
 /**
- * Run an action and collect every tracking POST the plugin answers.
+ * Wait until the package page has loaded and its SCORM session is open.
  *
- * Two things make this deterministic rather than timed. The waiter is armed BEFORE the
- * action, so a response that arrives quickly cannot be missed — the earlier version armed
- * it afterwards and raced. And what it waits for is the plugin's own acknowledgement,
- * parsed, rather than a fixed pause chosen to be longer than the tracker's 500 ms debounce.
+ * Everything that could open a session has had its turn by then: the runtime's bootstrap,
+ * and the entry a SCORM export runs from its own load event.
  *
- * @param page The page to watch.
- * @param action What to do while watching.
- * @returns Every acknowledgement body, in order.
+ * @param page The page holding the plugin's content frame.
  */
-async function withTrackPost(page: import('@playwright/test').Page, action: () => Promise<void>): Promise<TrackAck[]> {
-    const acks: TrackAck[] = [];
-    const isTrack = (response: import('@playwright/test').Response) =>
-        response.url().includes('/mod/exelearning/track.php') && response.request().method() === 'POST';
-
-    const collect = async (response: import('@playwright/test').Response) => {
-        if (!isTrack(response)) return;
-        try {
-            acks.push((await response.json()) as TrackAck);
-        } catch {
-            acks.push({});
-        }
-    };
-    page.on('response', collect);
-    // Armed first, awaited last: the response may land before `action` returns.
-    const firstAck = page.waitForResponse(isTrack, { timeout: 20000 });
-    try {
-        await action();
-        await firstAck;
-        // The tracker debounces by 500 ms, so a trailing commit can still be in flight.
-        // Wait for the traffic to go quiet instead of guessing how long that takes.
-        await page.waitForLoadState('networkidle');
-    } finally {
-        page.off('response', collect);
-    }
-    return acks;
+async function waitForSession(page: import('@playwright/test').Page): Promise<void> {
+    await createIdeviceDriver(page, EXE_FRAME_ID).waitForScormActive();
+    await (await packageFrame(page)).waitForLoadState('load');
 }
 
 /**
@@ -162,35 +131,42 @@ test.describe('mod_exelearning in a live Moodle', () => {
         // `exe-scorm` body class, so the runtime's page lifecycle never runs here.
         expect(authority.bodyClass).toContain('exe-export');
         expect(authority.bodyClass).not.toContain('exe-scorm');
+        // One API, in the window the viewer puts it in. The released viewer keeps it on the
+        // Moodle page; an opaque frame cannot reach that page, so there the package carries
+        // the bridge script, once, and the API is its own.
+        const opaque = await isOpaqueViewer(page);
+        expect(authority.apiOnMoodlePage).toBe(!opaque);
+        expect(authority.apiInPackage).toBe(opaque);
+        expect(authority.bridgeTags).toBe(opaque ? 1 : 0);
     });
 
     test('a SCORM export uploaded here also gets exactly one runtime', async ({ page }) => {
         // The plugin accepts a SCORM 1.2 export as its package: `content.xml` at the root
         // is the only thing it validates. That package references the two runtime files
         // itself, so it is the case where the plugin's injection can double up — and it
-        // is also a different serving model, because a SCORM export carries the
-        // `exe-scorm` body class that a web export does not.
+        // also opens a session of its own, as a SCO, which a web export does not.
         // Not a `test.skip`: an assertion that quietly stops running is worse than one
         // that fails, and this is the case the injector's dedupe exists for. The package
         // is staged where the README says to stage it; if it is not there, say so.
         // Outside the plugin directory on purpose: that path is a mount of a working copy
         // and gets rewritten, so a package staged there disappears without warning.
         const scormPackage = process.env.EXE_SCORM_PACKAGE ?? '/var/www/moodledata/audit/scorm12-upload.zip';
-        const staged = execFileSync(
+        const stagedIndex = execFileSync(
             'docker',
             [
                 'exec',
                 process.env.EXE_MOODLE_CONTAINER ?? 'exeaudit-moodle-1',
-                'sh',
-                '-c',
-                `test -f ${scormPackage} && echo yes || echo no`,
+                'php',
+                '-r',
+                'echo @file_get_contents("zip://" . $argv[1] . "#index.html");',
+                scormPackage,
             ],
             { encoding: 'utf8' },
-        ).trim();
+        );
         expect(
-            staged,
+            stagedIndex.match(/<body[^>]*>/)?.[0] ?? 'no package',
             `stage a SCORM 1.2 zip at ${scormPackage} inside the container (see test/e2e/moodle/README.md)`,
-        ).toBe('yes');
+        ).toMatch(/exe-scorm.*onload="loadPage\(\)"/);
 
         const activity = addExeActivity({
             packagePath: scormPackage,
@@ -199,24 +175,37 @@ test.describe('mod_exelearning in a live Moodle', () => {
         });
         await countApiCalls(page);
         await openExeActivity(page, activity.cmid, 'exelearner4');
-        await page.waitForLoadState('networkidle');
+        await waitForSession(page);
 
         const authority = await readRuntimeAuthority(page);
 
         expect(authority.wrapperTags).toBe(1);
         expect(authority.scoFunctionsTags).toBe(1);
-        // And the package keeps its own nature: this one DOES run the runtime's page
-        // lifecycle, unlike the web export the plugin normally serves.
-        expect(authority.bodyClass).toContain('exe-scorm');
+        // It arrived as a SCO (checked above) and is not served as one: since 4.0.5 the
+        // plugin takes the export's own entry out of the page, so that its bootstrap is the
+        // only thing that opens the session and no page of the package can finish it.
+        expect(authority.bodyClass).toContain('exe-export');
+        expect(authority.bodyClass).not.toContain('exe-scorm');
+        expect(authority.bodyOnload).toBeNull();
 
-        // One session, one end to it. Before the injector deduped the tags, this page
-        // carried two of each; the traffic happened to stay single, which is worth pinning
-        // precisely because nothing guaranteed it.
+        // One session, which leaving the page neither commits nor ends.
         expect(await apiCallCount(page, 'LMSInitialize')).toBe(1);
         await dispatchPageHide(page);
-        await page.waitForLoadState('networkidle');
-        expect(await apiCallCount(page, 'LMSFinish')).toBe(1);
-        expect(await apiCallCount(page, 'LMSCommit')).toBe(1);
+        expect(await apiCallCount(page, 'LMSCommit')).toBe(0);
+        expect(await apiCallCount(page, 'LMSFinish')).toBe(0);
+
+        // And it is a live session: the package commits an answer and the plugin records it.
+        const idevice = await page
+            .frameLocator(`#${EXE_FRAME_ID}`)
+            .locator('.idevice_node.trueorfalse')
+            .first()
+            .getAttribute('id');
+        const acks = await withTrackPost(page, () => answerTrueOrFalseFully(page, idevice as string));
+        expect(await apiCallCount(page, 'LMSCommit')).toBeGreaterThan(0);
+        expect(acks.at(-1)?.ok).toBe(true);
+        expect(acks.at(-1)?.noop).toBeUndefined();
+        expect(await apiCallCount(page, 'LMSInitialize')).toBe(1);
+        expect(await apiCallCount(page, 'LMSFinish')).toBe(0);
     });
 
     test('the runtime initialises once and ends the session once', async ({ page }) => {
@@ -231,18 +220,19 @@ test.describe('mod_exelearning in a live Moodle', () => {
         });
         await countApiCalls(page);
         await openExeActivity(page, activity.cmid, 'exelearner4');
-        await page.waitForLoadState('networkidle');
+        await waitForSession(page);
 
         expect(await apiCallCount(page, 'LMSInitialize')).toBe(1);
 
+        // The handlers run while the event is dispatched, so there is nothing to wait for.
         await dispatchPageHide(page);
-        await page.waitForLoadState('networkidle');
 
         // A web export never arms the runtime's page lifecycle — no `exe-scorm` body class,
         // so `loadPage()` never runs — and therefore ends no session on the way out. That
         // is the serving model, not a defect, and pinning it is how a change to it becomes
         // visible instead of silent.
         expect(await apiCallCount(page, 'LMSInitialize')).toBe(1);
+        expect(await apiCallCount(page, 'LMSCommit')).toBe(0);
         expect(await apiCallCount(page, 'LMSFinish')).toBe(0);
     });
 

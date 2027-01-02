@@ -681,49 +681,27 @@ export async function selectFirstPage(page: Page): Promise<void> {
  * Open the preview panel
  */
 export async function openPreviewPanel(page: Page): Promise<void> {
-    // Wait for Service Worker to be ready first
-    await page
-        .waitForFunction(
-            () => {
-                const app = (window as any).eXeLearning?.app;
-                return (
-                    app?._previewSwRegistration?.active?.state === 'activated' ||
-                    navigator.serviceWorker?.controller !== null
-                );
-            },
-            undefined,
-            { timeout: 15000 },
-        )
-        .catch(() => {
-            // Continue even if SW check times out
-        });
+    const panel = page.locator('#previewsidenav.active');
+    if (!(await panel.count())) await page.click('#head-bottom-preview');
+    await panel.waitFor({ state: 'visible', timeout: 15000 });
+    await panel.evaluate(async element => {
+        await Promise.allSettled(element.getAnimations().map(animation => animation.finished));
+    });
 
-    const previewPanel = page.locator('#previewsidenav');
-    const isVisible = await previewPanel.isVisible();
-    if (!isVisible) {
-        await page.click('#head-bottom-preview');
-        await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-    }
-
-    // Wait for iframe to exist
-    const previewIframe = page.locator('#preview-iframe');
-    await previewIframe.waitFor({ state: 'attached', timeout: 10000 });
-
-    // Give time for preview generation
-    await page.waitForTimeout(500);
+    await getPreviewFrame(page)
+        .locator('html#exe-index, html#exe-page')
+        .first()
+        .waitFor({ state: 'attached', timeout: 30000 });
 }
 
 /**
  * Close the preview panel
  */
 export async function closePreviewPanel(page: Page): Promise<void> {
-    const previewPanel = page.locator('#previewsidenav');
-    const isVisible = await previewPanel.isVisible();
-    if (isVisible) {
-        // Use the X close button on the panel header (force in case of viewport issues)
-        const closeButton = page.locator('#previewsidenavclose');
-        await closeButton.click({ force: true });
-        await previewPanel.waitFor({ state: 'hidden', timeout: 15000 });
+    const panel = page.locator('#previewsidenav.active');
+    if (await panel.count()) {
+        await page.locator('#previewsidenavclose').click();
+        await panel.waitFor({ state: 'detached', timeout: 15000 });
     }
 }
 
@@ -741,14 +719,9 @@ export function getPreviewFrame(page: Page): FrameLocator {
  * @returns true if content loaded, false if timeout
  */
 export async function waitForPreviewContent(page: Page, timeout = 30000): Promise<boolean> {
-    // Always click preview button to ensure panel opens
-    await page.click('#head-bottom-preview');
-    const previewPanel = page.locator('#previewsidenav');
-    await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-
-    // Wait for content to load in iframe
+    await openPreviewPanel(page);
     try {
-        const iframe = page.frameLocator('#preview-iframe');
+        const iframe = getPreviewFrame(page);
         await iframe.locator('article').first().waitFor({ state: 'attached', timeout });
         return true;
     } catch {
@@ -979,21 +952,9 @@ export async function verifyInPreview(
     page: Page,
     selectors: string[],
 ): Promise<{ found: boolean; details: Record<string, unknown> }> {
-    // Open preview panel if not already open
-    const previewPanel = page.locator('#previewsidenav');
-    const isVisible = await previewPanel.isVisible();
-    if (!isVisible) {
-        await page.click('#head-bottom-preview');
-        await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-    }
-
-    // Wait for preview content to actually load in the iframe
+    await openPreviewPanel(page);
     const iframe = getPreviewFrame(page);
-    try {
-        await iframe.locator('article, main, body > *').first().waitFor({ state: 'attached', timeout: 15000 });
-    } catch {
-        return { found: false, details: { error: 'Preview iframe content did not load' } };
-    }
+    await iframe.locator('article, main, body > *').first().waitFor({ state: 'attached', timeout: 15000 });
 
     // Helper function to check selectors
     const checkSelectors = async (): Promise<Record<string, { count: number; found: boolean }>> => {
@@ -2246,35 +2207,6 @@ export async function setTinyMCEContent(page: Page, content: string): Promise<vo
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// SERVICE WORKER HELPERS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Wait for Service Worker to be ready and activated
- * The preview relies on the Service Worker to serve content
- *
- * @param page - Playwright page
- * @param timeout - Maximum wait time in milliseconds
- */
-export async function waitForServiceWorker(page: Page, timeout = 15000): Promise<void> {
-    await page
-        .waitForFunction(
-            () => {
-                const app = (window as any).eXeLearning?.app;
-                return (
-                    app?._previewSwRegistration?.active?.state === 'activated' ||
-                    navigator.serviceWorker?.controller !== null
-                );
-            },
-            undefined,
-            { timeout },
-        )
-        .catch(() => {
-            // Continue even if SW check times out - some browsers may not support SW
-        });
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // PAGE RELOAD
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -2308,63 +2240,18 @@ export async function reloadPage(page: Page): Promise<void> {
 
 /**
  * Open preview panel and wait for content to fully load
- * Handles Service Worker initialization, panel visibility, and content rendering
  *
  * @param page - Playwright page
  * @param timeout - Maximum wait time for content in milliseconds
  */
 export async function openPreviewAndWaitForContent(page: Page, timeout = 30000): Promise<void> {
-    // First ensure Service Worker is ready
-    await waitForServiceWorker(page);
-
-    // Open the preview panel
-    const previewButton = page.locator('#head-bottom-preview');
-    await previewButton.click();
-
-    // Wait for preview panel to be visible
-    const previewPanel = page.locator('#previewsidenav');
-    await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-
-    // Wait for iframe to exist
-    const previewIframe = page.locator('#preview-iframe');
-    await previewIframe.waitFor({ state: 'attached', timeout: 10000 });
-
-    // Give time for preview generation to start
-    await page.waitForTimeout(500);
-
-    // Click refresh button to force preview regeneration if available
-    const refreshBtn = page.locator(
-        '#previewsidenav button[title*="Refresh"], #previewsidenav button:has-text("refresh")',
-    );
-    if (await refreshBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await refreshBtn.click();
-        await page.waitForTimeout(500);
-    }
-
-    // Wait for any content to be present in the iframe
+    await openPreviewPanel(page);
     const iframe = getPreviewFrame(page);
-    await iframe.locator('body').waitFor({ state: 'attached', timeout: 10000 });
-
-    // Wait for meaningful content to appear
-    await page.waitForFunction(
-        () => {
-            const iframe = document.querySelector('#preview-iframe') as HTMLIFrameElement;
-            if (!iframe) return false;
-            try {
-                const doc = iframe.contentDocument || iframe.contentWindow?.document;
-                if (!doc || !doc.body) return false;
-                const bodyHtml = doc.body.innerHTML || '';
-                return bodyHtml.length > 100 || doc.querySelector('article, .idevice_node, main, nav, .exe-page');
-            } catch {
-                return false;
-            }
-        },
-        undefined,
-        { timeout },
-    );
-
-    // Additional wait for content to fully render
-    await page.waitForTimeout(500);
+    // Use the automation frame rather than reading a sandboxed document from the editor.
+    await iframe
+        .locator('article, .idevice_node, main, nav, .exe-page')
+        .first()
+        .waitFor({ state: 'attached', timeout });
 }
 
 /**

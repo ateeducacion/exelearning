@@ -655,8 +655,19 @@ describe('padlock iDevice export', () => {
 
     afterEach(() => {
       $(window).off('pagehide.eXeCandado');
+      $(document.body).off('click.eXeCandado', 'a[href]');
       global.localStorage = previousLocalStorage;
       vi.restoreAllMocks();
+    });
+
+    it('saves before the viewer follows a course link, once per started padlock', () => {
+      $padlock.loadGame();
+      $padlock.loadGame();
+      $padlock.options = threePadlocks();
+      const save = vi.spyOn($padlock, 'saveCandadoData');
+      const link = $('<a href="html/page.html">Next</a>').appendTo(document.body);
+      link.on('click', event => event.preventDefault()).trigger('click').remove();
+      expect(save.mock.calls).toEqual([[0], [1]]);
     });
 
     it('keeps every started padlock, not only the last one set up', () => {

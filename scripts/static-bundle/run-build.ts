@@ -18,6 +18,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { verifyEditor } from '../external-media/dist-verifier.mjs';
 import { minifyDistJs } from './minify-dist';
 import { STATIC_ONLY_PRUNE_PATHS, computeBundledAppSources, pruneDistPaths, removeEmptyDirs } from './prune-dist';
 import { repackTikzJaxInDist } from './repack-tikzjax';
@@ -32,6 +33,7 @@ import {
     compressJsonInDir,
     copyBundleManifest,
     copyDirRecursive,
+    generateEmbeddingManifest,
     generatePwaManifest,
     generateServiceWorker,
     generateStaticHtml,
@@ -129,6 +131,10 @@ export async function buildStaticBundle() {
 
     // Copy app folder
     copyDirRecursive(path.join(projectRoot, 'public/app'), path.join(outputDir, 'app'), ['test', 'spec']);
+    fs.writeFileSync(
+        path.join(outputDir, 'app/embedding/manifest.json'),
+        generateEmbeddingManifest(buildVersion, buildHash),
+    );
     console.log('  Copied app/');
 
     // Copy libs folder, without the mind map editor's TS source (only its built bundle is loaded)
@@ -217,13 +223,6 @@ export async function buildStaticBundle() {
         console.log('  Copied CHANGELOG.md');
     }
 
-    // Copy preview-sw.js (Service Worker for preview panel)
-    const previewSwJs = path.join(projectRoot, 'public/preview-sw.js');
-    if (fs.existsSync(previewSwJs)) {
-        fs.copyFileSync(previewSwJs, path.join(outputDir, 'preview-sw.js'));
-        console.log('  Copied preview-sw.js');
-    }
-
     // 5. Prune static-only dead weight (see prune-dist.ts for justifications)
     console.log('\n5. Pruning static-only dead weight...');
     const staticPrune = pruneDistPaths(outputDir, STATIC_ONLY_PRUNE_PATHS);
@@ -270,6 +269,8 @@ export async function buildStaticBundle() {
     console.log(`  Stripped ${strippedMaps.files} sourceMappingURL reference(s) (${strippedMaps.bytes} bytes)`);
 
     console.log('\n' + '='.repeat(60));
+    const problems = verifyEditor(outputDir);
+    if (problems.length) throw new Error(problems.join('\n'));
     console.log('Static distribution built successfully!');
     console.log(`Output: ${outputDir}`);
     console.log('='.repeat(60));

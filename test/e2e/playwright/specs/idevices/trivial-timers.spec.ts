@@ -67,12 +67,22 @@ test('Trivial drops an expired question answer after navigating to another board
     expect(await page.evaluate(() => (window as any).__firstBoardOptions.activeCounter)).toBe(false);
 
     await page.locator('.nav-element .nav-element-text', { hasText: 'Second game' }).click();
-    // Let the new board initialize before the three-second feedback delay expires.
-    await page.clock.runFor(1000);
+    // CSS loads asynchronously. Give callbacks queued by the response turns on
+    // the paused clock within the same second, before the answer is due.
+    let remaining = 1000;
     await expect
-        .poll(() => page.evaluate(() => (window as any).$eXeTrivial.options[0] !== (window as any).__firstBoardOptions))
+        .poll(async () => {
+            if (remaining > 0) {
+                await page.clock.runFor(100);
+                remaining -= 100;
+            }
+            return page.evaluate(() => {
+                const board = (window as any).$eXeTrivial.options[0];
+                return !!board && board !== (window as any).__firstBoardOptions;
+            });
+        })
         .toBe(true);
-    await page.clock.runFor(3000);
+    await page.clock.runFor(remaining + 3000);
 
     expect(await page.evaluate(() => (window as any).__delayedAnswers)).toEqual([]);
     expect(await page.evaluate(() => (window as any).$eXeTrivial.options[0].gameStarted)).toBe(false);

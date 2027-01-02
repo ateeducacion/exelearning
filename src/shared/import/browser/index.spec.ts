@@ -46,6 +46,31 @@ function makeManager(): { manager: Parameters<typeof createBrowserImporter>[0]; 
 }
 
 describe('BrowserElpxImporter runtime policy', () => {
+    it('uses the bounded reader before applying the same archive limits to URL imports', async () => {
+        const { manager, ydoc } = makeManager();
+        const file = makeFile(await buildElpx(1024));
+        file.arrayBuffer = async () => {
+            throw new Error('Single read not supported');
+        };
+        const importer = createBrowserImporter(manager, {
+            readBlob: blob => blob.slice().arrayBuffer(),
+            init: async () => {},
+            extractAssetsFromZip: async () => new Map(),
+            convertContextPathToAssetRefs: html => html,
+            preloadAllAssets: async () => 0,
+        });
+        try {
+            await expect(
+                importer.importFromFile(file, {
+                    zipLimits: { maxEntryBytes: 512, maxTotalBytes: 2048 },
+                }),
+            ).rejects.toBeInstanceOf(ZipLimitError);
+            expect(ydoc.getArray('navigation').length).toBe(0);
+        } finally {
+            ydoc.destroy();
+        }
+    });
+
     it('rejects an entry over the resolved hard limit with a structured error and no mutation', async () => {
         const zip = await buildElpx(2 * MiB);
         const { manager, ydoc } = makeManager();

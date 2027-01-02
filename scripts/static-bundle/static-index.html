@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="referrer" content="same-origin">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#00a99d">
     <meta name="description" content="Create interactive educational content offline. Open source authoring tool for educators.">
@@ -168,7 +169,7 @@
         // Static mode serves MathJax from one fixed directory. Set the base path
         // before common.js runs and let it build the configuration, so the extension
         // list, accessibility options and speech locales stay defined in one place.
-        window.MATHJAX_BASE_PATH = './app/common/exe_math';
+        window.MATHJAX_BASE_PATH = new URL('./app/common/exe_math', document.baseURI).href;
     </script>
 
     <!-- Load Screen (visible by default in static mode) -->
@@ -215,6 +216,9 @@
                     <div class="preview-pinned-header">
                         <h2 class="preview-pinned-title" data-i18n="Preview">Preview</h2>
                         <div class="preview-pinned-actions">
+                            <button id="preview-pinned-active-content-button" class="btn button-square button-tertiary preview-active-content-button" hidden title="About author scripts in this resource" data-i18n-title="About author scripts in this resource" aria-label="About author scripts in this resource" data-i18n-aria-label="About author scripts in this resource">
+                                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="15.4" r="0.6" fill="currentColor" stroke="none"/></svg>
+                            </button>
                             <button id="preview-pinned-extract-button" class="btn button-square button-tertiary" title="Open in new tab" data-i18n-title="Open in new tab">
                                 <span class="small-icon external-link-icon"></span>
                             </button>
@@ -231,8 +235,8 @@
                     </div>
                     <div class="preview-pinned-body">
                         <div class="preview-device-frame">
-                            <iframe id="preview-pinned-iframe" class="preview-iframe" title="Content preview" data-i18n-title="Content preview"
-                                    sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups allow-presentation"></iframe>
+                            <iframe id="preview-pinned-iframe" class="preview-iframe" referrerpolicy="no-referrer" title="Content preview" data-i18n-title="Content preview"
+                                    sandbox="allow-scripts allow-forms allow-downloads allow-presentation"></iframe>
                         </div>
                     </div>
                 </aside>
@@ -247,6 +251,9 @@
             <div class="preview-panel-header">
                 <h1 class="preview-title" data-i18n="Preview">Preview</h1>
                 <div class="preview-header-actions">
+                    <button id="preview-active-content-button" class="btn button-square button-tertiary preview-active-content-button" hidden title="About author scripts in this resource" data-i18n-title="About author scripts in this resource" aria-label="About author scripts in this resource" data-i18n-aria-label="About author scripts in this resource">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="15.4" r="0.6" fill="currentColor" stroke="none"/></svg>
+                    </button>
                     <button id="preview-extract-button" class="btn button-square button-tertiary" title="Open in new tab" data-i18n-title="Open in new tab">
                         <span class="small-icon external-link-icon"></span>
                     </button>
@@ -268,8 +275,8 @@
             </div>
             <div class="preview-panel-body">
                 <div class="preview-device-frame">
-                    <iframe id="preview-iframe" class="preview-iframe" title="Content preview" data-i18n-title="Content preview"
-                            sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups allow-presentation"></iframe>
+                    <iframe id="preview-iframe" class="preview-iframe" referrerpolicy="no-referrer" title="Content preview" data-i18n-title="Content preview"
+                            sandbox="allow-scripts allow-forms allow-downloads allow-presentation"></iframe>
                 </div>
             </div>
         </aside>
@@ -557,7 +564,6 @@
         // Route an incoming file (from PWA file handlers) to the app when ready.
         function routeIncomingStaticFile(file) {
             if (!(file instanceof File)) return;
-            window.__pendingImportFile = file;
 
             // Ensure there is a projectId so app bootstrap can proceed.
             if (!window.eXeLearning.projectId) {
@@ -570,6 +576,8 @@
                 return;
             }
 
+            // A running app already queues the file until its project is ready.
+            window.__pendingImportFile = file;
             if (typeof window.__startExeApp === 'function') {
                 window.__startExeApp();
             }
@@ -685,30 +693,14 @@
     <!-- Main Application Bundle -->
     <script src="./app/app.bundle.js?v={{BUILD_VERSION}}"></script>
 
-    <!-- Register Service Worker for PWA (only when installed as standalone app) -->
+    <!-- Only the installed PWA owns an offline worker. Embedded editors share a host origin. -->
     <script>
-        if ('serviceWorker' in navigator) {
-            // Only register SW when installed as PWA (standalone mode)
-            const isPWA = window.matchMedia('(display-mode: standalone)').matches
-                       || window.navigator.standalone === true;  // iOS Safari
-
-            if (isPWA) {
-                window.addEventListener('load', () => {
-                    navigator.serviceWorker.register('./service-worker.js')
-                        .then(reg => console.log('[PWA] Service worker registered'))
-                        .catch(err => console.log('[PWA] Service worker registration failed:', err));
-                });
-            } else {
-                // Unregister any existing SW when not in PWA mode
-                navigator.serviceWorker.getRegistrations().then(regs => {
-                    regs.forEach(reg => {
-                        if (reg.active?.scriptURL.includes('service-worker.js')) {
-                            reg.unregister();
-                            console.log('[Static] Service worker unregistered (not in PWA mode)');
-                        }
-                    });
-                });
-            }
+        if (window === window.top && !window.__EXE_EMBEDDING_CONFIG__ && 'serviceWorker' in navigator &&
+            (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone)) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./service-worker.js')
+                    .catch(error => console.warn('[PWA] Service worker registration failed', error));
+            });
         }
     </script>
 </body>

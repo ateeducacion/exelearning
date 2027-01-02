@@ -2019,6 +2019,24 @@ describe('Html5Exporter', () => {
     });
 
     describe('generateForPreview', () => {
+        it('records the actual preview paths of nested pages with duplicate titles', async () => {
+            const pages = [
+                samplePages[0],
+                { ...samplePages[1], title: 'Sound' },
+                { ...samplePages[1], title: 'Sound', id: 'nested', parentId: samplePages[1].id, order: 2 },
+            ];
+            exporter = new Html5Exporter(new MockDocument({}, pages), resources, assets, zip);
+            const paths = new Map<string, string>();
+            const files = await exporter.generateForPreview(undefined, undefined, paths);
+
+            expect([...paths]).toEqual([
+                [pages[0].id, 'index.html'],
+                [pages[1].id, 'html/sound.html'],
+                ['nested', 'html/sound-2.html'],
+            ]);
+            for (const [id, path] of paths) expect(decodePreviewFile(files.get(path))).toContain(`<main id="${id}"`);
+        });
+
         it('should generate preview files as a Map', async () => {
             const files = await exporter.generateForPreview();
 
@@ -3094,6 +3112,50 @@ describe('Html5Exporter', () => {
     });
 
     describe('generateForPreview with forEachAsset', () => {
+        it('includes files under an embedded site without reading unrelated directories', async () => {
+            const provider = new MockAssetProviderWithForEach();
+            provider.addAsset('site', 'index.html', 'text/html', Buffer.from('<p>Site</p>'), 'site');
+            provider.addAsset('css', 'site.css', 'text/css', Buffer.from('p{color:blue}'), 'site/assets');
+            provider.addAsset('other', 'site.css', 'text/css', Buffer.from('p{color:red}'), 'site-b/assets');
+            provider.addAsset('video', 'unused.mp4', 'video/mp4', Buffer.from('video'));
+            const component = {
+                id: 'embedded',
+                type: 'text',
+                order: 0,
+                content: '<iframe src="asset://site"></iframe>',
+                properties: {},
+            };
+            const block = { id: 'block', name: 'Site', order: 0, components: [component] };
+            const doc = new MockDocument({}, [
+                { id: 'home', title: 'Home', parentId: null, order: 0, blocks: [block] },
+            ]);
+            const files = await new Html5Exporter(doc, resources, provider, zip).generateForPreview();
+            expect(files.has('content/resources/site/index.html')).toBe(true);
+            expect(files.has('content/resources/site/assets/site.css')).toBe(true);
+            expect(files.has('content/resources/site-b/assets/site.css')).toBe(false);
+            expect(files.has('content/resources/unused.mp4')).toBe(false);
+        });
+
+        it('tracks retained media without reading it and still exports the other assets', async () => {
+            const provider = new MockAssetProviderWithForEach();
+            provider.addAsset('clip', 'clip.mp4', 'video/mp4', Buffer.from('video'));
+            provider.addAsset('photo', 'photo.jpg', 'image/jpeg', Buffer.from('image'));
+            const exporter = new Html5Exporter(document, resources, provider, zip);
+            const originals = await provider.getAllAssets();
+            const reads: string[] = [];
+            provider.getAsset = async id => {
+                reads.push(id);
+                return originals.find(asset => asset.id === id) ?? null;
+            };
+
+            const files = await exporter.generateForPreview({}, async (id, path) => {
+                return id === 'clip' && path === 'content/resources/clip.mp4';
+            });
+            expect(files.has('content/resources/clip.mp4')).toBe(false);
+            expect(files.has('content/resources/photo.jpg')).toBe(true);
+            expect(reads).toEqual(['photo']);
+        });
+
         it('should use forEachAsset for memory-efficient asset loading in preview', async () => {
             const forEachAssets = new MockAssetProviderWithForEach();
             forEachAssets.addAsset('uuid-preview-1', 'photo.jpg', 'image/jpeg', Buffer.from('jpeg-data'));

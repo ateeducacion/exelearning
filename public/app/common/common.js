@@ -3383,6 +3383,10 @@ var $exeDevices = {
                                 if (window.YT && window.YT.Player) {
                                     return resolve(window.YT);
                                 }
+                                // An opaque game cannot receive the API's ready event. Let it offer its normal start button.
+                                if (window.origin === 'null' && window.location.protocol !== 'file:') {
+                                    return reject(new Error(_('Could not load YouTube API')));
+                                }
                                 window.onYouTubeIframeAPIReady = () => resolve(window.YT);
                                 const tag = document.createElement('script');
                                 tag.src = 'https://www.youtube.com/iframe_api';

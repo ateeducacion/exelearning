@@ -5470,6 +5470,36 @@ describe('IdeviceNode', () => {
     });
 
     describe('loadInitScriptIdevice', () => {
+        it.each(['html', 'json'])('orders %s rendering around pending export styles', async (componentType) => {
+            vi.useFakeTimers();
+            try {
+                idevice.idevice = { componentType };
+                idevice.ideviceBody = document.createElement('div');
+                idevice.htmlView = '<p>Saved activity</p>';
+                const render = vi.spyOn(idevice, 'ideviceInitExport');
+                if (componentType === 'json') render.mockResolvedValue(true);
+                idevice.loadScriptsExport = vi.fn();
+                idevice.loadStylesExport = vi.fn(async () => {
+                    // A cached game script can run before this stylesheet finishes.
+                    await Promise.resolve();
+                    if (componentType === 'html') expect(idevice.ideviceBody.textContent).toBe('Saved activity');
+                    else expect(render).not.toHaveBeenCalled();
+                });
+                idevice.updateMode = vi.fn();
+                mockEngine.updateMode = vi.fn();
+                idevice.makeIdeviceButtonsElement = vi.fn();
+
+                await idevice.loadInitScriptIdevice('export');
+                await vi.runAllTimersAsync();
+
+                expect(render).toHaveBeenCalledOnce();
+                expect(idevice.loadScriptsExport).toHaveBeenCalledOnce();
+                expect(idevice.loadStylesExport).toHaveBeenCalledOnce();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
         it('exists as a method', () => {
             expect(typeof idevice.loadInitScriptIdevice).toBe('function');
         });

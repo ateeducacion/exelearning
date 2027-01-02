@@ -43,6 +43,7 @@ describe('ThemeList', () => {
     window.eXeLearning = {
       config: {
         defaultTheme: 'default-theme',
+        userStyles: 1,
       },
     };
 
@@ -562,6 +563,37 @@ describe('ThemeList', () => {
         })
       );
     });
+  });
+
+  it('prevents a local theme from shadowing a bundled style', () => {
+    themeList.installed.base = { id: 'base' };
+    expect(themeList.addUserTheme({ name: 'base', dirName: 'base' })).toBeNull();
+    expect(themeList.installed.base.isUserTheme).toBeUndefined();
+  });
+
+  it.each([
+    [{ userStyles: true }, false],
+    [{ userStyles: 1 }, false],
+    [{ userStyles: false }, true],
+    [{}, true],
+    [{ isOfflineInstallation: true }, false],
+    [{ userStyles: 1, themeRegistryOverride: { blockImportInstall: true } }, true],
+    [{ isOfflineInstallation: true, themeRegistryOverride: { blockImportInstall: true } }, true],
+  ])('applies the host installation policy for %j', (config, blocked) => {
+    window.eXeLearning.config = config;
+    expect(themeList.isImportBlocked()).toBe(blocked);
+  });
+
+  it('respects disabled online imports on startup and selection, preserving offline installation', async () => {
+    window.eXeLearning = { config: { userStyles: 0 } };
+    const cache = { listUserThemes: vi.fn() };
+    await themeList.loadUserThemesFromIndexedDB(cache);
+    expect(cache.listUserThemes).not.toHaveBeenCalled();
+    themeList.installed.custom = { isUserTheme: true };
+    expect(themeList.getThemeInstalled('custom')).toBeNull();
+    window.eXeLearning.config.isOfflineInstallation = true;
+    expect(themeList.isImportBlocked()).toBe(false);
+    expect(themeList.getThemeInstalled('custom')).toBe(themeList.installed.custom);
   });
 
   describe('themeRegistryOverride blockImportInstall', () => {

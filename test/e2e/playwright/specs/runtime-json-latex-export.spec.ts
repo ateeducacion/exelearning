@@ -54,7 +54,7 @@ async function exportWithJsonLatex(
                 };
             };
 
-            const preview = await exporters.generatePreviewForSW(
+            const preview = await exporters.generatePreviewFiles(
                 bridge.documentManager,
                 bridge.assetCache || null,
                 bridge.resourceFetcher || null,

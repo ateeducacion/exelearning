@@ -28,6 +28,8 @@ import { test, expect } from '../fixtures/auth.fixture';
 import * as path from 'path';
 import {
     waitForAppReady,
+    getPreviewFrame,
+    openPreviewPanel,
     openElpFile,
     navigateToIdevicePage,
     verifyIdeviceInEditor,
@@ -46,128 +48,25 @@ test.describe('home_is_where_art_is.elp Import Tests', () => {
     });
 
     test.describe('Image Gallery', () => {
-        // Skip: Multi-page preview navigation is unreliable in SW-based preview
-        // The gallery is on a subpage and clicking navigation links in multi-page export
-        // requires actual iframe navigation which is complex to test reliably
-        test.skip('should show gallery images in preview', async ({ authenticatedPage, createProject }) => {
-            const page = authenticatedPage;
-
-            const projectUuid = await createProject(page, 'Gallery Preview Test');
-            await gotoWorkarea(page, projectUuid);
-
+        test('renders all ten gallery images after navigating in the isolated preview', async ({
+            authenticatedPage: page,
+            createProject,
+        }) => {
+            await gotoWorkarea(page, await createProject(page, 'Gallery Preview Test'));
             await waitForAppReady(page);
-
-            // Open ELP
             await openElpFile(page, ELP_FIXTURE_PATH, 5);
-
-            // Navigate to the page with the gallery
-            await page.locator('text=Local art expedition').click();
-            await page.waitForTimeout(500);
-
-            // Open the preview panel (uses Service Worker to serve content)
-            await page.click('#head-bottom-preview');
-            const previewPanel = page.locator('#previewsidenav');
-            await previewPanel.waitFor({ state: 'visible', timeout: 15000 });
-
-            // Wait for preview to load
-            await page.waitForTimeout(500);
-
-            // Navigate to the gallery page in preview (multi-page format = actual navigation)
-            // Use polling to click the link and wait for navigation
-            const previewCheck = await page.evaluate(async () => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                const doc = previewIframe?.contentDocument;
-                if (!doc) return { error: 'No preview iframe', success: false, imageCount: 0 };
-
-                // Find and click the gallery page link
-                const links = doc.querySelectorAll('nav a, .menu a, #siteNav a');
-                let galleryLink: HTMLAnchorElement | null = null;
-                for (const link of Array.from(links)) {
-                    if (link.textContent?.toLowerCase().includes('local art expedition')) {
-                        galleryLink = link as HTMLAnchorElement;
-                        break;
-                    }
-                }
-
-                if (galleryLink) {
-                    galleryLink.click();
-                    // Wait for navigation to complete (poll for new content)
-                    await new Promise(r => setTimeout(r, 3000));
-                }
-
-                // Now check for gallery content
-                const checkGallery = (): {
-                    success?: boolean;
-                    imageCount?: number;
-                    foundGalleryElement?: boolean;
-                    decodedLength?: number;
-                    error?: string;
-                } | null => {
-                    const iframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                    const body = iframe?.contentDocument?.body;
-                    if (!body) return null;
-
-                    // Find gallery JSON in the preview
-                    const galleryElement = body.querySelector('[data-idevice-json-data]');
-                    if (!galleryElement) {
-                        // Try to find gallery images directly
-                        const galleryImages = body.querySelectorAll(
-                            '.imageGallery-IDevice img, .imageGallery-IDevice a.imageLink, .image-gallery img, .idevice_node img',
-                        );
-                        if (galleryImages.length > 0) {
-                            return {
-                                success: true,
-                                imageCount: galleryImages.length,
-                                foundGalleryElement: false,
-                            };
-                        }
-                        return null;
-                    }
-
-                    const jsonData = galleryElement.getAttribute('data-idevice-json-data');
-                    if (!jsonData) {
-                        return { error: 'No JSON data found' };
-                    }
-
-                    // Decode HTML entities
-                    const txt = document.createElement('textarea');
-                    txt.innerHTML = jsonData;
-                    const decoded = txt.value;
-
-                    try {
-                        const parsed = JSON.parse(decoded);
-                        const imgKeys = Object.keys(parsed).filter(k => k.startsWith('img_'));
-                        return {
-                            success: true,
-                            decodedLength: decoded.length,
-                            imageCount: imgKeys.length,
-                            foundGalleryElement: true,
-                        };
-                    } catch {
-                        return { error: 'Failed to parse gallery JSON' };
-                    }
-                };
-
-                // Poll with timeout
-                for (let i = 0; i < 30; i++) {
-                    const result = checkGallery();
-                    if (result) return result;
-                    await new Promise(r => setTimeout(r, 500));
-                }
-                return { error: 'Timeout waiting for gallery content', success: false, imageCount: 0 };
-            });
-
-            // Verify gallery is working in preview
-            expect(previewCheck.error).toBeUndefined();
-            expect(previewCheck.success).toBe(true);
-
-            // Gallery should have images (at least some)
-            expect(previewCheck.imageCount).toBeGreaterThan(0);
-
-            // If JSON was parsed, verify it's not truncated
-            if (previewCheck.decodedLength) {
-                expect(previewCheck.decodedLength).toBeGreaterThan(100);
-            }
+            await openPreviewPanel(page);
+            const frame = getPreviewFrame(page);
+            const link = frame.locator('#siteNav a').filter({ hasText: 'Local art expedition' }).first();
+            await link.evaluate((anchor: HTMLAnchorElement) => anchor.click());
+            const images = frame.locator('.imageGallery-IDevice a.imageLink img');
+            await expect(images).toHaveCount(10);
+            await expect
+                .poll(() =>
+                    images.evaluateAll(nodes => nodes.filter(img => (img as HTMLImageElement).naturalWidth > 0).length),
+                )
+                .toBe(10);
+            expect(await frame.locator('html').evaluate(() => window.origin)).toBe('null');
         });
 
         test('should import gallery with correct type and 10 images', async ({ authenticatedPage, createProject }) => {
@@ -215,7 +114,6 @@ test.describe('home_is_where_art_is.elp Import Tests', () => {
 
             // --- Preview Verification ---
             // Verify preview panel opens and has content
-            // Note: Multi-page preview navigation can be unreliable in SW-based preview
             const previewCheck = await verifyInPreview(page, [
                 '.imageGallery-IDevice',
                 'article', // General content check
@@ -273,7 +171,6 @@ test.describe('home_is_where_art_is.elp Import Tests', () => {
 
             // --- Preview Verification ---
             // Verify preview panel opens and has content
-            // Note: Multi-page preview navigation can be unreliable in SW-based preview
             const previewCheck = await verifyInPreview(page, [
                 '.flipcards-IDevice',
                 '.FLCDSP-MainContainer',
@@ -346,7 +243,6 @@ test.describe('home_is_where_art_is.elp Import Tests', () => {
 
             // --- Preview Verification ---
             // Verify preview panel opens and has content
-            // Note: Multi-page preview navigation can be unreliable in SW-based preview
             const previewCheck = await verifyInPreview(page, [
                 '.selecciona-IDevice',
                 '.selecciona-DataGame',
@@ -407,7 +303,6 @@ test.describe('home_is_where_art_is.elp Import Tests', () => {
 
             // --- Preview Verification ---
             // Verify preview panel opens and has content
-            // Note: Multi-page preview navigation can be unreliable in SW-based preview
             const previewCheck = await verifyInPreview(page, [
                 '.mapa-IDevice',
                 '.mapa-DataGame',

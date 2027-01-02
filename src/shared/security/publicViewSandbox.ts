@@ -39,13 +39,9 @@
  * the document an opaque origin and severs all access to the app session,
  * cookies, IndexedDB, Cache API and the parent window.
  *
- * `allow-popups-to-escape-sandbox` only lets *new* top-level windows (e.g.
- * external links opened with `target="_blank"`) load un-sandboxed so external
- * sites keep working; it does not let the content script the app origin, because
- * an escaped popup is a separate browsing context the opaque opener cannot read.
+ * A package cannot open windows. The trusted viewer handles explicit link clicks.
  */
-export const PUBLIC_VIEW_SANDBOX =
-    'allow-scripts allow-popups allow-forms allow-downloads allow-popups-to-escape-sandbox';
+export const PUBLIC_VIEW_SANDBOX = 'allow-scripts allow-forms allow-downloads';
 
 /**
  * CSP profile for public-view content responses.
@@ -73,9 +69,11 @@ export function resolvePublicViewCspProfile(env: NodeJS.ProcessEnv = process.env
  * responses. Always starts with the `sandbox` directive (R3) followed by the
  * restrictive resource directives of the selected profile (R4).
  */
-export function publicViewCspHeader(profile: PublicViewCspProfile = 'compatible'): string {
+export function publicViewCspHeader(profile: PublicViewCspProfile = 'compatible', embeddedHtml = false): string {
     const sandbox = `sandbox ${PUBLIC_VIEW_SANDBOX}`;
-    const shared = ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'self'"];
+    const shared = ["object-src 'none'", "base-uri 'none'"];
+    // An embedded website has an opaque course page as its parent, which cannot match 'self'.
+    if (!embeddedHtml) shared.push("frame-ancestors 'self'");
 
     if (profile === 'strict') {
         return [

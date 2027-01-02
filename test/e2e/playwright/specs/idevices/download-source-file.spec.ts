@@ -1,5 +1,6 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect } from '../../fixtures/auth.fixture';
-import { reloadPage, gotoWorkarea } from '../../helpers/workarea-helpers';
+import { reloadPage, gotoWorkarea, listZipContents } from '../../helpers/workarea-helpers';
 import { WorkareaPage } from '../../pages/workarea.page';
 import type { Page, FrameLocator } from '@playwright/test';
 
@@ -459,7 +460,7 @@ test.describe('Download Source File iDevice', () => {
             await verifyDownloadLinkInPreview(iframe, TEST_DATA.customButtonText, TEST_DATA.customBgColor);
         });
 
-        test('should have ELPX download functionality in preview via postMessage', async ({
+        test('downloads the editable project from a detached preview after closing the panel', async ({
             authenticatedPage,
             createProject,
         }) => {
@@ -482,34 +483,24 @@ test.describe('Download Source File iDevice', () => {
             const previewPanel = page.locator('#previewsidenav');
             await expect(previewPanel).toBeVisible({ timeout: 15000 });
 
-            // Access preview iframe
-            const iframe = page.frameLocator('#preview-iframe');
-            await iframe.locator('article').waitFor({ state: 'attached', timeout: 10000 });
-
-            // Check that preview has downloadElpx function available
-            // With SW-based preview, we use manifest-based download approach
-            const downloadInfo = await iframe.locator('html').evaluate(() => {
-                const win = window as any;
-                const fnSource = win.downloadElpx?.toString() || '';
-                return {
-                    hasDownloadElpx: typeof win.downloadElpx === 'function',
-                    // SW preview uses manifest-based approach (checks for __ELPX_MANIFEST__)
-                    hasManifestLogic: fnSource.includes('__ELPX_MANIFEST__'),
-                    // Legacy blob preview uses postMessage approach
-                    hasPostMessageLogic: fnSource.includes('postMessage') && fnSource.includes('exe-download-elpx'),
-                };
-            });
-
-            expect(downloadInfo.hasDownloadElpx).toBe(true);
-            // Either manifest-based (SW preview) or postMessage-based (legacy) is valid
-            expect(downloadInfo.hasManifestLogic || downloadInfo.hasPostMessageLogic).toBe(true);
-
-            // Verify onclick handler is present (indicates proper export with ELPX download support)
-            const downloadLink = iframe.locator('.exe-download-package-link a').first();
-            await downloadLink.waitFor({ state: 'visible', timeout: 10000 });
-            const onclick = await downloadLink.getAttribute('onclick');
-            expect(onclick).toBeTruthy();
-            expect(onclick).toContain('downloadElpx');
+            await expect(
+                page.frameLocator('#preview-iframe').locator('.exe-download-package-link a').first(),
+            ).toBeVisible();
+            const [tab] = await Promise.all([
+                page.context().waitForEvent('page'),
+                page.click('#preview-extract-button'),
+            ]);
+            try {
+                const link = tab.frameLocator('body > iframe[sandbox]').locator('.exe-download-package-link a').first();
+                await expect(link).toBeVisible();
+                await page.locator('#previewsidenavclose').click();
+                await tab.bringToFront();
+                const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+                expect(file.suggestedFilename()).toMatch(/\.elpx$/);
+                expect(await listZipContents(await readFile(await file.path()))).toContain('content.xml');
+            } finally {
+                await tab.close();
+            }
         });
 
         test('should show project info table in preview', async ({ authenticatedPage, createProject }) => {

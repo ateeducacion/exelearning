@@ -9,6 +9,7 @@ import {
     getPreviewFrame,
 } from '../../helpers/workarea-helpers';
 import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 /**
  * E2E coverage for the File attachment iDevice authoring flow:
@@ -171,11 +172,12 @@ test.describe('File attachment iDevice', () => {
         const ideviceId = await getFileAttachmentId(page);
         await saveIdevice(page, ideviceId);
         await saveProject(page);
-        await page.waitForTimeout(500);
 
-        // Open the preview panel (raw sequence mirrors the image-gallery preview spec).
         await page.click('#head-bottom-preview');
-        await expect(page.locator('#previewsidenav')).toBeVisible({ timeout: 15000 });
+        const panel = page.locator('#previewsidenav');
+        await expect(panel).toBeVisible({ timeout: 15000 });
+        // The link can be stationary in its iframe while the outer panel is still sliding into view.
+        await expect(panel).toBeInViewport({ ratio: 1 });
 
         const frame = getPreviewFrame(page);
         await frame.locator('article').waitFor({ state: 'attached', timeout: 20000 });
@@ -188,6 +190,9 @@ test.describe('File attachment iDevice', () => {
         // (WCAG 2.2 SC 3.2.5 Change on Request).
         await expect(previewLink).not.toHaveAttribute('target', '_blank');
 
+        const [download] = await Promise.all([page.waitForEvent('download'), previewLink.click()]);
+        expect(download.suggestedFilename()).toBe('sample-1.pdf');
+        expect(readFileSync(await download.path()).equals(readFileSync(PDF_FIXTURE))).toBe(true);
         expect(runtimeErrors).toEqual([]);
     });
 });

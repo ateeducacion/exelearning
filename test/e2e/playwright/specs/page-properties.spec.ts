@@ -271,16 +271,7 @@ test.describe('Page Properties', () => {
 
         // Wait for preview to load - multi-page HTML served by Service Worker
         // Use waitForFunction for more robust checking across frame boundary
-        await page.waitForFunction(
-            () => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                if (!previewIframe?.contentDocument) return false;
-                const article = previewIframe.contentDocument.querySelector('article, .exe-content, body');
-                return !!article;
-            },
-            undefined,
-            { timeout: 15000 },
-        );
+        await iframe.locator('.page-title').first().waitFor({ state: 'attached', timeout: 15000 });
 
         // The .page-title should be hidden (has sr-av class for accessible hiding)
         // Multi-page export uses .page-title in .page-header
@@ -353,14 +344,7 @@ test.describe('Page Properties', () => {
             const iframe = page.frameLocator('#preview-iframe');
 
             // Wait for preview content
-            await page.waitForFunction(
-                () => {
-                    const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                    return previewIframe?.contentDocument?.querySelector('.exe-content, article, body');
-                },
-                undefined,
-                { timeout: 15000 },
-            );
+            await iframe.locator('.page-title').first().waitFor({ state: 'attached', timeout: 15000 });
 
             // Verify .page-title has sr-av class for accessible hiding regardless of where it was moved
             // Theme JS (flux, neo, nova) moves .page-title from .page-header to .page-content
@@ -440,16 +424,7 @@ test.describe('Page Properties', () => {
 
         // Wait for preview to load - multi-page HTML served by Service Worker
         // Use waitForFunction for more robust checking across frame boundary
-        await page.waitForFunction(
-            () => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                if (!previewIframe?.contentDocument) return false;
-                const article = previewIframe.contentDocument.querySelector('article, .exe-content, body');
-                return !!article;
-            },
-            undefined,
-            { timeout: 15000 },
-        );
+        await iframe.locator('.page-title').first().waitFor({ state: 'attached', timeout: 15000 });
 
         // The page title in header should show the custom title (titlePage), not the navigation title
         // Multi-page export uses .page-title in .page-header, not inside article
@@ -716,44 +691,9 @@ test.describe('Page Properties', () => {
         const previewPanel = page.locator('#previewsidenav');
         await expect(previewPanel).toBeVisible({ timeout: 15000 });
 
-        // Poll for preview iframe to load and check for MathJax script
-        const hasMathJax = await page.evaluate(async () => {
-            const checkMathJax = () => {
-                const previewIframe = document.getElementById('preview-iframe') as HTMLIFrameElement;
-                if (!previewIframe?.contentDocument?.body) return null;
-
-                const doc = previewIframe.contentDocument;
-                const body = doc.body;
-
-                // Check for error page
-                const errorHeading = doc.querySelector('h2');
-                if (errorHeading?.textContent?.trim() === 'Preview Error') {
-                    return { error: true };
-                }
-
-                // Check if content is ready
-                const hasContent = !!doc.querySelector('article, main, .exe-content');
-                if (!hasContent) return null;
-
-                // Check for MathJax script tag
-                const mathJaxScripts = doc.querySelectorAll('script[src*="tex-mml-svg"], script[src*="exe_math"]');
-                return { hasMathJax: mathJaxScripts.length > 0 };
-            };
-
-            for (let i = 0; i < 30; i++) {
-                const result = checkMathJax();
-                if (result) return result;
-                await new Promise(r => setTimeout(r, 500));
-            }
-            return { error: true };
-        });
-
-        // Verify MathJax script is included when addMathJax is enabled
-        // Note: Firefox has Service Worker registration issues, skip the check if preview failed to load
-        if (hasMathJax.error) {
-            test.skip();
-            return;
-        }
-        expect(hasMathJax.hasMathJax).toBe(true);
+        const root = page.frameLocator('#preview-iframe').locator('html');
+        await expect
+            .poll(() => root.evaluate(() => typeof (window as any).MathJax?.typesetPromise), { timeout: 15000 })
+            .toBe('function');
     });
 });

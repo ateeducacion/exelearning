@@ -667,6 +667,15 @@ describe('YjsDocumentManager', () => {
       expect(callback).toHaveBeenCalledTimes(1);
     });
 
+    it('counts later edits without emitting repeated dirty events or counting imports', () => {
+      const initial = manager.changeRevision;
+      manager.markDirty();
+      manager.markDirty();
+      manager._suppressDirtyTracking = true;
+      manager.markDirty();
+      expect(manager.changeRevision).toBe(initial + 2);
+    });
+
     it('markClean resets dirty state', () => {
       manager.markDirty();
       expect(manager.isDirty).toBe(true);

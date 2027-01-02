@@ -72,6 +72,7 @@ class YjsDocumentManager {
 
     // Stateless relay architecture: track dirty state for explicit saves
     this.isDirty = false;
+    this.changeRevision = 0;
     // Issue #2615: the stored document version this client last loaded or
     // saved (X-Document-Version / save response). Echoed back as X-Base-Version
     // so the server can detect a stale save and merge instead of overwriting.
@@ -1459,6 +1460,8 @@ class YjsDocumentManager {
       return;
     }
 
+    // Edits during an embedded save still count when the document was already dirty.
+    this.changeRevision++;
     if (!this.isDirty) {
       this.isDirty = true;
       this._persistDirtyState(true);

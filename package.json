@@ -28,6 +28,7 @@
     "bundle:resources": "bun scripts/build-resource-bundles.js",
     "bundle:slide-editor": "bun scripts/build-slide-editor.ts",
     "bundle:mindmap-editor": "bun scripts/build-mindmap-editor.ts",
+    "bundle:external-media": "bun scripts/build-external-media.ts",
     "icons:generate": "node scripts/generate-material-icons.js",
     "upload:bundles": "bun scripts/upload-bundle-analysis.js",
     "predev": "bun scripts/setup-local.js",

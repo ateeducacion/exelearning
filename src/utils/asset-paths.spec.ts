@@ -188,6 +188,13 @@ describe('asset-paths', () => {
             expect(resolved).toBe(nodePath.join(filesDir, ASSETS_ROOT_DIR_NAME, 'ab', uuid, 'client.png'));
         });
 
+        it('resolves storage under a relative FILES_DIR only once', () => {
+            const dir = nodePath.join('..', 'data');
+            const stored = 'assets/ab/' + uuid + '/client.mp4';
+            expect(resolveAssetStoragePath(dir, stored)).toBe(nodePath.join(dir, stored));
+            expect(tryResolveAssetStoragePath(dir, 'assets/../secrets.db')).toBeNull();
+        });
+
         it('resolves the same stored path under a different FILES_DIR (portability)', () => {
             const stored = `assets/ab/${uuid}/client.png`;
             const otherFilesDir = nodePath.join(nodePath.sep, 'mnt', 'restored');

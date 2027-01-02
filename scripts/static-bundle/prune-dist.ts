@@ -46,6 +46,8 @@ export const STATIC_ONLY_PRUNE_PATHS: string[] = [
     // Test utilities: the copy step excludes dirs named test/spec but not
     // this one.
     'app/test-helpers',
+    // Host-only reader source. The standalone ESM bundle includes fflate and its license.
+    'app/embedding/PackageReader.js',
     // Unreferenced anywhere (no script tag, no loader group, no import):
     // consumers guard on the optional global with inline fallbacks.
     'app/workarea/mock-electron-api.js',

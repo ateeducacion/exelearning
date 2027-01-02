@@ -4,6 +4,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import * as pathModule from 'path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { getFilesDir, getProjectAssetsDir } from '../services/file-helper';
 import { Elysia } from 'elysia';
 import type { Kysely } from 'kysely';
 import type { Database } from '../db/types';
@@ -18,10 +20,10 @@ import {
     type PagesUtilsDeps,
     type PagesSettingsDeps,
 } from './pages';
-import { zipSync, strToU8 } from 'fflate';
 import { SignJWT } from 'jose';
 import { configurePublicViewContent, resetPublicViewContent, type ExportResult } from '../services/public-view-content';
 import { PUBLIC_VIEW_SANDBOX } from '../shared/security/publicViewSandbox';
+import { renderTemplate, setRenderLocale } from '../services/template';
 import { passwordFingerprint, verifyToken } from './auth';
 
 // Mock data stores
@@ -3756,6 +3758,7 @@ describe('Pages Routes', () => {
     });
 
     describe('GET /view/:publicViewId/_/* (isolated public content)', () => {
+        const encode = (text: string) => new TextEncoder().encode(text).buffer;
         beforeEach(() => {
             mockProjects.set('pub-1', {
                 id: 10,
@@ -3780,17 +3783,61 @@ describe('Pages Routes', () => {
                 resolveVersion: async (): Promise<string> => '1',
                 buildExport: async (): Promise<ExportResult> => ({
                     success: true,
-                    data: zipSync({
-                        'index.html': strToU8('<h1>public</h1>'),
-                        'html/page.html': strToU8('<p>page</p>'),
-                        'css/style.css': strToU8('body{}'),
-                    }),
+                    data: new Map(
+                        Object.entries({
+                            'index.html': encode('<h1>public</h1>'),
+                            'html/page.html': encode('<p>page</p>'),
+                            'content/resources/site/index.html': encode('<p>nested</p>'),
+                            'content/resources/logo.svg': encode('<svg/>'),
+                            'html/video.html': encode(
+                                '<html><head><script>start()</script></head><body>' +
+                                    '<iframe src="https://www.youtube.com/embed/aqz-KE-bpKQ"></iframe></body></html>',
+                            ),
+                            'css/style.css': encode('body{}'),
+                        }),
+                    ),
                 }),
             });
         });
 
         afterEach(() => {
             resetPublicViewContent();
+        });
+
+        it('prepares published pages for the player, which shows no provider in the strict profile', async () => {
+            const original = process.env.PUBLIC_VIEW_CSP_PROFILE;
+            const originalBase = process.env.BASE_PATH;
+            const load = () => app.handle(new Request('http://localhost/view/pub-1/_/html/video.html'));
+            try {
+                process.env.BASE_PATH = '/campus';
+                process.env.PUBLIC_VIEW_CSP_PROFILE = 'compatible';
+                const content = await load();
+                expect(content.status).toBe(200);
+                const html = await content.text();
+                expect(html).toContain('<head><script src="/campus/app/common/exe_external_media/dist/');
+                expect(html).toContain('exe-external-media-child.min.js"></script><script>start()');
+                expect(html).toContain('data-exe-embed-src="https://www.youtube.com/embed/aqz-KE-bpKQ"');
+                expect(html).not.toContain('exe-external-media-host');
+
+                process.env.PUBLIC_VIEW_CSP_PROFILE = 'strict';
+                const strict = await load();
+                expect(strict.headers.get('Content-Security-Policy')).toContain("frame-src 'self'");
+                // Without the child, a link that opens a window would do nothing here.
+                expect(await strict.text()).toContain('exe-external-media-child.min.js');
+                const viewerApp = new Elysia().use(
+                    createPagesRoutes({ ...mockDeps, template: { renderTemplate, setRenderLocale } }),
+                );
+                const viewer = async () => (await viewerApp.handle(new Request('http://localhost/view/pub-1'))).text();
+                expect(await viewer()).toContain('exe-external-media-host.min.js');
+                expect(await viewer()).toContain('allowlist: []');
+                process.env.PUBLIC_VIEW_CSP_PROFILE = 'compatible';
+                expect(await viewer()).not.toContain('allowlist');
+            } finally {
+                if (original === undefined) delete process.env.PUBLIC_VIEW_CSP_PROFILE;
+                else process.env.PUBLIC_VIEW_CSP_PROFILE = original;
+                if (originalBase === undefined) delete process.env.BASE_PATH;
+                else process.env.BASE_PATH = originalBase;
+            }
         });
 
         it('serves index.html in an opaque origin via the response CSP sandbox directive', async () => {
@@ -3810,11 +3857,68 @@ describe('Pages Routes', () => {
             expect(await res.text()).toBe('<h1>public</h1>');
         });
 
+        it('allows only HTML resources to be framed by an opaque package page', async () => {
+            for (const path of ['content/resources/site/index.html', 'content/resources/logo.svg', 'html/page.html']) {
+                const res = await app.handle(new Request('http://localhost/view/pub-1/_/' + path));
+                expect(res.status).toBe(200);
+                const csp = res.headers.get('Content-Security-Policy') ?? '';
+                expect(csp).toContain(`sandbox ${PUBLIC_VIEW_SANDBOX}`);
+                expect(csp.includes("frame-ancestors 'self'")).toBe(path !== 'content/resources/site/index.html');
+            }
+        });
+
         it('serves nested files with the right content type', async () => {
             const res = await app.handle(new Request('http://localhost/view/pub-1/_/css/style.css'));
             expect(res.status).toBe(200);
             expect(res.headers.get('Content-Type')).toBe('text/css; charset=utf-8');
             expect(await res.text()).toBe('body{}');
+        });
+
+        it('retains the sandbox on media and never combines a conditional range with a newer file', async () => {
+            const root = getProjectAssetsDir('pub-1-uuid');
+            await mkdir(root, { recursive: true });
+            const dir = await mkdtemp(pathModule.join(root, 'public-view-'));
+            try {
+                const file = pathModule.join(dir, 'source');
+                await writeFile(file, 'current clip');
+                const storagePath = pathModule.relative(getFilesDir(), file).replaceAll('\\', '/');
+                configurePublicViewContent({
+                    buildExport: async () => ({ success: true, data: new Map([['film.mp4', { storagePath }]]) }),
+                });
+                const url = 'http://localhost/view/pub-1/_/film.mp4';
+                const response = await app.handle(new Request(url));
+                expect(response.headers.get('Content-Security-Policy')).toContain('sandbox allow-scripts');
+                expect(response.headers.get('Content-Type')).toBe('video/mp4');
+                expect(response.headers.get('Accept-Ranges')).toBe('bytes');
+                expect(await response.text()).toBe('current clip');
+                const stale = await app.handle(
+                    new Request(url, { headers: { Range: 'bytes=0-1', 'If-Range': '"old"' } }),
+                );
+                expect(stale.status).toBe(200);
+                expect(await stale.text()).toBe('current clip');
+                const head = await app.handle(new Request(url, { method: 'HEAD', headers: { Range: 'bytes=0-1' } }));
+                expect(head.status).toBe(200);
+                expect(head.headers.get('Content-Length')).toBe('12');
+                expect(await head.text()).toBe('');
+                mockProjects.get('pub-1').public_view_enabled = 0;
+                expect((await app.handle(new Request(url))).status).toBe(404);
+            } finally {
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+
+        it('measures the transformed HTML response for HEAD and rejects disabled links', async () => {
+            const url = 'http://localhost/view/pub-1/_/html/video.html';
+            const get = await app.handle(new Request(url));
+            const head = await app.handle(new Request(url, { method: 'HEAD' }));
+            expect(head.status).toBe(200);
+            expect(head.headers.get('Content-Length')).toBe(String((await get.arrayBuffer()).byteLength));
+            expect(await head.text()).toBe('');
+            const hidden = await app.handle(
+                new Request('http://localhost/view/pub-disabled/_/film.mp4', { method: 'HEAD' }),
+            );
+            expect(hidden.status).toBe(404);
+            expect(await hidden.text()).toBe('');
         });
 
         it('returns 404 for a file that is not in the export', async () => {

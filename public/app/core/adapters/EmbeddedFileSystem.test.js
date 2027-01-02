@@ -50,10 +50,7 @@ describe('EmbeddedFileSystem', () => {
      * Helper to simulate a response from the parent
      */
     function simulateParentResponse(data, origin = '*') {
-        const event = new MessageEvent('message', { data, origin });
-        if (messageHandler) {
-            messageHandler(event);
-        }
+        messageHandler({ data, origin, source: window.parent });
     }
 
     /**
@@ -99,7 +96,13 @@ describe('EmbeddedFileSystem', () => {
             expect(call.message.filename).toBe('test.elpx');
             expect(call.message.operation).toBe('save');
 
-            // Simulate response
+            // Even a matching request id cannot settle a save from a nested frame.
+            messageHandler({
+                source: window,
+                origin: 'null',
+                data: { type: 'EXELEARNING_SAVE_RESPONSE', requestId: call.message.requestId, path: 'other.elpx' },
+            });
+            expect(adapter.pendingRequests.has(call.message.requestId)).toBe(true);
             simulateParentResponse({
                 type: 'EXELEARNING_SAVE_RESPONSE',
                 requestId: call.message.requestId,

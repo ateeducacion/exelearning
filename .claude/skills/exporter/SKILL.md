@@ -6,7 +6,8 @@ description: "Change shared eXeLearning export formats, preview generation, ZIP/
 # Shared exporters and preview
 
 Read `src/shared/export/exporters/`, `renderers/`, `generators/`, `providers/`, `adapters/`, and
-`public/preview-sw.js`. Start with the affected exporter and provider; reuse BaseExporter when adding a format.
+`public/app/workarea/interface/elements/preview/previewDocument.js`. Start with the affected exporter
+and provider. Reuse BaseExporter when adding a format.
 
 - UI export tries browser-side first (`SharedExporters` builds the ZIP in memory; Electron saves it to
   disk). The server fallback (`/api/export/:odeSessionId/:exportType/download`) rebuilds a Y.Doc from the
@@ -18,9 +19,9 @@ Read `src/shared/export/exporters/`, `renderers/`, `generators/`, `providers/`, 
   JSZip providers are stale. Verify each import path's actual parser rather than globally swapping libraries.
 - Test generated ZIP contents and manifests, not just successful promises. Preserve relative asset URLs,
   stable IDs, legacy ELP round-trips, metadata, library detection and format-specific tracking contracts.
-- Preview generation differs from ZIP generation: `Html5Exporter.generateForPreview()` builds files in
-  memory and posts them to `public/preview-sw.js`, which serves `/viewer/*` to the preview iframe.
-  Check the real preview and downloaded output; avoid accepting resource 404s or relying on editor globals.
+- `Html5Exporter.generateForPreview()` collects files for the local opaque renderer. Reuse Blob handles.
+  Exercise the real panel and detached view, including packaged Electron when changing delivery. Keep
+  the PWA worker separate. Check downloaded output independently and investigate missing resources.
 - Shared modules must remain browser-compatible. Use existing environment/resource/asset adapters rather
   than adding Bun/Node imports or inventing a new shim for every caller.
 - Preserve sequential or bounded asset processing and metadata-only listings for large projects. Avoid

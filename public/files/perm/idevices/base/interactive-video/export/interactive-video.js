@@ -432,10 +432,16 @@ var $interactivevideo = {
                     posterImg.style.display = '';
                 };
                 
-                // Get AssetManager from parent/top context (for preview mode in iframe)
-                var assetManager = window.eXeLearning?.app?.project?._yjsBridge?.assetManager ||
-                                   parent?.eXeLearning?.app?.project?._yjsBridge?.assetManager ||
-                                   top?.eXeLearning?.app?.project?._yjsBridge?.assetManager;
+                // Isolated previews use the packaged image. Legacy editor frames can resolve live assets.
+                var assetManager;
+                for (const host of new Set([window, window.parent, window.top])) {
+                    try {
+                        assetManager = host?.eXeLearning?.app?.project?._yjsBridge?.assetManager;
+                        if (assetManager) break;
+                    } catch (error) {
+                        if (error.name !== 'SecurityError') throw error;
+                    }
+                }
                 
                 // If asset:// URL
                 if (posterUrl.indexOf('asset://') === 0) {
@@ -522,7 +528,9 @@ var $interactivevideo = {
                 }
             }, 500);
 
-            // Load the IFrame Player API code asynchronously
+            // The isolated viewer already supplies YT.Player through its media host.
+            if ($interactivevideo.youtubeApiReady()) return;
+
             var tag = document.createElement('script');
             tag.src = 'https://www.youtube.com/iframe_api';
             var firstScriptTag = document.getElementsByTagName('script')[0];
@@ -969,14 +977,22 @@ var $interactivevideo = {
 
     enableJWPlayer: function (id, h, w) {
         var img =
-            'http://mediateca.educa.madrid.org/imagen.php?id=' +
+            'https://mediateca.educa.madrid.org/imagen.php?id=' +
             id +
             '&type=1&m=0';
         jwplayer('player').setup({
+            // The player fetches the rest of itself over http unless the page
+            // address starts with https. A page shown from a data: document
+            // inside an https site does not, and the browser refuses the
+            // request: name the https address of this version's files.
+            base:
+                'https://ssl.p.jwpcdn.com/player/v/' +
+                jwplayer.version.split('+')[0] +
+                '/',
             sources: [
                 {
                     file:
-                        'http://mediateca.educa.madrid.org/streaming.php?id=' +
+                        'https://mediateca.educa.madrid.org/streaming.php?id=' +
                         id,
                     label: '480p',
                     type: 'mp4',
@@ -986,12 +1002,12 @@ var $interactivevideo = {
             ],
             image: img,
             logo: {
-                file: 'http://mediateca.educa.madrid.org/images/player/educamadrid.png',
-                link: 'http://mediateca.educa.madrid.org/video/' + id,
+                file: 'https://mediateca.educa.madrid.org/images/player/educamadrid.png',
+                link: 'https://mediateca.educa.madrid.org/video/' + id,
                 hide: true,
             },
             abouttext: 'Mediateca',
-            aboutlink: 'http://mediateca.educa.madrid.org/ayuda.php',
+            aboutlink: 'https://mediateca.educa.madrid.org/ayuda.php',
             // controls: false,
             height: h,
             width: w,

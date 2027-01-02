@@ -368,6 +368,7 @@ describe('challenge iDevice export', () => {
       global.$exeDevices = {
         iDevice: {
           gamification: {
+            math: { hasLatex: () => false },
             report: { saveEvaluation: () => {} },
             scorm: {
               // A snapshot is captured: gameOver() keeps mutating the same
@@ -381,6 +382,8 @@ describe('challenge iDevice export', () => {
     });
 
     afterEach(() => {
+      $(window).off('pagehide.eXeChallenger');
+      $(document.body).off('click.eXeChallenger', 'a[href]');
       global.$exeDevices = previousExeDevices;
       global.localStorage = previousLocalStorage;
     });
@@ -433,6 +436,28 @@ describe('challenge iDevice export', () => {
       $eXeDesafio.options = [mOptions];
       return 0;
     }
+
+    it('snapshots every running countdown on a course link without sending an extra score', () => {
+      $eXeDesafio.activities = $();
+      $eXeDesafio.loadGame();
+      $eXeDesafio.loadGame();
+      givenInstance({ storageKey: 'one', counter: 35 });
+      const first = $eXeDesafio.options[0];
+      $eXeDesafio.options.push(
+        { ...first, storageKey: 'two', counter: 21 },
+        { ...first, storageKey: 'idle', gameStarted: false }
+      );
+      const link = $('<a href="next.html">Next</a>').appendTo(document.body);
+      link.on('click', event => event.preventDefault()).trigger('click').remove();
+      expect(JSON.parse(localStorage.getItem('one')).counter).toBe(35);
+      expect(JSON.parse(localStorage.getItem('two')).counter).toBe(21);
+      expect(localStorage.getItem('idle')).toBeNull();
+      expect(calls).toHaveLength(0);
+      first.counter = 30;
+      $(window).trigger('pagehide');
+      expect(JSON.parse(localStorage.getItem('one')).counter).toBe(30);
+      expect(calls).toHaveLength(2);
+    });
 
     it('scores the solved challenges plus the desafio itself', () => {
       // One of three challenges solved, desafio still open: 1 point out of 4.

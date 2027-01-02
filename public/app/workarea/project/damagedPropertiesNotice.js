@@ -9,7 +9,7 @@
  * show them: which activities are affected, and that their data is kept.
  */
 
-import { escapeHtml } from './missingAssetsNotice.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
 
 /**
  * List the reported activities grouped by iDevice type: the ids are internal,

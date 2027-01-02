@@ -14,12 +14,6 @@
  *   IIFE so NO top-level identifiers leak into the shared classic-script scope
  *   (avoids "Identifier already declared" collisions with sibling scripts).
  *
- * NOTE: a minimal twin of `sniffMimeFromBytes` also lives in
- * `public/preview-sw.js` (the service worker cannot import app modules). The
- * twin intentionally omits the text/html signature: the SW injects helper
- * scripts into anything served as text/html, which is wrong for asset HTML —
- * the editor recovers HTML via this module + AssetManager._isHtmlAsset instead.
- *
  * @author eXeLearning Team
  * @license AGPL-3.0
  */

@@ -18,72 +18,55 @@ const Logger = window.AppLogger || console;
  */
 const PENDING_IMPORT_DB = 'exelearning-pending-import';
 const PENDING_IMPORT_KEY = 'pending-import';
+const IMPORT_SLOT = 'exe-pending-import-id';
 
-/**
- * Store a file in IndexedDB so it survives a page reload.
- * @param {File} file
- * @returns {Promise<void>}
- */
-export async function storePendingImport(file) {
-    const arrayBuffer = await file.arrayBuffer();
-    const record = { name: file.name, bytes: arrayBuffer };
-
+function pendingImportRequest(operation) {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(PENDING_IMPORT_DB, 1);
         request.onupgradeneeded = () => {
             const db = request.result;
-            if (!db.objectStoreNames.contains('files')) {
-                db.createObjectStore('files');
-            }
-        };
-        request.onsuccess = () => {
-            const db = request.result;
-            const tx = db.transaction('files', 'readwrite');
-            tx.objectStore('files').put(record, PENDING_IMPORT_KEY);
-            tx.oncomplete = () => { db.close(); resolve(); };
-            tx.onerror = () => { db.close(); reject(tx.error); };
+            if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
         };
         request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+            const db = request.result;
+            try {
+                const tx = db.transaction('files', 'readwrite');
+                const result = operation(tx.objectStore('files'));
+                tx.oncomplete = () => resolve(result?.result);
+                tx.onerror = tx.onabort = event => reject(tx.error || event?.target?.error);
+            } catch (error) {
+                reject(error);
+            } finally {
+                db.close(); // Existing transactions finish before the connection closes.
+            }
+        };
     });
 }
 
-/**
- * Read and delete the pending import from IndexedDB.
- * @returns {Promise<File|null>}
- */
-export async function retrievePendingImport() {
-    return new Promise((resolve) => {
-        const request = indexedDB.open(PENDING_IMPORT_DB, 1);
-        request.onupgradeneeded = () => {
-            const db = request.result;
-            if (!db.objectStoreNames.contains('files')) {
-                db.createObjectStore('files');
-            }
-        };
-        request.onsuccess = () => {
-            const db = request.result;
-            const tx = db.transaction('files', 'readwrite');
-            const store = tx.objectStore('files');
-            const getReq = store.get(PENDING_IMPORT_KEY);
-            getReq.onsuccess = () => {
-                const record = getReq.result;
-                // Delete the entry regardless
-                store.delete(PENDING_IMPORT_KEY);
-                tx.oncomplete = () => {
-                    db.close();
-                    if (record && record.bytes) {
-                        const file = new File([record.bytes], record.name, {
-                            type: 'application/octet-stream',
-                        });
-                        resolve(file);
-                    } else {
-                        resolve(null);
-                    }
-                };
-            };
-            getReq.onerror = () => { db.close(); resolve(null); };
-        };
-        request.onerror = () => resolve(null);
+export async function storePendingImport(file, key = PENDING_IMPORT_KEY) {
+    const put = bytes => pendingImportRequest(store => store.put({ name: file.name, bytes }, key));
+    // Chromium rejects large serialized values. Store the file directly where supported.
+    if (file.size > 64 * 1024 * 1024) {
+        try {
+            await put(file);
+            return;
+        } catch (error) {
+            // Some WebKit storage modes accept bytes but reject File records.
+            if (error?.name !== 'UnknownError' && error?.name !== 'DataCloneError') throw error;
+        }
+    }
+    await put(await file.arrayBuffer());
+}
+
+export async function retrievePendingImport(key = PENDING_IMPORT_KEY) {
+    const record = await pendingImportRequest(store => store.get(key)).catch(() => null);
+    return record?.bytes ? new File([record.bytes], record.name, { type: 'application/octet-stream' }) : null;
+}
+
+function discardPendingImport(key) {
+    return pendingImportRequest(store => store.delete(key)).catch(error => {
+        console.warn('[ProjectManager] Failed to remove pending import', error);
     });
 }
 
@@ -292,7 +275,9 @@ export default class projectManager {
         if (!hasPendingImport) return;
         sessionStorage.removeItem('exe-pending-import');
 
-        const file = await retrievePendingImport();
+        const key = sessionStorage.getItem(IMPORT_SLOT) || PENDING_IMPORT_KEY;
+        sessionStorage.removeItem(IMPORT_SLOT);
+        const file = await retrievePendingImport(key);
         if (!file) {
             Logger.log('[ProjectManager] pendingImport flag set but no file found in IndexedDB');
             this._cleanPendingImportUrl();
@@ -311,9 +296,10 @@ export default class projectManager {
             Logger.log('[ProjectManager] Pending import complete');
         } finally {
             importProgress.hide();
+            // Firefox can abort reads of a File as soon as its IndexedDB entry is deleted.
+            await discardPendingImport(key);
+            this._cleanPendingImportUrl();
         }
-
-        this._cleanPendingImportUrl();
     }
 
     /**
@@ -647,6 +633,7 @@ export default class projectManager {
             // Import cancelled/rejected (over-limit archive or declined
             // confirmation): the project is unchanged, so skip the save. #2198
             const importCancelled = isImportCancelled(stats);
+            if (!fromUrlParam && stats && !importCancelled) this.embeddedProjectLoaded = true;
 
             // Save to server so other users can access the document
             if (!importCancelled) {
@@ -780,6 +767,18 @@ export default class projectManager {
         window.UnsavedChangesHelper?.removeBeforeUnloadHandler();
         window.onbeforeunload = null;
 
+        const createProjectUrl = async title => {
+            const response = await fetch(`${basePath}/api/project/create-quick`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ title }),
+            });
+            if (!response.ok) throw new Error(`Failed to create project: ${response.status}`);
+            const { uuid } = await response.json();
+            return `${basePath}/workarea?project=${uuid}&new=1`;
+        };
+
         // 3. Redirect based on action (always full page reload)
 
         switch (action) {
@@ -798,17 +797,7 @@ export default class projectManager {
                     // Static/Electron: reload generates a fresh UUID automatically
                     window.location.reload();
                 } else {
-                    const resp = await fetch(`${basePath}/api/project/create-quick`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        credentials: 'include',
-                        body: JSON.stringify({ title: window._ ? _('Untitled') : 'Untitled' }),
-                    });
-                    if (!resp.ok) {
-                        throw new Error(`Failed to create project: ${resp.status}`);
-                    }
-                    const data = await resp.json();
-                    window.location.href = `${basePath}/workarea?project=${data.uuid}&new=1`;
+                    window.location.href = await createProjectUrl(window._ ? _('Untitled') : 'Untitled');
                 }
                 break;
             }
@@ -833,26 +822,23 @@ export default class projectManager {
                 } catch (_e) {
                     // Best effort.
                 }
-                // Store file in IndexedDB before reload
-                await storePendingImport(file);
-                if (isStaticMode) {
-                    // Signal for _processPendingImport after reload
-                    sessionStorage.setItem('exe-pending-import', '1');
-                    window.location.reload();
-                } else {
-                    // Create project on server
-                    const title = file.name.replace(/\.(elp|elpx)$/i, '') || 'Imported';
-                    const resp = await fetch(`${basePath}/api/project/create-quick`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        credentials: 'include',
-                        body: JSON.stringify({ title }),
-                    });
-                    if (!resp.ok) {
-                        throw new Error(`Failed to create project: ${resp.status}`);
+                // A different tab can start another import while this one is still reading.
+                const key = this.generateProjectId();
+                await storePendingImport(file, key);
+                try {
+                    const url = isStaticMode
+                        ? null
+                        : await createProjectUrl(file.name.replace(/\.(elp|elpx)$/i, '') || 'Imported');
+                    sessionStorage.setItem(IMPORT_SLOT, key);
+                    if (isStaticMode) {
+                        sessionStorage.setItem('exe-pending-import', '1');
+                        window.location.reload();
+                    } else {
+                        window.location.href = `${url}&pendingImport=1`;
                     }
-                    const data = await resp.json();
-                    window.location.href = `${basePath}/workarea?project=${data.uuid}&new=1&pendingImport=1`;
+                } catch (error) {
+                    await discardPendingImport(key);
+                    throw error;
                 }
                 break;
             }

@@ -64,6 +64,8 @@ export class EmbeddedFileSystem extends FileSystemAdapter {
      * @private
      */
     _handleMessage(event) {
+        if (event.source !== window.parent) return;
+
         // Validate origin if configured
         if (this.parentOrigin !== '*' && event.origin !== this.parentOrigin) {
             return;

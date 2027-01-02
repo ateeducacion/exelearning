@@ -1419,26 +1419,14 @@ export default class modalOpenUserOdeFiles extends Modal {
             this.close();
         }
 
-        // Show progress modal
-        const progressModal = eXeLearning.app.modals.uploadprogress;
-        progressModal.show({
-            fileName: odeFileName,
-            fileSize: odeFile.size,
-        });
-
         // === DIRECT IN-MEMORY PROCESSING: Process file without upload or redirect ===
         // Only for opening ELP files (not import idevices or import properties)
         if (!isImportIdevices && !isImportProperties) {
             try {
-                progressModal.setProcessingPhase('extracting');
-
                 // Static mode: skip API call and use ElpxImporter directly
                 // Note: Only trigger static mode if capabilities are available AND remote is explicitly false
                 const capabilities = eXeLearning?.app?.capabilities;
                 if (capabilities && !capabilities.storage.remote) {
-                    progressModal.hide();
-                    this.cleanupOrphanedBackdrops();
-
                     // Use YjsBridge.importFromElpx directly (client-side, no server APIs)
                     const yjsBridge = eXeLearning.app.project._yjsBridge;
                     if (!yjsBridge) {
@@ -1487,9 +1475,6 @@ export default class modalOpenUserOdeFiles extends Modal {
                 }
 
                 // Online mode: store file in IndexedDB and do a full page reload
-                progressModal.hide();
-                this.cleanupOrphanedBackdrops();
-
                 Logger.log(`[OpenFile] Storing file in IndexedDB for import after reload: ${odeFileName}`);
                 await eXeLearning.app.project.transitionToProject({
                     action: 'import',
@@ -1504,6 +1489,13 @@ export default class modalOpenUserOdeFiles extends Modal {
             }
         }
         // === END DIRECT IN-MEMORY PROCESSING ===
+
+        // Direct imports have their own progress indicator. Only chunked uploads need this modal.
+        const progressModal = eXeLearning.app.modals.uploadprogress;
+        progressModal.show({
+            fileName: odeFileName,
+            fileSize: odeFile.size,
+        });
 
         const length = 1024 * 1024 * 15; // 15MB
         const totalSize = odeFile.size;

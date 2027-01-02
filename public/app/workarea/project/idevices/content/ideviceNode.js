@@ -1638,8 +1638,15 @@ export default class IdeviceNode {
                 break;
             case 'export':
                 this.restartExeIdeviceValue();
-                await this.loadExportIdevice();
-                await this.ideviceInitExport();
+                // HTML games scan the DOM on script load, even while CSS is pending.
+                // JSON iDevices need their renderer before they can create the markup.
+                if (this.idevice?.componentType === 'json') {
+                    await this.loadExportIdevice();
+                    await this.ideviceInitExport();
+                } else {
+                    await this.ideviceInitExport();
+                    await this.loadExportIdevice();
+                }
                 break;
         }
         this.updateMode(mode);

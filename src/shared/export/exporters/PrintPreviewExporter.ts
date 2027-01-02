@@ -13,9 +13,12 @@ import type {
     AssetProvider,
     LatexPreRenderResult,
     MermaidPreRenderResult,
+    PreviewContentPolicy,
+    PreviewContentReport,
 } from '../interfaces';
 import { IdeviceRenderer } from '../renderers/IdeviceRenderer';
 import { PageRenderer } from '../renderers/PageRenderer';
+import { PreviewDocumentAdapter } from '../adapters/PreviewDocumentAdapter';
 import { generateI18nScript } from '../generators/I18nGenerator';
 import { AssetUrlResolver } from '../utils/AssetUrlResolver';
 import { LINK_URLS_CSS, markLinksShowingTheirUrl } from '../utils/linkUrls';
@@ -103,6 +106,8 @@ export interface PrintPreviewOptions {
      * If true, enables auto-print mode (injects print scripts and onload handler).
      */
     printMode?: boolean;
+    /** Preview-only author-content policy supplied by the browser UI. */
+    previewContentPolicy?: PreviewContentPolicy;
     /**
      * If true, shows URLs inline after external links in printed output.
      * E.g., "Cedec" becomes "Cedec [https://cedec.intef.es]".
@@ -140,6 +145,7 @@ export interface PrintPreviewResult {
     success: boolean;
     html?: string;
     error?: string;
+    activeContentReport?: PreviewContentReport;
     /**
      * Releases the blob URLs the HTML points at, one per asset it uses.
      *
@@ -170,6 +176,7 @@ export class PrintPreviewExporter {
         document: ExportDocument,
         resourceProvider: ResourceProvider,
         assetProvider: AssetProvider | null = null,
+        private readonly resolveBuiltinTheme?: (name: string) => string,
     ) {
         this.document = document;
         this.resources = resourceProvider;
@@ -189,17 +196,27 @@ export class PrintPreviewExporter {
         const pageRenderer = new PageRenderer(ideviceRenderer);
         let themeFiles: ThemeFileUrlResolver | null = null;
         try {
-            const pages = this.document.getNavigation();
-            const meta = this.document.getMetadata();
-
-            if (pages.length === 0) {
-                return { success: false, error: 'No pages to preview' };
-            }
-
             // The activities kept for teachers print only with the rest of that content, and then
             // the chosen mode treats them as any other.
             const teacherOnly = options.teacherOnly === true;
             const activities = options.activities && { ...options.activities, teacherOnly };
+
+            // Author content goes through the preview policy, except the activities this mode
+            // turns into exercises: those are rebuilt from their stored data, which the worksheet
+            // escapes itself, so filtering it as HTML first would print it mangled.
+            const document = options.previewContentPolicy
+                ? new PreviewDocumentAdapter(
+                      this.document,
+                      options.previewContentPolicy,
+                      activities && convertedBy(activities.mode, activities),
+                  )
+                : null;
+            const pages = (document ?? this.document).getNavigation();
+            const meta = (document ?? this.document).getMetadata();
+
+            if (pages.length === 0) {
+                return { success: false, error: 'No pages to preview' };
+            }
 
             // Pre-process pages to resolve asset URLs (replace asset://UUID with keys for map)
             let processedPages = await this.preprocessPages(
@@ -227,13 +244,17 @@ export class PrintPreviewExporter {
             }
 
             // Fetch theme files and configure icon resolution (from main)
-            const themeName = meta.theme || 'base';
+            let themeName = meta.theme || 'base';
+            if (this.resolveBuiltinTheme) {
+                themeName = this.resolveBuiltinTheme(themeName);
+                options = { ...options, themeUrl: undefined, themeFromFiles: false };
+            }
             // The style's root scripts and stylesheets, which an older style calls default.js and
             // content.css. Left empty, the page links style.js and style.css.
             let themeRootFiles: string[] = [];
             try {
                 const themeFilesMap = await this.resources.fetchTheme(themeName);
-                ideviceRenderer.setThemeIconFiles(themeFilesMap);
+                ideviceRenderer.setThemeIconFiles(themeFilesMap, Boolean(this.resolveBuiltinTheme));
                 themeRootFiles = [...themeFilesMap.keys()].filter(
                     path => !path.includes('/') && (path.endsWith('.css') || path.endsWith('.js')),
                 );
@@ -296,7 +317,7 @@ export class PrintPreviewExporter {
             // 2. Patch relative paths (libs/, theme/) to server absolute paths, once the translated
             // strings the export scripts read are in the page itself
             html = await this.inlineTranslatedStrings(html, meta.language || 'en');
-            html = this.patchPathsForServer(html, meta.theme || 'base', usedIdevices, options, themeFiles);
+            html = this.patchPathsForServer(html, themeName, usedIdevices, options, themeFiles);
 
             // 2b. Resolve any remaining content/resources or asset:// URLs to blob URLs.
             // Block header custom icons are generated at render time, so they are not covered
@@ -328,6 +349,7 @@ export class PrintPreviewExporter {
             return {
                 success: true,
                 html,
+                activeContentReport: document?.getReport(),
                 dispose: () => {
                     assetResolver.dispose();
                     themeFiles?.dispose();

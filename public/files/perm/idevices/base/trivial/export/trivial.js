@@ -185,6 +185,15 @@ var $eXeTrivial = {
             $('#trivialMainContainer-' + i).show();
         });
 
+        // A course link can replace the document before pagehide, even before the first answer.
+        const save = () => $eXeTrivial.options.forEach((game, i) => {
+            if (game.gameStarted || game.gameOver) $eXeTrivial.saveDataStorage(i);
+        });
+        $(window).off('pagehide.eXeTrivial').on('pagehide.eXeTrivial', save);
+        $(document.body)
+            .off('click.eXeTrivial', 'a[href]')
+            .on('click.eXeTrivial', 'a[href]', save);
+
         let node = document.querySelector('.page-content');
         if (this.isInExe) {
             node = document.getElementById('node-content');
@@ -1448,7 +1457,7 @@ var $eXeTrivial = {
                             );
                         }
                     }
-                    $exeDevices.iDevice.gamification.media.stopVideo(instance);
+                    $eXeTrivial.stopVideo(instance);
                     const ts = mOptions.showSolution
                         ? mOptions.timeShowSolution * 1000
                         : 3000;
@@ -2576,11 +2585,6 @@ var $eXeTrivial = {
             .find('input')
             .eq(0)
             .focus();
-        $(window).on('pagehide.eXeTrivial', function () {
-            if (mOptions.gameStarted || mOptions.gameOver) {
-                $eXeTrivial.saveDataStorage(instance);
-            }
-        });
     },
 
     positionPointer: function (instance) {
@@ -2775,7 +2779,7 @@ var $eXeTrivial = {
         $('#trivialVideoLocal-' + instance).hide();
 
         $eXeTrivial.startVideo('', 0, 0, instance);
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
         $exeDevices.iDevice.gamification.media.stopSound();
 
         $('#trivialDivModeBoard-' + instance).hide();
@@ -2975,7 +2979,7 @@ var $eXeTrivial = {
         $('#trivialLinkAudio-' + instance).hide();
 
         $eXeTrivial.startVideo('', 0, 0, instance);
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
 
         $('#trivialCursor-' + instance).hide();
 
@@ -3055,17 +3059,7 @@ var $eXeTrivial = {
                     $('#trivialVideo-' + instance).show();
                 }
             }
-            if (mQuextion.soundVideo === 0) {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    true,
-                    instance
-                );
-            } else {
-                $exeDevices.iDevice.gamification.media.muteVideo(
-                    false,
-                    instance
-                );
-            }
+            $eXeTrivial.muteVideo(mQuextion.soundVideo === 0, instance);
         }
 
         if (mQuextion.typeSelect < 2) {
@@ -3187,7 +3181,7 @@ var $eXeTrivial = {
             }
         }
 
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
         $eXeTrivial.showMessage(type, message, instance);
 
         clearInterval(mOptions.counterClock);
@@ -3233,7 +3227,7 @@ var $eXeTrivial = {
             }
         }
 
-        $exeDevices.iDevice.gamification.media.stopVideo(instance);
+        $eXeTrivial.stopVideo(instance);
         $eXeTrivial.showMessage(type, message, instance);
         clearInterval(mOptions.counterClock);
 

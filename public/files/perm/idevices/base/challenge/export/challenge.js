@@ -143,6 +143,15 @@ var $eXeDesafio = {
             $eXeDesafio.addEvents(i);
         });
 
+        // Save before the viewer follows a link. Only pagehide should also report a score.
+        const save = event => $eXeDesafio.options.forEach((game, i) => {
+            if (game.gameStarted || game.gameOver) $eXeDesafio.saveDataStorage(i, event.type === 'pagehide');
+        });
+        $(window).off('pagehide.eXeChallenger').on('pagehide.eXeChallenger', save);
+        $(document.body)
+            .off('click.eXeChallenger', 'a[href]')
+            .on('click.eXeChallenger', 'a[href]', save);
+
         let node = document.querySelector('.page-content');
         if (this.isInExe) {
             node = document.getElementById('node-content');
@@ -437,16 +446,6 @@ var $eXeDesafio = {
 
         $eXeDesafio.removeEvents(instance);
 
-        $(window).on('pagehide.eXeChallenger', () => {
-            if (mOptions.gameStarted || mOptions.gameOver) {
-                // Persist only. The endScorm() call that used to follow was
-                // dead twice over: the helper is intentionally empty in
-                // common.js — the SCORM 1.2 runtime owns end-of-session
-                // handling — and $eXeDesafio.mScorm is declared null and never
-                // assigned, so it passed null to a no-op.
-                $eXeDesafio.saveDataStorage(instance);
-            }
-        });
         $(`#desafioSolutionDiv-${instance}`).hide();
 
         const $buttonChalleng = $(`#desafioGameChallenges-${instance}`).find(
@@ -608,7 +607,6 @@ var $eXeDesafio = {
     },
 
     removeEvents: function (instance) {
-        $(window).off('pagehide.eXeChallenger');
         $(`#desafioLinkMaximize-${instance}`).off('click touchstart');
         $(`#desafioLinkMinimize-${instance}`).off('click touchstart');
         $(`#desafioSolution-${instance}`).off('keydown');
@@ -785,7 +783,7 @@ var $eXeDesafio = {
         }
     },
 
-    saveDataStorage: function (instance) {
+    saveDataStorage: function (instance, reportScore = true) {
         const mOptions = $eXeDesafio.options[instance];
         if (typeof mOptions.desafioID === 'undefined') return;
 
@@ -813,7 +811,7 @@ var $eXeDesafio = {
             timesShow: mOptions.timesShow,
         };
 
-        if (mOptions.isScorm === 1) {
+        if (reportScore && mOptions.isScorm === 1) {
             const points = mOptions.desafioSolved
                 ? mOptions.solvedsChallenges.length + 1
                 : mOptions.solvedsChallenges.length;

@@ -443,7 +443,7 @@ describe('ApiCallBaseFunctions', () => {
   });
 
   describe('getText', () => {
-    it('calls $.ajax with text dataType', async () => {
+    it('requests text asynchronously so the PWA worker can serve cached styles', async () => {
       const api = new ApiCallBaseFunctions();
       mockAjax.mockResolvedValue('plain text response');
 
@@ -454,9 +454,22 @@ describe('ApiCallBaseFunctions', () => {
           url: '/api/text',
           dataType: 'text',
           mimeType: 'text/plain',
-          async: false,
+          async: true,
         })
       );
+    });
+
+    it('balances only its own waiting indicator when a style is unavailable', async () => {
+      const api = new ApiCallBaseFunctions();
+      api.addWaitingPetition();
+      mockAjax.mockRejectedValue(new Error('Offline'));
+
+      for (const waiting of [false, true]) {
+        await expect(api.getText('/theme/style.css', waiting)).rejects.toThrow('Offline');
+        expect(api.nCurretPetitions).toBe(waiting ? 2 : 1);
+        vi.advanceTimersByTime(100);
+        expect(api.nCurretPetitions).toBe(1);
+      }
     });
 
     it('returns text response', async () => {
